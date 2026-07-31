@@ -1,0 +1,21 @@
+0
+0
+(100, 0)
+(0, "a")
+[0, 2, 4]
+[2, 4, 6]
+[1, 2]
+[(1, "a"), (2, "b")]
+[(1, "a"), (2, "b")]
+12
+[2, 1]
+[] []
+built, calls so far: []
+1
+after one pull: [1]
+[2, 3]
+after draining: [1, 2, 3]
+built without raising
+raised on pull: boom
+[1, 2] []
+[1, 2] []

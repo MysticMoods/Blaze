@@ -1,0 +1,76 @@
+# `map`, `filter`, `enumerate`, and `zip` are lazy.
+#
+# They returned lists until generators arrived, at which point eagerness stopped
+# being a harmless simplification: `next(filter(p, naturals()))` consumed an
+# infinite generator forever instead of answering. Each is now an `IterState` that
+# pulls one element from its source.
+#
+# Checked against CPython by hand; the element-level agreement is also asserted
+# automatically in callbacks_cpython.bl.
+
+def naturals() {
+    i = 0
+    while true {
+        yield i
+        i = i + 1
+    }
+}
+def small(n) { return n < 3 }
+def dbl(n) { return n * 2 }
+
+# --- an infinite source ------------------------------------------------------
+# Every one of these used to hang.
+print(next(filter(small, naturals())))
+print(next(map(dbl, naturals())))
+print(next(enumerate(naturals(), 100)))
+print(next(zip(naturals(), "abc")))
+
+# A chain of two over an infinite source, stopped by `break`. Nothing is
+# materialized at any point.
+out = []
+for v in map(dbl, filter(small, naturals())) {
+    append(out, v)
+    if len(out) == 3 { break }
+}
+print(out)
+
+# --- still correct over finite sources ---------------------------------------
+print(list(map(dbl, [1, 2, 3])))
+print(list(filter(small, [1, 5, 2])))
+print(list(enumerate(["a", "b"], 1)))
+# `zip` stops at the shorter, so the third element is never pulled.
+print(list(zip([1, 2, 3], "ab")))
+print(sum(map(dbl, range(4))))
+print(sorted(filter(small, [5, 1, 2]), reverse=true))
+print(list(map(dbl, [])), list(filter(small, [])))
+
+# --- laziness is observable --------------------------------------------------
+# The function runs only as elements are pulled, which is the difference from a
+# list and the reason the infinite cases above terminate.
+calls = []
+def watched(n) {
+    append(calls, n)
+    return n
+}
+m = map(watched, [1, 2, 3])
+print("built, calls so far:", calls)
+print(next(m))
+print("after one pull:", calls)
+print(list(m))
+print("after draining:", calls)
+
+# Consequence worth knowing: a lazy iterator raises when *consumed*, not when
+# built, so a `try` has to wrap the consumption.
+def explode(n) { throw "boom" }
+bad = map(explode, [1])
+print("built without raising")
+try { print(list(bad)) } catch e { print("raised on pull:", e) }
+
+# --- single use, like a generator --------------------------------------------
+f = filter(small, [1, 2, 9])
+print(list(f), list(f))
+
+# A chain shares one source, so draining the outer one drains the inner.
+src = iter([1, 2, 3, 4])
+chained = filter(small, src)
+print(list(chained), list(src))

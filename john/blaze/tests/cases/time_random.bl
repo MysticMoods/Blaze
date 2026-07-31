@@ -1,0 +1,57 @@
+# The deterministic parts of `time` and `random`.
+#
+# Wall-clock readings cannot be a golden case, but date arithmetic on a fixed
+# timestamp can, and so can a seeded generator -- which is the whole reason
+# `random.seed` exists.
+
+import time
+import random
+
+# --- dates: every field checked against CPython's datetime for these stamps ---
+for t in [0, 86399, 86400, 951782400, 1583020800, 1767225600] {
+    u = time.utc(t)
+    print(t, u["year"], u["month"], u["day"], u["hour"], u["minute"], u["second"])
+    print("   weekday", u["weekday"], "yearday", u["yearday"], time.iso(t))
+}
+
+# Pre-epoch timestamps are negative, so the time of day needs floor division;
+# plain `%` would give a negative hour.
+u = time.utc(0 - 1)
+print("before epoch", u["year"], u["month"], u["day"], u["hour"], u["minute"], u["second"])
+print(time.iso(0 - 2208988800))
+
+# 2000 was a leap year, 1900 was not -- the case a naive `% 4` gets wrong.
+print(time.utc(951782400)["yearday"], time.utc(1078012800)["yearday"])
+
+# --- seeded randomness is reproducible ---
+random.seed(42)
+first = [random.randint(1, 100), random.randint(1, 100), random.randint(1, 100)]
+random.seed(42)
+second = [random.randint(1, 100), random.randint(1, 100), random.randint(1, 100)]
+print("same seed, same draws:", first == second)
+
+random.seed(7)
+print("randint in range:", random.randint(5, 5))
+print("randrange excludes the top:", random.randrange(3) < 3, random.randrange(10, 12) >= 10)
+print("random() in [0,1):", random.random() < 1.0)
+print("uniform between bounds:", random.uniform(2.0, 3.0) >= 2.0)
+
+# choice, shuffle, and sample all draw from the same seeded generator, so a
+# fixed seed pins the result.
+random.seed(99)
+xs = [1, 2, 3, 4, 5]
+random.shuffle(xs)
+shuffled_once = xs.copy()
+random.seed(99)
+ys = [1, 2, 3, 4, 5]
+random.shuffle(ys)
+print("shuffle reproducible:", shuffled_once == ys)
+print("shuffle is a permutation:", sorted(xs) == [1, 2, 3, 4, 5])
+print("sample size and distinctness:", len(random.sample([1, 2, 3, 4], 3)), len(set(random.sample([1, 2, 3, 4], 3))))
+print("choice is a member:", random.choice([7]) == 7)
+
+# Errors rather than surprises.
+try { random.randint(5, 1) } catch e { print(e.message) }
+try { random.choice([]) } catch e { print(e.message) }
+try { random.sample([1], 5) } catch e { print(e.message) }
+try { time.sleep(0 - 1) } catch e { print(e.message) }

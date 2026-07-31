@@ -1,0 +1,16 @@
+12 3
+10 40
+setter raised: width must be positive
+Cannot set 'area': property of 'Rect' has no setter
+40
+a rectangle a rectangle
+function function
+25 Rect
+4
+classmethod classmethod
+10 10
+12
+9 6 3
+7 a rectangle
+Square 16 8
+decorator errors are compile-time; see the comment above

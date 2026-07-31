@@ -1,0 +1,46 @@
+import ffi
+import sys
+
+# The C library to borrow a symbol from differs per platform, so pick one
+# rather than assuming Windows. Without this, `blaze test` always reported a
+# failure on Linux and macOS -- CI skips this suite off Windows, but a
+# contributor running it locally just saw a red line.
+if sys.platform == "windows" {
+    # msvcrt, not kernel32: the C runtime is where `abs` lives.
+    lib_name = "msvcrt.dll"
+} else {
+    if sys.platform == "macos" {
+        lib_name = "libSystem.dylib"
+    } else {
+        lib_name = "libc.so.6"
+    }
+}
+
+print("Loading", lib_name, "...")
+lib = ffi.open(lib_name)
+
+# `abs` is in every C library and is pure, so it is safe to call and its answer
+# is checkable -- unlike a clock, which can only be smoke-tested.
+print("Calling abs(-42)...")
+got = ffi.call(lib, "abs", ["int"], "int", 0 - 42)
+print("abs(-42) =", got)
+if got != 42 {
+    throw f"ffi.call returned {got}, expected 42"
+}
+print("return value check: PASSED")
+
+# A second call through the same handle, to confirm the library stays usable.
+print("Calling abs(7)...")
+got = ffi.call(lib, "abs", ["int"], "int", 7)
+if got != 7 {
+    throw f"ffi.call returned {got}, expected 7"
+}
+print("second call check: PASSED")
+
+# A missing symbol must report an error rather than crash the process.
+try {
+    ffi.call(lib, "no_such_symbol_exists_here", [], "int")
+    throw "expected a missing symbol to raise"
+} catch e {
+    print("missing symbol check: PASSED")
+}

@@ -1,0 +1,24 @@
+# Chained comparison: short-circuits, evaluates each operand once.
+print(1 < 2 < 3, 3 < 2 < 1, 1 < 5 < 3)
+print(0 <= 0 < 1, 1 <= 1 <= 1)
+print(1 < 2 < 3 < 4 < 5, 1 < 2 < 3 < 2 < 5)
+print("a" < "b" < "c")
+print(1 == 1 == 1, 1 == 1 == 2)
+n = 5
+print(0 <= n < 10, 0 <= n < 3)
+
+log = []
+def v(x, tag) {
+    log.append(tag)
+    return x
+}
+print(v(1, "a") < v(2, "b") < v(3, "c"), log)
+
+log2 = []
+def w(x, tag) {
+    log2.append(tag)
+    return x
+}
+print(w(5, "a") < w(2, "b") < w(9, "c"), log2)
+
+print(1 < 2, 2 <= 2, 3 > 4, "x" != "y")

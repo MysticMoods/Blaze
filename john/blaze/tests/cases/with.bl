@@ -1,0 +1,99 @@
+# `with` binds `__enter__`'s result and runs `__exit__` however the block is
+# left. It compiles to the same try/finally machinery, with NO_CATCH — so an
+# error runs the cleanup and then keeps propagating.
+
+class Res {
+    def init(self, tag) { self.tag = tag }
+    def __enter__(self) {
+        print("enter", self.tag)
+        return self
+    }
+    def __exit__(self) { print("exit", self.tag) }
+    def use(self) { print("using", self.tag) }
+}
+
+with new Res("a") as r {
+    r.use()
+}
+
+# Cleanup runs when the body throws, and the error still propagates
+try {
+    with new Res("b") as r2 {
+        throw "boom"
+    }
+} catch e {
+    print("caught:", e)
+}
+
+# The `as` binding is optional
+with new Res("c") {
+    print("body only")
+}
+
+# Nested blocks unwind inside-out
+with new Res("outer") as o {
+    with new Res("inner") as i {
+        print("both", o.tag, i.tag)
+    }
+}
+
+# `__enter__` may return something other than self
+class Handle {
+    def __enter__(self) { return "entered-value" }
+    def __exit__(self) { print("exit handle") }
+}
+with new Handle() as h {
+    print("bound:", h)
+}
+
+# A value with no protocol simply binds, and needs no cleanup
+with 42 as n {
+    print("plain", n)
+}
+
+# Cleanup runs on an early return, which is the whole point of `with`
+def early() {
+    with new Res("ret") as x {
+        return "returned"
+    }
+}
+print(early())
+
+# `break` and `continue` also leave through the cleanup
+def loop() {
+    out = []
+    for i in range(4) {
+        with new Res(str(i)) as w {
+            if i == 2 { break }
+            append(out, i)
+        }
+    }
+    return out
+}
+print(loop())
+
+# `finally` runs on the return path too — this was previously skipped entirely
+def returns_through_finally() {
+    try {
+        return "early"
+    } finally {
+        print("finally ran")
+    }
+}
+print(returns_through_finally())
+
+def nested_finally() {
+    try {
+        try { return "inner" } finally { print("f1") }
+    } finally { print("f2") }
+}
+print(nested_finally())
+
+# A call made inside a finally must not disturb the return waiting on it
+def call_in_finally() {
+    def helper() {
+        try { return "h" } finally { print("f-helper") }
+    }
+    try { return "outer:" + helper() } finally { print("f-outer") }
+}
+print(call_in_finally())

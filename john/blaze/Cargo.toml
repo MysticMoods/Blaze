@@ -1,0 +1,53 @@
+[package]
+name = "blaze"
+version = "1.2.0"
+edition = "2021"
+# Without this, `cargo run` is ambiguous because the crate also builds `blazew`.
+default-run = "blaze"
+
+[features]
+# Both are on by default, so a plain `cargo build` is unchanged. They exist so the
+# interpreter can be built without a C toolchain: `rusqlite` compiles a bundled
+# SQLite and `ureq`'s TLS pulls in `ring`, which together dominate build time.
+default = ["sqlite", "http"]
+sqlite = ["dep:rusqlite"]
+http = ["dep:ureq"]
+
+[dependencies]
+# The insanely fast Lexer generator
+logos = "0.13"
+chumsky = "0.9"
+rand = "0.10.1"
+serde = "1.0.228"
+# `arbitrary_precision` so a JSON number keeps its exact digits. Without it an
+# integer past 2^53 is stored as an `f64`, and `json.stringify` silently rounded
+# arbitrary-precision integers -- or, before that, wrote `null`.
+serde_json = { version = "1.0.150", features = ["arbitrary_precision"] }
+sha2 = "0.10.8"
+libloading = "0.8"
+# Arbitrary-precision integers, for when an `i64` overflows. Pure Rust, so it does
+# not disturb the `--no-default-features` build's promise of needing no C
+# toolchain, and it cross-compiles with everything else.
+num-bigint = "0.4"
+# num-bigint's own dependency; named here so `ToPrimitive` can be used directly.
+num-traits = "0.2"
+# Also num-bigint's own dependency. Named so the integer-valued `math`
+# functions can use `Integer::gcd` and `Roots::sqrt` at arbitrary precision.
+num-integer = "0.1"
+ureq = { version = "3.3.0", optional = true }
+rusqlite = { version = "0.31.0", features = ["bundled"], optional = true }
+
+# The GUI is Windows-only by nature (the `tkinter` stdlib module and the IDLE
+# editor). Declaring it per-target rather than behind a feature means a plain
+# `cargo build` works everywhere: Windows still gets the GUI, and other platforms
+# simply build the interpreter without it — no flags required.
+[target.'cfg(windows)'.dependencies]
+native-windows-gui = { version = "1.0.13", features = ["rich-textbox", "color-dialog", "status-bar"] }
+
+[target.'cfg(unix)'.dependencies]
+# Only for restoring the default SIGPIPE disposition at startup; see `main`.
+libc = "0.2"
+
+[build-dependencies]
+# Pure Rust and compiles anywhere; build.rs only invokes it for Windows targets.
+winres = "0.1.12"

@@ -1,0 +1,60 @@
+# The `math` module implements all 61 names from CPython's. Values here were
+# generated from CPython and checked to a relative error under 1e-12.
+import math
+
+# Constants
+print(math.pi, math.e, math.tau)
+print(math.isinf(math.inf), math.isnan(math.nan))
+
+# Powers and logarithms
+print(math.sqrt(16.0), math.cbrt(27.0), math.exp(0.0), math.exp2(10.0))
+print(math.log(2.718281828459045), math.log(8.0, 2.0), math.log2(1024.0), math.log10(1000.0))
+print(math.expm1(0.0), math.log1p(0.0), math.pow(2.0, 10.0))
+
+# Trigonometry
+print(math.sin(0.0), math.cos(0.0), math.tan(0.0))
+print(math.asin(0.0), math.acos(1.0), math.atan(0.0), math.atan2(0.0, 1.0))
+print(math.sinh(0.0), math.cosh(0.0), math.tanh(0.0))
+print(math.asinh(0.0), math.acosh(1.0), math.atanh(0.0))
+print(math.degrees(3.141592653589793), math.radians(180.0))
+
+# Rounding returns ints, as in Python
+print(math.floor(3.7), math.ceil(3.2), math.trunc(-3.7))
+print(math.floor(-3.7), math.ceil(-3.2))
+print(math.fabs(-2.5), math.copysign(3.0, -1.0))
+print(math.fmod(7.0, 3.0), math.remainder(7.0, 3.0))
+
+# Integer functions
+print(math.factorial(10))
+print(math.isqrt(99), math.isqrt(100), math.isqrt(0))
+print(math.gcd(48, 60), math.lcm(4, 6))
+print(math.comb(10, 3), math.perm(10, 3))
+
+# Float representation
+print(math.frexp(8.0))
+print(math.modf(3.5))
+print(math.ldexp(3.0, 4))
+print(math.isfinite(1.0), math.isfinite(math.inf))
+print(math.isclose(1.0, 1.0), math.isclose(1.0, 1.0000000001))
+print(math.isclose(1.0, 2.0))
+
+# Sequence functions
+print(math.hypot(3.0, 4.0))
+print(math.hypot(1.0, 2.0, 2.0))
+print(math.dist([1.0, 2.0], [4.0, 6.0]))
+print(math.prod([1, 2, 3, 4]))
+print(math.sumprod([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]))
+
+# fsum is exact where a naive sum is not
+print(math.fsum([1e100, 1.0, -1e100]))
+
+# Special functions
+print(math.gamma(5.0))
+print(math.lgamma(1.0), math.lgamma(2.0))
+print(math.erf(0.0), math.erfc(0.0))
+
+# Errors are catchable
+try { print(math.sqrt("x")) } catch e { print("caught:", e) }
+try { print(math.factorial(-1)) } catch e { print("caught:", e) }
+try { print(math.isqrt(-1)) } catch e { print("caught:", e) }
+try { print(math.factorial(1.5)) } catch e { print("caught:", e) }

@@ -1,0 +1,104 @@
+# `__str__` lets a class control how it renders.
+#
+# `print` and `str` are `NativeVm` builtins, so they reach the interpreter and can
+# run the method wherever the object sits — including nested inside a collection,
+# and including when the builtin is passed as a value rather than called by name.
+
+class Money {
+    def init(self, amt, cur) {
+        self.amt = amt
+        self.cur = cur
+    }
+    def __str__(self) { return f"{self.amt} {self.cur}" }
+}
+
+m = new Money(10, "USD")
+print(m)
+print(str(m))
+print("cost:", m, "!")
+print(f"interpolated: {m}")
+print("concat: " + str(m))
+
+# Inherited, like any other method
+class Base { def __str__(self) { return "from-base" } }
+class Sub extends Base {}
+print(new Sub())
+
+# An override wins, and super still reaches the parent
+class Loud extends Base {
+    def __str__(self) { return super.__str__() + "!" }
+}
+print(new Loud())
+
+# A class without __str__ is unchanged
+class Plain { def init(self) { self.x = 1 } }
+print(new Plain())
+
+# Every builtin type renders exactly as before
+print(1, 2.5, "hi", true)
+print([1, 2], ["a", "b"], (1, 2), {1, 2}, {"k": 1})
+print(str(42), str(2.5), str([1, "a"]), str(true))
+print(range(3))
+
+# Nesting dispatches too: `format_with` takes a callback for objects, and the VM
+# supplies one that runs the method through a nested `run_until`.
+print([m])
+print({"k": m})
+print([[m], (m, 1)])
+print({"list": [m]})
+
+# ...and so does the builtin reached as a value, which the old compiler
+# special-case could not see.
+print(list(map(str, [m, m])))
+for line in map(str, [m]) { print(line) }
+
+# `__repr__` is preferred when nested and `__str__` at the top level, each falling
+# back to the other. CPython's nested fallback is the default `<object ...>` rather
+# than `__str__`; with one dunder for both positions, falling back is more useful.
+class Pair {
+    def init(self, a, b) { self.a = a  self.b = b }
+    def __str__(self) { return f"{self.a} and {self.b}" }
+    def __repr__(self) { return f"Pair({self.a}, {self.b})" }
+}
+p = new Pair(1, 2)
+print(p)
+print([p])
+print(str(p), str([p]))
+
+class ReprOnly { def __repr__(self) { return "just-repr" } }
+print(new ReprOnly(), [new ReprOnly()])
+
+# A `__str__` that renders the object itself terminates on the cycle guard rather
+# than recursing until the process aborts.
+class SelfRef {
+    def init(self) { self.me = nil }
+    def __str__(self) { return "SelfRef(" + str(self.me) + ")" }
+}
+sr = new SelfRef()
+sr.me = sr
+print(sr)
+
+# A `__str__` that mutates the very list being printed cannot panic: the contents
+# are snapshotted before any of them is rendered. This diverges from CPython, which
+# re-reads the length each step and so would also show the appended `99` — but the
+# alternative here is a second `borrow_mut` on the list, which aborts the process
+# instead of raising. The mutation still happens; it is just not in this rendering.
+class Sneaky {
+    def init(self, xs) { self.xs = xs }
+    def __str__(self) { append(self.xs, 99)  return "sneaky" }
+}
+xs = [1]
+append(xs, new Sneaky(xs))
+print(xs)
+print(len(xs))
+
+# A local binding shadows the builtin, so the fast path must not fire
+def use_str(str) { return str }
+print(use_str("shadowed"))
+def use_print(print) { return print }
+print(use_print("also-shadowed"))
+
+# __str__ returning a non-string passes through rather than being coerced
+class Odd { def __str__(self) { return 7 } }
+print(new Odd())
+print(str(new Odd()))

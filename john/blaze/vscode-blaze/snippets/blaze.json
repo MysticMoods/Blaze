@@ -1,0 +1,40 @@
+{
+  "Define Class": {
+    "prefix": "class",
+    "body": [
+      "class ${1:ClassName} {",
+      "    def init(self) {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "Define a new class"
+  },
+  "Define Function": {
+    "prefix": "def",
+    "body": [
+      "def ${1:function_name}(${2:args}) {",
+      "    $0",
+      "}"
+    ],
+    "description": "Define a new function"
+  },
+  "Print Statement": {
+    "prefix": "print",
+    "body": [
+      "print($1)"
+    ],
+    "description": "Print to console"
+  },
+  "Try Catch": {
+    "prefix": "try",
+    "body": [
+      "try {",
+      "    $1",
+      "} catch ${2:err} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Try Catch Block"
+  }
+}

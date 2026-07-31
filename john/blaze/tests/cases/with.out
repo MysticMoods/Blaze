@@ -1,0 +1,35 @@
+enter a
+using a
+exit a
+enter b
+exit b
+caught: boom
+enter c
+body only
+exit c
+enter outer
+enter inner
+both outer inner
+exit inner
+exit outer
+bound: entered-value
+exit handle
+plain 42
+enter ret
+exit ret
+returned
+enter 0
+exit 0
+enter 1
+exit 1
+enter 2
+exit 2
+[0, 1]
+finally ran
+early
+f1
+f2
+inner
+f-helper
+f-outer
+outer:h

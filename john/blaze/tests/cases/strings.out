@@ -1,0 +1,15 @@
+plain
+with "quotes"
+tab:	end
+backslash: \
+Hello, World
+5 H o
+HELLO hello
+pad|
+a+b+c
+2 -1
+true true
+["a", "b", "c"]
+a-b
+true false
+count: 42 3.5 [1, 2]

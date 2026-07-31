@@ -1,0 +1,15 @@
+﻿def collection_test() {
+    print("Testing Tuples...")
+    t = tuple([1, 2, 3, 4])
+    print("Tuple:")
+    print(t)
+    print("Tuple[2]:")
+    print(t[2])
+
+    print("Testing Sets...")
+    s = set([1, 2, 2, 3, 3, 3, 4])
+    print("Set:")
+    print(s)
+}
+
+collection_test()

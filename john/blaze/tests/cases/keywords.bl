@@ -1,0 +1,81 @@
+# Keyword arguments. Positional operands are emitted first and the named ones
+# label the trailing run, so evaluation stays in source order.
+
+def greet(name, greeting="Hello", punct="!") {
+    return greeting + ", " + name + punct
+}
+
+print(greet("World"))
+print(greet("World", greeting="Hi"))
+print(greet("World", punct="?"))
+print(greet(name="Blaze", punct="."))
+
+# Order among keywords does not matter
+print(greet(punct="?!", name="Yo"))
+
+# Passing everything positionally still works
+print(greet("A", "B", "C"))
+
+# Arguments evaluate in source order, positional before keyword
+def trace(label) {
+    print("eval", label)
+    return label
+}
+def concat(a, b, c) { return a + b + c }
+print(concat(trace("1"), c=trace("3"), b=trace("2")))
+
+# Methods and constructors bind the same way
+class Box {
+    def init(self, w=1, h=2) {
+        self.w = w
+        self.h = h
+    }
+    def area(self, scale=1) { return self.w * self.h * scale }
+}
+
+b = new Box(h=10)
+print(b.w, b.h)
+print(b.area(scale=3))
+print(new Box(w=4, h=5).area())
+
+# Inheritance: super.method also takes keywords
+class Base {
+    def init(self, n=0) { self.n = n }
+    def show(self, prefix="B") { return prefix + str(self.n) }
+}
+class Derived extends Base {
+    def show(self, prefix="D") { return super.show(prefix=prefix) + "!" }
+}
+d = new Derived(n=7)
+print(d.show())
+print(d.show(prefix="X"))
+
+# Closures capture normally; the inner function has its own keywords
+def outer(base=10) {
+    def inner(mult=2) { return base * mult }
+    return inner
+}
+scaled = outer(base=5)
+print(scaled())
+print(scaled(mult=4))
+
+# A keyword value is an ordinary expression
+def add(a, b) { return a + b }
+print(add(a=add(a=1, b=2), b=3))
+
+# Varargs still collect only positional arguments
+def mix(a, b=2, *rest) { return [a, b, rest] }
+print(mix(1))
+print(mix(1, 5, 6, 7))
+print(mix(b=9, a=8))
+
+# Every failure is catchable
+def f(a, b=2) { return [a, b] }
+def v(a, *rest) { return [a, rest] }
+
+try { print(f(1, z=3)) } catch e { print("caught:", e) }
+try { print(f(1, a=5)) } catch e { print("caught:", e) }
+try { print(f(b=1)) } catch e { print("caught:", e) }
+try { print(v(1, rest=2)) } catch e { print("caught:", e) }
+try { print(len(x=1)) } catch e { print("caught:", e) }
+try { print([1, 2].append(v=3)) } catch e { print("caught:", e) }

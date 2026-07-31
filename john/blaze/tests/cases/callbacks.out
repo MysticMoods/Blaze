@@ -1,0 +1,33 @@
+nil
+[1, 2, 4, 5]
+[5, 4, 2, 1]
+[5, 4, 2, 1]
+[1, 2, 4, 5]
+["AB", "CD"]
+["a", "bb", "ccc"]
+[3, 6, 9]
+[11, 12, 13]
+[[5], [1, 2], [3]]
+a 1
+b 2
+c 3
+["c", "b", "a"]
+c
+outer caught: no good: 1
+[3, 2, 1]
+built without raising
+index error kind: IndexError
+'int' object is not callable
+list() requires an iterable: 'string' object is not callable
+sorted() got an unexpected keyword argument 'nope'
+sorted() got multiple values for argument 'key'
+sorted() takes at most 3 arguments, got 4
+Builtin functions do not accept keyword arguments (got 'bad')
+sort error: list modified during sort
+[1, 2, 3]
+[1, 2, 3] [0, 0, 0]
+key error: boom
+[3, 1, 2]
+0
+sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: sum() requires an iterable: Maximum callback nesting depth (64) exceeded
+0

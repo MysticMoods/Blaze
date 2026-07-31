@@ -1,0 +1,81 @@
+# Nested functions capture their enclosing scope by reference.
+def make_adder(n) {
+    def add(x) { return x + n }
+    return add
+}
+add5 = make_adder(5)
+add10 = make_adder(10)
+print(add5(1), add10(1), add5(100), add10(100))
+
+# `nonlocal` binds the enclosing variable rather than shadowing it.
+def counter() {
+    n = 0
+    def inc() {
+        nonlocal n
+        n += 1
+        return n
+    }
+    return inc
+}
+c = counter()
+print(c(), c(), c())
+print(counter()())
+
+# Two closures over one variable see each other's writes.
+def pair() {
+    total = 0
+    def add(x) { nonlocal total total += x return total }
+    def get() { return total }
+    return [add, get]
+}
+p = pair()
+p[0](5)
+p[0](7)
+print(p[1]())
+
+# Three levels of nesting.
+def outer(a) {
+    def middle(b) {
+        def inner(c) { return a + b + c }
+        return inner
+    }
+    return middle
+}
+print(outer(1)(2)(3))
+
+# Higher-order functions, now expressible in Blaze itself.
+def map(f, xs) {
+    out = []
+    for x in xs { out.append(f(x)) }
+    return out
+}
+def filter(pred, xs) {
+    out = []
+    for x in xs { if pred(x) { out.append(x) } }
+    return out
+}
+def reduce(f, xs, start) {
+    acc = start
+    for x in xs { acc = f(acc, x) }
+    return acc
+}
+def compose(f, g) {
+    def composed(x) { return f(g(x)) }
+    return composed
+}
+def double(x) { return x * 2 }
+def is_even(x) { return x % 2 == 0 }
+def add(a, b) { return a + b }
+
+nums = [1, 2, 3, 4, 5, 6]
+print(map(double, nums))
+print(filter(is_even, nums))
+print(reduce(add, nums, 0))
+print(map(compose(double, double), [1, 2, 3]))
+
+# Closures still work alongside classes and globals.
+tally = 0
+def bump() { global tally tally += 1 }
+bump()
+bump()
+print(tally)

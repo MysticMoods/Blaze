@@ -1,0 +1,141 @@
+# Slicing on lists, tuples, and strings. Bounds clamp instead of raising,
+# negative bounds count from the end, and a negative step walks backwards.
+
+xs = [0, 1, 2, 3, 4, 5]
+
+print(xs[1:3])
+print(xs[:3])
+print(xs[3:])
+print(xs[:])
+print(xs[2:2])
+
+# Negative bounds
+print(xs[-2:])
+print(xs[:-2])
+print(xs[-4:-1])
+
+# Steps
+print(xs[::2])
+print(xs[1::2])
+print(xs[::-1])
+print(xs[4:1:-1])
+print(xs[::-2])
+
+# Out-of-range bounds clamp rather than raising
+print(xs[100:])
+print(xs[-100:2])
+print(xs[3:1])
+
+# A full slice copies, so the original is untouched
+copy = xs[:]
+append(copy, 99)
+print(xs)
+print(copy)
+
+# Strings slice by character and produce strings
+s = "hello world"
+print(s[0:5])
+print(s[6:])
+print(s[-5:])
+print(s[::-1])
+print(s[::3])
+
+# Tuples slice to tuples
+t = (10, 20, 30, 40)
+print(t[1:3])
+print(t[::-1])
+
+# Bounds are arbitrary expressions, evaluated normally
+i = 1
+print(xs[i:i + 3])
+print(xs[len(xs) - 2:])
+
+# Nested and chained
+grid = [[1, 2, 3], [4, 5, 6]]
+print(grid[1][1:])
+print(grid[:1])
+
+# Slicing inside a function, where bounds are locals
+def middle(seq) {
+    return seq[1:-1]
+}
+print(middle([1, 2, 3, 4, 5]))
+print(middle("abcde"))
+
+# Errors are catchable
+try {
+    print(xs[::0])
+} catch e {
+    print("caught:", e)
+}
+
+try {
+    print({"a": 1}[0:1])
+} catch e {
+    print("caught:", e)
+}
+
+try {
+    print(xs["a":2])
+} catch e {
+    print("caught:", e)
+}
+
+# Slice assignment. A contiguous slice may resize the list; an extended one
+# (step != 1) must match length for length, as in Python.
+a = [0, 1, 2, 3, 4, 5]
+a[1:3] = [9, 9, 9]
+print(a)
+
+b = [0, 1, 2, 3, 4, 5]
+b[1:3] = []
+print(b)
+
+# An empty selection still has an insertion point
+c = [0, 1, 2, 3, 4, 5]
+c[2:2] = [99]
+print(c)
+
+d = [0, 1, 2, 3, 4, 5]
+d[:] = [7, 8]
+print(d)
+
+e = [0, 1, 2, 3, 4, 5]
+e[::2] = [10, 20, 30]
+print(e)
+
+f = [0, 1, 2, 3, 4, 5]
+f[-2:] = [77]
+print(f)
+
+# Any sequence works on the right, including a string and a range
+g = [0, 1, 2, 3]
+g[1:3] = "ab"
+print(g)
+h = [0, 1, 2, 3]
+h[1:3] = range(3)
+print(h)
+
+# Assignment mutates in place, so aliases observe it
+orig = [1, 2, 3]
+alias = orig
+orig[0:1] = [8, 8]
+print(orig, alias)
+print(orig is alias)
+
+# del on a slice
+p = [0, 1, 2, 3, 4, 5]
+del p[1:3]
+print(p)
+q = [0, 1, 2, 3, 4, 5]
+del q[::2]
+print(q)
+r = [0, 1, 2, 3, 4, 5]
+del r[:]
+print(r)
+
+# Failures are catchable
+s = [0, 1, 2, 3, 4, 5]
+try { s[::2] = [1, 2] } catch err { print("caught:", err) }
+try { s[0:1] = 5 } catch err { print("caught:", err) }
+try { (1, 2, 3)[0:1] = [9] } catch err { print("caught:", err) }

@@ -1,0 +1,62 @@
+# Method resolution, and the places these methods knowingly differ from CPython.
+
+# Shadowing a builtin's free-function form must not break the method. Method
+# names go through a dedicated table, not the global namespace -- before that,
+# assigning to `count` broke every `xs.count(...)` in the program.
+count = 0
+index = "not a function"
+copy = 42
+format = 7
+xs = [1, 2, 2, 3]
+print(xs.count(2))
+print(xs.index(3))
+print(xs.copy())
+print("{}!".format("hi"))
+print(count, index, copy, format)
+
+# Both spellings resolve to one implementation.
+print("ab".starts_with("a"), "ab".startswith("a"))
+print("ab".ends_with("b"), "ab".endswith("b"))
+print(upper("hi"), "hi".upper())
+print(join(["a", "b"], "-"), "-".join(["a", "b"]))
+
+# `maketrans` maps one-character strings rather than CPython's ordinals, since
+# Blaze dict keys are strings -- but `translate` gives the same result.
+table = "abc".maketrans("ab", "xy")
+print(table)
+print("aabbcc".translate(table))
+
+# Named format fields need a dict: a builtin cannot take keyword arguments.
+print("hi {name}".format_map({"name": "there"}))
+
+# `popitem` removes the greatest key, not the most recently inserted one --
+# `Value::Dict` is a HashMap and has no insertion order to honour.
+d = {"a": 1, "b": 2, "c": 3}
+print(d.popitem())
+print(d)
+
+# A method reaches only its own type.
+try { print("s".append(1)) } catch e { print(e.kind) }
+try { print([].upper()) } catch e { print(e.kind) }
+
+# A user's own `def` beats a builtin of the same name. `LoadGlobal` consults
+# globals before the function table, so before this was fixed a script defining
+# `add` got the *set* `add` -- and the builtins now cover every method of str,
+# list, dict, and set, so the colliding names are ordinary ones.
+#
+# Note these use names the assignments above did not touch: a module-level
+# assignment still wins over a `def`, which is why `count` is 0 up there.
+def add(a, b) { return a + b }
+def update(x) { return f"mine:{x}" }
+def discard(x) { return x * 2 }
+print(add(2, 3), update("v"), discard(4))
+
+# The methods still resolve, because they never went through globals.
+s = {1, 2}
+s.add(3)
+s.discard(1)
+print(s, [1, 1, 2].count(1))
+
+# And a later assignment still wins over both, as it always did.
+add = "now a string"
+print(add)

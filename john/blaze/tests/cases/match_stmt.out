@@ -1,0 +1,18 @@
+zero negative small large
+pair 3 big pair not a pair
+second arm 1 2
+fell through
+empty match is fine
+two
+subject evaluated 1 time(s)
+leaked is now 1
+nested match saw 2, outer a = 1
+flat 3 4
+found 3
+3 global-a
+keyword class pattern 1 2
+sequence 1 2
+sequence 1 2
+not a sequence: ab
+1 [2, 3] list
+pattern errors are compile-time; see the comment above

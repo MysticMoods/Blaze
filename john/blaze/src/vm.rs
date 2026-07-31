@@ -1,0 +1,4762 @@
+use std::collections::HashMap;
+use crate::compiler::MethodKind;
+use crate::instructions::{format_value, Instruction, IterState, Key, MatchOp, Value};
+use num_bigint::BigInt;
+use crate::compiler::CompiledProgram;
+use std::cell::RefCell;
+use std::fs::{File, OpenOptions};
+use std::io::{Write, Read};
+use std::rc::Rc;
+
+thread_local! {
+    static FILES: RefCell<HashMap<i64, File>> = RefCell::new(HashMap::new());
+    static FILE_ID_COUNTER: RefCell<i64> = const { RefCell::new(0) };
+}
+
+use std::sync::OnceLock;
+pub static GLOBAL_CODE: OnceLock<String> = OnceLock::new();
+pub static GLOBAL_FILE: OnceLock<String> = OnceLock::new();
+
+pub struct Frame {
+    pub pc: usize,
+    /// Function locals, indexed by the slot the resolver assigned at compile
+    /// time. Empty for the module-level frame, whose bindings are globals.
+    pub slots: Vec<Value>,
+    /// Locals that a nested function closes over, kept in shared cells so the
+    /// closure and this frame see each other's writes.
+    pub cells: HashMap<u16, Rc<RefCell<Value>>>,
+    /// Cells this frame captured from its defining scope.
+    pub captured: Vec<Rc<RefCell<Value>>>,
+    pub func_name: Option<String>,
+    /// Set for constructor calls: `init`'s own return value is thrown away so
+    /// that the freshly built object, already beneath it, is the result.
+    pub discard_return: bool,
+    /// A `return` that is waiting for this frame's `finally` blocks to run.
+    /// Per-frame, so a call made *inside* a finally cannot clobber it.
+    pub pending_return: Option<Value>,
+    /// Where to resume after a `finally` that a `break` or `continue` triggered.
+    ///
+    /// The counterpart of `pending_return` for the other two ways out of a `try`
+    /// block. An address rather than a value, because there is nothing to carry —
+    /// see `Instruction::ExitTry`.
+    pub pending_jump: Option<usize>,
+}
+
+pub struct VM {
+    pub stack: Vec<Value>,
+    pub frames: Vec<Frame>,
+    pub functions: HashMap<String, usize>,
+    pub function_params: HashMap<String, crate::compiler::FunctionSignature>,
+    /// (frame_depth, stack_depth, catch_pc, finally_pc)
+    pub try_handlers: Vec<crate::instructions::TryHandler>,
+    /// Value carried by a `throw`, or by an error being re-raised out of a
+    /// `finally`. The Rust error channel is a String, so the value travels here.
+    pub(crate) pending_error: Option<Value>,
+    /// Error being carried through a `finally` block, re-raised at its end.
+    unwinding: Option<Value>,
+    pub globals: HashMap<String, Value>,
+    pub instructions: Vec<Instruction>,
+    pub instruction_spans: Vec<std::ops::Range<usize>>,
+    /// Resolved module path -> module dict, so a repeated import is free.
+    module_cache: HashMap<String, Value>,
+    /// Modules currently being loaded, used to detect circular imports.
+    loading_modules: Vec<String>,
+    /// Mangled method name -> `@property`/`@staticmethod`/`@classmethod`. Absent
+    /// means an ordinary method.
+    method_kinds: HashMap<String, crate::compiler::MethodKind>,
+    /// Registered-dict count at which the next collection runs.
+    next_gc: usize,
+    /// Set by `Instruction::Yield`: the value handed out, and the frame lifted off
+    /// the stack. Read by `resume_generator`, which is the only thing that can put
+    /// them anywhere. A pair of fields rather than a return channel because the
+    /// dispatch loop's signature has to stay `Result<(), String>`.
+    yielded: Option<Value>,
+    suspended: Option<Frame>,
+    /// How many `call_value` re-entries are currently active.
+    ///
+    /// Blaze frames live on the heap, so ordinary recursion costs no Rust stack.
+    /// A builtin calling back into the VM does, though — each nesting level adds
+    /// a `run_until` frame — so this is capped rather than left to overflow the
+    /// real stack, which would abort the process instead of raising.
+    native_depth: usize,
+    /// An error to raise *instead of* the next instruction, used by `throw()` and
+    /// `close()` to resume a generator into a raise rather than into its code.
+    ///
+    /// A field rather than a parameter because the alternative is a second entry
+    /// point into the dispatch loop: the unwinding logic — find a handler, respect
+    /// `base_depth`, build the traceback — has to be the same either way, and a
+    /// copy of it would drift.
+    throwing: Option<String>,
+    /// The tasks of the `aio.run` currently executing, if any.
+    ///
+    /// Lives here rather than inside `run` because `aio.spawn` is an ordinary
+    /// builtin, reached from arbitrary Blaze code, and has to add to the loop
+    /// that is driving it. `None` means no loop is running, which is what makes
+    /// `spawn` outside one an error rather than a silent no-op.
+    pub scheduler: Option<crate::aio::Scheduler>,
+}
+
+/// Never collect below this many live dicts; below it a collection cannot pay
+/// for itself.
+const GC_MIN_THRESHOLD: usize = 256;
+
+/// How a suspended generator is woken up.
+pub enum Resume {
+    /// The value its suspended `yield` expression evaluates to.
+    Send(Value),
+    /// Raise this at the suspension point instead, so the body's own `catch` and
+    /// `finally` run. `gen.throw(e)` and `gen.close()` both arrive this way.
+    Throw(Value),
+}
+
+impl VM {
+    pub fn new(program: &CompiledProgram) -> Self {
+        let mut globals = HashMap::new();
+
+        for (name, class_val) in &program.classes {
+            globals.insert(name.clone(), class_val.clone());
+        }
+        
+        globals.insert("range".to_string(), Value::NativeFunction(|args| {
+            // Previously a non-int argument silently became 0 and a zero step
+            // silently produced an empty range; both are now reported.
+            let int_at = |i: usize| match &args[i] {
+                Value::Int(n) => Ok(*n),
+                Value::Bool(b) => Ok(i64::from(*b)),
+                // A `Range` stores `i64` bounds and steps one by O(1) arithmetic,
+                // which is what keeps `range(10_000_000)` from allocating. An
+                // arbitrary-precision bound would mean giving that up, so it is
+                // refused -- and refused by *saying so*, rather than reporting
+                // that an integer is not an integer.
+                Value::BigInt(_) => Err(format!(
+                    "range() argument {} is too large: bounds must fit in 64 bits",
+                    i + 1
+                )),
+                other => Err(format!(
+                    "range() argument {} must be an integer, got {}",
+                    i + 1,
+                    type_name(other)
+                )),
+            };
+
+            let (start, end, step) = match args.len() {
+                1 => (0, int_at(0)?, 1),
+                2 => (int_at(0)?, int_at(1)?, 1),
+                3 => (int_at(0)?, int_at(1)?, int_at(2)?),
+                _ => return Err("range() requires 1 to 3 int arguments".to_string()),
+            };
+            if step == 0 {
+                return Err("range() step cannot be zero".to_string());
+            }
+
+            // Lazy: the values are computed on access, never stored.
+            Ok(Value::Range(start, end, step))
+        }));
+
+        // `print` and `str` are `NativeVm` builtins in callbacks.rs, since running
+        // a user `__str__` needs the interpreter.
+
+        globals.insert("float".to_string(), Value::NativeFunction(|args| {
+            match args.first().ok_or("float() requires 1 argument")? {
+                Value::Float(f) => Ok(Value::Float(*f)),
+                Value::Int(n) => Ok(Value::Float(*n as f64)),
+                Value::BigInt(n) => {
+                    use num_traits::ToPrimitive;
+                    // Saturates to infinity above ~1.8e308, as a float literal
+                    // that large does. CPython raises instead; the divergence is
+                    // narrow and is noted in the golden case.
+                    n.to_f64()
+                        .map(Value::Float)
+                        .ok_or_else(|| "Cannot convert to float".to_string())
+                }
+                Value::Bool(b) => Ok(Value::Float(if *b { 1.0 } else { 0.0 })),
+                Value::Str(s) => s
+                    .trim()
+                    .parse::<f64>()
+                    .map(Value::Float)
+                    .map_err(|_| format!("Cannot convert {:?} to float", s)),
+                other => Err(format!("Cannot convert {:?} to float", other)),
+            }
+        }));
+
+        globals.insert("bool".to_string(), Value::NativeFunction(|args| {
+            let val = args.first().ok_or("bool() requires 1 argument")?;
+            Ok(Value::Bool(is_truthy(val)))
+        }));
+
+        // `type(x)` names the value's type. A *string* rather than a class object:
+        // Blaze has no metaclass, and `type(x) == "int"` is what a script actually
+        // wants to write.
+        globals.insert("type".to_string(), Value::NativeFunction(|args| {
+            let val = args.first().ok_or("type() requires 1 argument")?;
+            Ok(Value::Str(match val {
+                // An instance reports its own class, not the generic "object" that
+                // `type_name` uses for error messages -- `type(p) == "Point"` is
+                // the useful answer and the one Python gives.
+                Value::Object(class_name, _) => class_name.clone(),
+                other => type_name(other).to_string(),
+            }))
+        }));
+
+        // `len(x)` compiles straight to Instruction::Len, but `x.len()` goes
+        // through a normal call, so the function has to exist as a value too.
+        globals.insert("len".to_string(), Value::NativeFunction(|args| {
+            match args.first().ok_or("len() requires 1 argument")? {
+                Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+                Value::List(l) => Ok(Value::Int(l.borrow().len() as i64)),
+                Value::Tuple(t) => Ok(Value::Int(t.len() as i64)),
+                Value::Set(set) => Ok(Value::Int(set.borrow().len() as i64)),
+                Value::Range(a, b, c) => {
+                    Ok(Value::Int(crate::instructions::range_len(*a, *b, *c) as i64))
+                }
+                Value::Dict(d) => Ok(Value::Int(d.borrow().len() as i64)),
+                other => Err(format!("len() called on invalid type: {:?}", other)),
+            }
+        }));
+
+        globals.insert("input".to_string(), Value::NativeFunction(|args| {
+            use std::io::{self, Write};
+            if let Some(Value::Str(prompt)) = args.first() {
+                print!("{}", prompt);
+                io::stdout().flush().map_err(|e| e.to_string())?;
+            }
+            let mut input = String::new();
+            io::stdin().read_line(&mut input).map_err(|e| e.to_string())?;
+            Ok(Value::Str(input.trim().to_string()))
+        }));
+
+        globals.insert("int".to_string(), Value::NativeFunction(|args| {
+            match args.first().ok_or("int() requires 1 argument")? {
+                Value::Int(n) => Ok(Value::Int(*n)),
+                Value::BigInt(n) => Ok(Value::BigInt(n.clone())),
+                // Truncates towards zero, as in Python -- and exactly, however
+                // large the float is. `as i64` would saturate at `i64::MAX`.
+                Value::Float(f) => {
+                    use num_traits::FromPrimitive;
+                    if !f.is_finite() {
+                        return Err(format!("Cannot convert {} to int", f));
+                    }
+                    num_bigint::BigInt::from_f64(f.trunc())
+                        .map(Value::integer)
+                        .ok_or_else(|| format!("Cannot convert {} to int", f))
+                }
+                Value::Bool(b) => Ok(Value::Int(if *b { 1 } else { 0 })),
+                // Reporting the failure beats silently yielding 0. Parsed at
+                // arbitrary precision, so a literal too long for an `i64` is a
+                // number rather than an error.
+                Value::Str(s) => {
+                    let text = s.trim();
+                    match text.parse::<i64>() {
+                        Ok(n) => Ok(Value::Int(n)),
+                        Err(_) => text
+                            .parse::<num_bigint::BigInt>()
+                            .map(Value::integer)
+                            .map_err(|_| format!("Cannot convert {:?} to int", s)),
+                    }
+                }
+                other => Err(format!("Cannot convert {:?} to int", other)),
+            }
+        }));
+
+        // `list`, `tuple`, `set`, `sum`, `min`, `max`, and `sorted` live in
+        // `callbacks.rs`: each needs every element of its argument, and "every
+        // element" means the iterator protocol, which needs the VM.
+
+        // `min`, `max`, and `sorted` live in `callbacks.rs`: each takes a `key`
+        // function, which a plain `NativeFunction` has no way to call.
+
+        globals.insert("abs".to_string(), Value::NativeFunction(|args| {
+            match args.first().ok_or("abs() requires 1 argument")? {
+                // `abs(i64::MIN)` is the one case that does not fit, so it
+                // promotes rather than failing.
+                Value::Int(n) => Ok(match n.checked_abs() {
+                    Some(m) => Value::Int(m),
+                    None => Value::integer(-num_bigint::BigInt::from(*n)),
+                }),
+                Value::Bool(b) => Ok(Value::Int(i64::from(*b))),
+                Value::BigInt(n) => {
+                    use num_traits::Signed;
+                    Ok(Value::integer(n.abs()))
+                }
+                Value::Float(f) => Ok(Value::Float(f.abs())),
+                other => Err(format!("abs() expects a number, got {:?}", other)),
+            }
+        }));
+
+        // `round(x)` and `round(x, digits)`.
+        //
+        // Follows CPython on the two things about it that surprise people, since
+        // a language whose corpus is diffed against CPython cannot afford a third
+        // rounding rule: a half rounds to **even** (`round(0.5)` is 0, not 1), and
+        // one argument returns an *int* while two return a float.
+        globals.insert("round".to_string(), Value::NativeFunction(|args| {
+            let value = match args.first().ok_or("round() requires 1 argument")? {
+                // An integer is already round, at any precision.
+                Value::Int(n) => return Ok(Value::Int(*n)),
+                Value::BigInt(n) => return Ok(Value::BigInt(n.clone())),
+                Value::Bool(b) => return Ok(Value::Int(i64::from(*b))),
+                Value::Float(f) => *f,
+                other => return Err(format!("round() expects a number, got {:?}", other)),
+            };
+            let digits = match args.get(1) {
+                None | Some(Value::Nil) => None,
+                Some(Value::Int(n)) => Some(*n),
+                Some(Value::Bool(b)) => Some(i64::from(*b)),
+                Some(other) => {
+                    return Err(format!("round() digits must be an integer, got {:?}", other))
+                }
+            };
+
+            // `f64::round_ties_even` is exactly Python's rule; `f64::round` is
+            // half-away-from-zero and would disagree on every .5.
+            let Some(digits) = digits else {
+                if !value.is_finite() {
+                    return Err(format!("cannot convert {} to an integer", value));
+                }
+                // Converted through a `BigInt` for the same reason `int()` is:
+                // `as i64` saturates, and `Value::integer` demotes whatever fits,
+                // so the "a BigInt never holds a small value" invariant holds.
+                use num_traits::FromPrimitive;
+                return num_bigint::BigInt::from_f64(value.round_ties_even())
+                    .map(Value::integer)
+                    .ok_or_else(|| format!("cannot convert {} to an integer", value));
+            };
+
+            if !value.is_finite() {
+                return Ok(Value::Float(value));
+            }
+
+            // Round on the *decimal* rendering, not by scaling.
+            //
+            // Scaling looks equivalent and is not: `2.675 * 100.0` rounds up to
+            // exactly 267.5, and rounding that gives 2.68 -- where CPython says
+            // 2.67, because the stored value is 2.67499999999999982. Rust's
+            // `{:.n}` formats the exact binary value, which is the same thing
+            // CPython's `_Py_dg_dtoa` does, so the two agree digit for digit.
+            if digits >= 0 {
+                // Past 17 significant digits every f64 is already exact, and the
+                // formatter would just emit zeros.
+                if digits > 323 {
+                    return Ok(Value::Float(value));
+                }
+                let text = format!("{:.*}", digits as usize, value);
+                return Ok(Value::Float(text.parse::<f64>().unwrap_or(value)));
+            }
+
+            // Negative digits round to tens, hundreds, ... There is no decimal
+            // rendering to lean on, so this is the scaled form -- which is what
+            // CPython falls back to as well.
+            if digits < -323 {
+                return Ok(Value::Float(0.0 * value.signum()));
+            }
+            let scale = 10f64.powi(-digits as i32);
+            let scaled = value / scale;
+            if !scaled.is_finite() {
+                return Ok(Value::Float(value));
+            }
+            Ok(Value::Float(scaled.round_ties_even() * scale))
+        }));
+
+        // Every method of `str`, `list`, and `dict` -- the CPython surface --
+        // is registered here as a free function too, so `upper(s)` and
+        // `s.upper()` stay two spellings of one implementation.
+        crate::builtins::install(&mut globals);
+
+        // After `builtins::install`, because the callback-capable `sorted`,
+        // `min`, `max`, and `sort` replace the plain versions registered above
+        // and below rather than sitting alongside them.
+        crate::callbacks::install(&mut globals);
+
+        // Iteration ends by raising this, as in Python. It is a value rather than
+        // a class because Blaze has no exception hierarchy — `catch e` inspects
+        // `e.kind`, and this is the same shape `make_error_value` produces, so
+        // `throw StopIteration` and an internal one are indistinguishable to
+        // `ForIter`.
+        globals.insert(
+            "StopIteration".to_string(),
+            make_error_value("StopIteration"),
+        );
+
+        // What `gen.close()` raises at the suspension point. Same shape and same
+        // reasoning as `StopIteration`, so a generator can `catch e` on it and run
+        // its own cleanup — which is the entire point of `close()`.
+        globals.insert(
+            "GeneratorExit".to_string(),
+            make_error_value("GeneratorExit"),
+        );
+
+        globals.insert("open".to_string(), Value::NativeFunction(|args| {
+            if let (Some(Value::Str(path)), Some(Value::Str(mode))) = (args.first(), args.get(1)) {
+                let p = path.as_str();
+                let m = mode.as_str();
+                let file = if m == "w" {
+                    OpenOptions::new().write(true).create(true).truncate(true).open(p).map_err(|e| e.to_string())?
+                } else if m == "a" {
+                    OpenOptions::new().append(true).create(true).open(p).map_err(|e| e.to_string())?
+                } else {
+                    OpenOptions::new().read(true).open(p).map_err(|e| e.to_string())?
+                };
+                let id = FILE_ID_COUNTER.with(|c| { let mut counter = c.borrow_mut(); *counter += 1; *counter });
+                FILES.with(|f| f.borrow_mut().insert(id, file));
+                Ok(Value::Int(id))
+            } else {
+                Err("open() requires path and mode".to_string())
+            }
+        }));
+
+        globals.insert("write".to_string(), Value::NativeFunction(|args| {
+            if let (Some(Value::Int(id)), Some(Value::Str(content))) = (args.first(), args.get(1)) {
+                FILES.with(|f| -> Result<(), String> {
+                    if let Some(file) = f.borrow_mut().get_mut(id) {
+                        file.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+                        Ok(())
+                    } else {
+                        Err("File not open".to_string())
+                    }
+                })?;
+                Ok(Value::Int(0))
+            } else {
+                Err("write() requires file id and content".to_string())
+            }
+        }));
+
+        globals.insert("close".to_string(), Value::NativeFunction(|args| {
+            if let Some(Value::Int(id)) = args.first() {
+                FILES.with(|f| {
+                    f.borrow_mut().remove(id);
+                });
+                Ok(Value::Int(0))
+            } else {
+                Err("close() requires file id".to_string())
+            }
+        }));
+
+        globals.insert("read".to_string(), Value::NativeFunction(|args| {
+            if let Some(Value::Int(id)) = args.first() {
+                let content = FILES.with(|f| -> Result<String, String> {
+                    if let Some(file) = f.borrow_mut().get_mut(id) {
+                        let mut buf = String::new();
+                        file.read_to_string(&mut buf).map_err(|e| e.to_string())?;
+                        Ok(buf)
+                    } else {
+                        Err("File not open".to_string())
+                    }
+                })?;
+                Ok(Value::Str(content))
+            } else {
+                Err("read() requires file id".to_string())
+            }
+        }));
+
+
+
+        // A user's own `def` beats a builtin of the same name.
+        //
+        // `LoadGlobal` looks in `globals` before the function table, so a
+        // builtin would otherwise shadow the user's definition -- and since the
+        // builtins now include every method of str/list/dict/set, that means
+        // ordinary names like `add`, `count`, `index`, `update`, and `remove`.
+        // A script defining `def add(a, b)` got the *set* `add` instead, which
+        // is how this was found. Dropping the shadowed builtins here keeps a
+        // later `add = 3` assignment working too, since that just writes to
+        // `globals` as before.
+        for name in program.functions.keys() {
+            // Methods are keyed "Class.method" and cannot collide.
+            if !name.contains('.') {
+                globals.remove(name);
+            }
+        }
+
+        Self {
+            stack: Vec::new(),
+            // The module-level frame holds no slots; its bindings are globals.
+            frames: vec![Frame {
+                pc: 0,
+                slots: Vec::new(),
+                cells: HashMap::new(),
+                captured: Vec::new(),
+                func_name: Some("<main>".to_string()),
+                discard_return: false,
+                        pending_return: None,
+                        pending_jump: None,
+            }],
+            functions: program.functions.clone(),
+            function_params: program.function_params.clone(),
+            try_handlers: Vec::new(),
+            throwing: None,
+            scheduler: None,
+            pending_error: None,
+            unwinding: None,
+            native_depth: 0,
+            method_kinds: program.method_kinds.clone(),
+            yielded: None,
+            suspended: None,
+            globals,
+            instructions: program.instructions.clone(),
+            instruction_spans: program.instruction_spans.clone(),
+            module_cache: HashMap::new(),
+            next_gc: GC_MIN_THRESHOLD,
+            loading_modules: Vec::new(),
+        }
+    }
+
+    pub fn run(&mut self) -> Result<(), String> {
+        self.run_until(0)
+    }
+
+    /// The dispatch loop, running until the frame stack shrinks back to
+    /// `base_depth`.
+    ///
+    /// `run` passes 0, which means "until every frame has returned" — the
+    /// original behaviour. `call_value` passes the depth it found, so a builtin
+    /// can push a frame, run *just* that call to completion, and get its value
+    /// back. That re-entrancy is what lets `sorted(xs, key=f)` exist: a callback
+    /// has to be invoked in the middle of the builtin's own logic, so returning a
+    /// jump target the way `dispatch_dunder` does is not enough.
+    fn run_until(&mut self, base_depth: usize) -> Result<(), String> {
+        if self.frames.len() <= base_depth {
+            return Ok(());
+        }
+
+        let mut step_count: u64 = 0;
+
+        while self.frames.len() > base_depth {
+            let mut pc = self.frames.last().unwrap().pc;
+
+            while pc < self.instructions.len() {
+                step_count += 1;
+                // Collection is driven by how much has been allocated, not by how
+                // many instructions have run. A loop that allocates nothing never
+                // pays for a collection; the step counter only paces the cheap
+                // length check.
+                if step_count.is_multiple_of(1024) {
+                    let live = Self::heap_size();
+                    if live >= self.next_gc {
+                        self.gc_collect();
+                        let remaining = Self::heap_size();
+                        // Grow the threshold with the surviving set, so programs
+                        // with a large live heap do not collect continuously.
+                        self.next_gc = remaining.saturating_mul(2).max(GC_MIN_THRESHOLD);
+                    }
+                }
+
+                let instruction = self.instructions[pc].clone();
+                pc += 1;
+
+                // Every dispatch arm runs inside a closure, so a `return Ok(())`
+                // inside it means "done with this instruction" — it does *not*
+                // leave the loop. `Return` and `Halt` do need to leave, and the
+                // depth check after the closure is what lets them: both shrink the
+                // frame stack to `base_depth`, and nothing else can, so that is a
+                // reliable signal needing no extra flag.
+                //
+                // Getting this wrong is silent rather than loud. Returning from
+                // the closure alone falls through to the next instruction, which
+                // for a function body is the trailing `Push(Nil); Return` the
+                // compiler appends — so a callback's real value came back as
+                // `nil`, with no error anywhere.
+                let res: Result<(), String> = (|| {
+                    // `throw()`/`close()` resume a generator into a raise rather
+                    // than into its code, so the instruction at the suspension
+                    // point is skipped. It is never reached later either: the
+                    // error either finds a handler and jumps to it, or finishes
+                    // the generator. `pending_error` already holds the value the
+                    // `catch` clause will bind.
+                    if let Some(message) = self.throwing.take() {
+                        return Err(message);
+                    }
+                    match instruction {
+                        Instruction::Push(val) => {
+                            self.stack.push(val.clone());
+                        }
+                        Instruction::Add => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__add__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            // `+` is also string concatenation.
+                            let res = if let (Value::Str(x), Value::Str(y)) = (&a, &b) {
+                                Value::Str(x.clone() + y)
+                            } else {
+                                numeric_binop(a, b, "+",
+                                    |x, y| Ok(x.checked_add(y)),
+                                    |x, y| Ok(x + y),
+                                    |x, y| x + y)?
+                            };
+                            self.stack.push(res);
+                        }
+                        Instruction::Sub => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__sub__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            // On two sets, `-` is difference.
+                            if let (Value::Set(x), Value::Set(y)) = (&a, &b) {
+                                let difference: std::collections::HashSet<Key> =
+                                    x.borrow().difference(&y.borrow()).cloned().collect();
+                                self.stack.push(Value::set_of_keys(difference));
+                                return Ok(());
+                            }
+                            let res = numeric_binop(a, b, "-",
+                                |x, y| Ok(x.checked_sub(y)),
+                                |x, y| Ok(x - y),
+                                |x, y| x - y)?;
+                            self.stack.push(res);
+                        }
+                        Instruction::Mul => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__mul__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            let res = numeric_binop(a, b, "*",
+                                |x, y| Ok(x.checked_mul(y)),
+                                |x, y| Ok(x * y),
+                                |x, y| x * y)?;
+                            self.stack.push(res);
+                        }
+                        Instruction::Div => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__div__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            let res = numeric_binop(a, b, "/",
+                                |x, y| {
+                                    if y == 0 { return Err("Division by zero".to_string()); }
+                                    Ok(x.checked_div(y))
+                                },
+                                |x, y| {
+                                    if *y == BigInt::from(0) { return Err("Division by zero".to_string()); }
+                                    Ok(x / y)
+                                },
+                                |x, y| x / y)?;
+                            self.stack.push(res);
+                        }
+                        Instruction::FloorDiv => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__floordiv__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            let res = numeric_binop(
+                                a, b, "//",
+                                int_floor_div,
+                                |x, y| {
+                                    if *y == BigInt::from(0) { return Err("Division by zero".to_string()); }
+                                    Ok(big_floor_div(x, y))
+                                },
+                                |x, y| (x / y).floor(),
+                            )?;
+                            self.stack.push(res);
+                        }
+                        Instruction::Mod => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__mod__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            let res = numeric_binop(
+                                a, b, "%",
+                                int_mod,
+                                |x, y| {
+                                    if *y == BigInt::from(0) { return Err("Modulo by zero".to_string()); }
+                                    Ok(big_mod(x, y))
+                                },
+                                |x, y| x.rem_euclid(y),
+                            )?;
+                            self.stack.push(res);
+                        }
+                        Instruction::Pow => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__pow__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            // A negative integer exponent widens to float, as in
+                            // Python. A positive one stays exact however large it
+                            // grows -- `2 ** 1000` is the headline case for having
+                            // arbitrary precision at all.
+                            let res = match (a.as_bigint(), b.as_bigint()) {
+                                (Some(base), Some(exp)) if !matches!(a, Value::Float(_)) => {
+                                    use num_traits::{Signed, ToPrimitive};
+                                    if exp.is_negative() {
+                                        let (x, y) = (base.to_f64(), exp.to_f64());
+                                        match (x, y) {
+                                            (Some(x), Some(y)) => Value::Float(x.powf(y)),
+                                            // Only if the base has no `f64` at
+                                            // all, which needs a magnitude past
+                                            // ~1.8e308.
+                                            _ => {
+                                                return Err(
+                                                    "'**' received an integer too large to convert to a float"
+                                                        .to_string(),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        // The result has about `exp * log2(base)`
+                                        // bits, so a large exponent is not slow --
+                                        // it is an out-of-memory abort. Refused
+                                        // with an error instead.
+                                        let Some(exp) = exp.to_u32() else {
+                                            return Err(
+                                                "Exponent too large: the result would not fit in memory"
+                                                    .to_string(),
+                                            );
+                                        };
+                                        Value::integer(num_traits::Pow::pow(base, exp))
+                                    }
+                                }
+                                _ => numeric_binop(
+                                    a, b, "**",
+                                    |_, _| unreachable!("two integers are handled above"),
+                                    |_, _| unreachable!("two integers are handled above"),
+                                    |x, y| x.powf(y),
+                                )?,
+                            };
+                            self.stack.push(res);
+                        }
+                        Instruction::Eq => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__eq__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            self.stack.push(Value::Bool(a == b));
+                        }
+                        Instruction::NotEq => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            self.stack.push(Value::Bool(a != b));
+                        }
+                        Instruction::Gt => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            // `a > b` is `b < a`, so the receiver swaps.
+                            if let Some(start) =
+                                self.dispatch_dunder(&b, "__lt__", vec![a.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            if let Some(result) = set_relation(&a, &b, ">") {
+                                self.stack.push(Value::Bool(result));
+                                return Ok(());
+                            }
+                            let ord = compare_values(&a, &b, ">")?;
+                            self.stack.push(Value::Bool(ord.is_gt()));
+                        }
+                        Instruction::Lt => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            // `a > b` is `b < a`, so the receiver swaps.
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__lt__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            if let Some(result) = set_relation(&a, &b, "<") {
+                                self.stack.push(Value::Bool(result));
+                                return Ok(());
+                            }
+                            let ord = compare_values(&a, &b, "<")?;
+                            self.stack.push(Value::Bool(ord.is_lt()));
+                        }
+                        Instruction::GreaterEq => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            // `a > b` is `b < a`, so the receiver swaps.
+                            if let Some(start) =
+                                self.dispatch_dunder(&b, "__le__", vec![a.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            if let Some(result) = set_relation(&a, &b, ">=") {
+                                self.stack.push(Value::Bool(result));
+                                return Ok(());
+                            }
+                            let ord = compare_values(&a, &b, ">=")?;
+                            self.stack.push(Value::Bool(ord.is_ge()));
+                        }
+                        Instruction::LessEq => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            // `a > b` is `b < a`, so the receiver swaps.
+                            if let Some(start) =
+                                self.dispatch_dunder(&a, "__le__", vec![b.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            if let Some(result) = set_relation(&a, &b, "<=") {
+                                self.stack.push(Value::Bool(result));
+                                return Ok(());
+                            }
+                            let ord = compare_values(&a, &b, "<=")?;
+                            self.stack.push(Value::Bool(ord.is_le()));
+                        }
+                        Instruction::And => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            self.stack.push(match (a, b) {
+                                (Value::Bool(x), Value::Bool(y)) => Value::Bool(x && y),
+                                _ => return Err("Type mismatch in And".to_string()),
+                            });
+                        }
+                        Instruction::Or => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            self.stack.push(match (a, b) {
+                                (Value::Bool(x), Value::Bool(y)) => Value::Bool(x || y),
+                                _ => return Err("Type mismatch in Or".to_string()),
+                            });
+                        }
+                        Instruction::Not => {
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            self.stack.push(match a {
+                                Value::Bool(x) => Value::Bool(!x),
+                                _ => return Err("Type mismatch in Not".to_string()),
+                            });
+                        }
+                        Instruction::Neg => {
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            self.stack.push(match a {
+                                // `-i64::MIN` is the one negation that overflows,
+                                // so it promotes rather than failing.
+                                Value::Int(n) => match n.checked_neg() {
+                                    Some(m) => Value::Int(m),
+                                    None => Value::integer(-BigInt::from(n)),
+                                },
+                                Value::Bool(b) => Value::Int(-i64::from(b)),
+                                Value::BigInt(ref n) => Value::integer(-(**n).clone()),
+                                Value::Float(f) => Value::Float(-f),
+                                other => return Err(format!("Cannot negate {:?}", other)),
+                            });
+                        }
+                        Instruction::Contains => {
+                            let haystack = self.stack.pop().ok_or("Stack underflow")?;
+                            let needle = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&haystack, "__contains__", vec![needle.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            let found = match (&needle, &haystack) {
+                                (Value::Str(n), Value::Str(h)) => h.contains(n.as_str()),
+                                (_, Value::List(l)) => l.borrow().contains(&needle),
+                                (_, Value::Tuple(t)) => t.contains(&needle),
+                                // O(1), and an unhashable needle cannot be in a
+                                // set by construction, so it is `false` rather
+                                // than an error -- matching Python.
+                                (_, Value::Set(set)) => match Key::of(&needle) {
+                                    Ok(key) => set.borrow().contains(&key),
+                                    Err(_) => false,
+                                },
+                                // Solved arithmetically: membership in a range
+                                // must not depend on its length.
+                                (Value::Int(n), Value::Range(start, stop, step)) => {
+                                    let offset = n - start;
+                                    let in_bounds = if *step > 0 {
+                                        n >= start && n < stop
+                                    } else {
+                                        n <= start && n > stop
+                                    };
+                                    in_bounds && offset % step == 0
+                                }
+                                (_, Value::Range(..)) => false,
+                                // For dicts `in` tests keys, as in Python. An
+                                // unhashable needle is an error, not `false`.
+                                (needle, Value::Dict(d)) => {
+                                    let key = Key::of(needle)?;
+                                    d.borrow().contains_key(&key)
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "Cannot test membership of {:?} in {:?}",
+                                        needle, haystack
+                                    ))
+                                }
+                            };
+                            self.stack.push(Value::Bool(found));
+                        }
+                        Instruction::BitAnd
+                        | Instruction::BitOr
+                        | Instruction::BitXor
+                        | Instruction::Shl
+                        | Instruction::Shr => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+
+                            // On two sets these spell the algebra, as in Python:
+                            // `|` union, `&` intersection, `^` symmetric
+                            // difference. Both operands must be sets — the
+                            // methods are the form that takes any iterable.
+                            if let (Value::Set(x), Value::Set(y)) = (&a, &b) {
+                                let (left, right) = (x.borrow(), y.borrow());
+                                let combined: std::collections::HashSet<Key> = match instruction {
+                                    Instruction::BitAnd => left.intersection(&right).cloned().collect(),
+                                    Instruction::BitOr => left.union(&right).cloned().collect(),
+                                    Instruction::BitXor => {
+                                        left.symmetric_difference(&right).cloned().collect()
+                                    }
+                                    _ => {
+                                        return Err(
+                                            "Shift operators do not apply to sets".to_string()
+                                        )
+                                    }
+                                };
+                                drop((left, right));
+                                self.stack.push(Value::set_of_keys(combined));
+                                return Ok(());
+                            }
+
+                            let (Some(x), Some(y)) = (a.as_bigint(), b.as_bigint()) else {
+                                return Err(format!(
+                                    "Bitwise operations require integers or two sets, got {} and {}",
+                                    type_name(&a),
+                                    type_name(&b)
+                                ));
+                            };
+                            // Done in arbitrary precision throughout. `&`, `|`,
+                            // and `^` on two `i64`s can never overflow, but `<<`
+                            // can, and `1 << 200` is exactly the kind of thing
+                            // bignums exist for; keeping one path avoids the
+                            // shifts disagreeing with the rest.
+                            let result = match instruction {
+                                Instruction::BitAnd => x & y,
+                                Instruction::BitOr => x | y,
+                                Instruction::BitXor => x ^ y,
+                                shift_op => {
+                                    use num_traits::ToPrimitive;
+                                    let shift = y.to_u32().ok_or_else(|| {
+                                        "Shift amount must be a non-negative integer that fits in 32 bits"
+                                            .to_string()
+                                    })?;
+                                    if matches!(shift_op, Instruction::Shl) {
+                                        x << shift
+                                    } else {
+                                        x >> shift
+                                    }
+                                }
+                            };
+                            self.stack.push(Value::integer(result));
+                        }
+                        Instruction::BitNot => {
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            match a.as_bigint() {
+                                // `~n` is `-n - 1`, which is what `!` computes on
+                                // a two's-complement `i64` and what `BigInt`'s
+                                // `Not` computes for any width.
+                                Some(n) => self.stack.push(Value::integer(!n)),
+                                None => {
+                                    return Err(format!("Cannot apply '~' to {:?}", a))
+                                }
+                            }
+                        }
+                        Instruction::DeleteIndex => {
+                            let index = self.stack.pop().ok_or("Stack underflow")?;
+                            let container = self.stack.pop().ok_or("Stack underflow")?;
+                            match (&container, &index) {
+                                (Value::Dict(d), index) => {
+                                    let key = Key::of(index)?;
+                                    if d.borrow_mut().remove(&key).is_none() {
+                                        return Err(format!("Key not found: {}", format_value(index, true)));
+                                    }
+                                }
+                                (Value::List(l), Value::Int(i)) => {
+                                    let len = l.borrow().len();
+                                    let at = resolve_index(*i, len, "List")?;
+                                    l.borrow_mut().remove(at);
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "Cannot delete {:?} from {:?}", index, container
+                                    ))
+                                }
+                            }
+                        }
+                        Instruction::Identical => {
+                            let b = self.stack.pop().ok_or("Stack underflow")?;
+                            let a = self.stack.pop().ok_or("Stack underflow")?;
+                            self.stack.push(Value::Bool(is_identical(&a, &b)));
+                        }
+                        Instruction::LoadSuperMethod(method) => {
+                            // The enclosing method is compiled as "Class.method",
+                            // so the current frame names the class to start from.
+                            let current = self
+                                .frames
+                                .last()
+                                .and_then(|f| f.func_name.clone())
+                                .ok_or("super used outside a method")?;
+                            let class_name = current
+                                .rsplit_once('.')
+                                .map(|(c, _)| c.to_string())
+                                .ok_or("super used outside a method")?;
+                            // `super` continues along the receiver's own MRO, so
+                            // a mixin's `super` reaches its sibling rather than
+                            // its own base — the point of a linearization.
+                            let receiver_class = self
+                                .frames
+                                .last()
+                                .and_then(|f| f.slots.first())
+                                .and_then(|v| match v {
+                                    Value::Object(c, _) => Some(c.clone()),
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| class_name.clone());
+                            let order = self.mro(&receiver_class);
+                            let after = order
+                                .iter()
+                                .position(|c| *c == class_name)
+                                .map(|i| i + 1)
+                                .unwrap_or(0);
+                            let parent = order.get(after).cloned().ok_or_else(|| {
+                                format!("Class {} has no parent to call super on", class_name)
+                            })?;
+                            let (mangled, _) = self
+                                .find_method(&parent, &method)
+                                .ok_or_else(|| format!("No method {} on {}", method, parent))?;
+                            let owner = mangled
+                                .rsplit_once('.')
+                                .map(|(c, _)| c.to_string())
+                                .unwrap_or(parent);
+
+                            // `self` is always slot 0 of a method frame.
+                            let receiver = self
+                                .frames
+                                .last()
+                                .and_then(|f| f.slots.first().cloned())
+                                .ok_or("super used outside a method")?;
+                            let Value::Object(actual_class, obj_ref) = receiver else {
+                                return Err("super requires a method receiver".to_string());
+                            };
+                            // Look the method up starting at the parent, but keep the
+                            // receiver's real class so `self` stays virtual.
+                            self.stack.push(Value::BoundMethod(obj_ref, actual_class, owner, method));
+                        }
+                        Instruction::Pop => {
+                            self.stack.pop();
+                        }
+                        Instruction::Dup => {
+                            let top = self.stack.last().ok_or("Stack underflow")?.clone();
+                            self.stack.push(top);
+                        }
+                        Instruction::Dup2 => {
+                            let len = self.stack.len();
+                            if len < 2 {
+                                return Err("Stack underflow".to_string());
+                            }
+                            let lower = self.stack[len - 2].clone();
+                            let upper = self.stack[len - 1].clone();
+                            self.stack.push(lower);
+                            self.stack.push(upper);
+                        }
+                        Instruction::Store(name) => {
+                            let val = self.stack.pop().ok_or("Stack underflow")?;
+                            self.globals.insert(name.clone(), val);
+                        }
+                        Instruction::StoreLocal(slot) => {
+                            let val = self.stack.pop().ok_or("Stack underflow")?;
+                            let frame = self.frames.last_mut().ok_or("No frame")?;
+                            let idx = slot as usize;
+                            if idx >= frame.slots.len() {
+                                return Err(format!("Local slot {} out of range", idx));
+                            }
+                            frame.slots[idx] = val;
+                        }
+                        Instruction::LoadLocal(slot) => {
+                            let frame = self.frames.last().ok_or("No frame")?;
+                            let value = frame
+                                .slots
+                                .get(slot as usize)
+                                .ok_or_else(|| format!("Local slot {} out of range", slot))?
+                                .clone();
+                            self.stack.push(value);
+                        }
+                        Instruction::StoreGlobal(name) => {
+                            let val = self.stack.pop().ok_or("Stack underflow")?;
+                            self.globals.insert(name, val);
+                        }
+                        Instruction::LoadGlobal(name) => {
+                            if let Some(val) = self.globals.get(&name) {
+                                self.stack.push(val.clone());
+                            } else if self.functions.contains_key(&name) {
+                                // A bare function name evaluates to a reference to
+                                // it; `CallDynamic` resolves that against the
+                                // function table.
+                                self.stack.push(Value::Function(name.clone()));
+                            } else {
+                                return Err(format!("Var {} not found", name));
+                            }
+                        }
+                        Instruction::LoadCell(slot) => {
+                            let frame = self.frames.last().ok_or("No frame")?;
+                            let value = match frame.cells.get(&slot) {
+                                Some(cell) => cell.borrow().clone(),
+                                // Not yet celled: the slot still holds the value
+                                // directly, e.g. before the closure was built.
+                                None => frame
+                                    .slots
+                                    .get(slot as usize)
+                                    .ok_or_else(|| format!("Local slot {} out of range", slot))?
+                                    .clone(),
+                            };
+                            self.stack.push(value);
+                        }
+                        Instruction::StoreCell(slot) => {
+                            let val = self.stack.pop().ok_or("Stack underflow")?;
+                            let frame = self.frames.last_mut().ok_or("No frame")?;
+                            match frame.cells.get(&slot) {
+                                Some(cell) => *cell.borrow_mut() = val,
+                                None => {
+                                    // First write creates the cell, so any closure
+                                    // built later shares this same variable.
+                                    frame.cells.insert(slot, Rc::new(RefCell::new(val)));
+                                }
+                            }
+                        }
+                        Instruction::LoadCaptured(idx) => {
+                            let frame = self.frames.last().ok_or("No frame")?;
+                            let cell = frame
+                                .captured
+                                .get(idx as usize)
+                                .ok_or_else(|| format!("Captured slot {} out of range", idx))?;
+                            let value = cell.borrow().clone();
+                            self.stack.push(value);
+                        }
+                        Instruction::StoreCaptured(idx) => {
+                            let val = self.stack.pop().ok_or("Stack underflow")?;
+                            let frame = self.frames.last().ok_or("No frame")?;
+                            let cell = frame
+                                .captured
+                                .get(idx as usize)
+                                .ok_or_else(|| format!("Captured slot {} out of range", idx))?;
+                            *cell.borrow_mut() = val;
+                        }
+                        Instruction::MakeClosure(function, sources) => {
+                            let mut captured = Vec::with_capacity(sources.len());
+                            for src in &sources {
+                                let cell = match *src {
+                                    crate::instructions::CaptureSrc::Cell(slot) => {
+                                        let frame = self.frames.last_mut().ok_or("No frame")?;
+                                        // Promote the slot to a cell on first
+                                        // capture, seeding it with the current value.
+                                        frame
+                                            .cells
+                                            .entry(slot)
+                                            .or_insert_with(|| {
+                                                let seed = frame
+                                                    .slots
+                                                    .get(slot as usize)
+                                                    .cloned()
+                                                    .unwrap_or(Value::Nil);
+                                                Rc::new(RefCell::new(seed))
+                                            })
+                                            .clone()
+                                    }
+                                    crate::instructions::CaptureSrc::Captured(idx) => {
+                                        let frame = self.frames.last().ok_or("No frame")?;
+                                        frame
+                                            .captured
+                                            .get(idx as usize)
+                                            .ok_or_else(|| {
+                                                format!("Captured slot {} out of range", idx)
+                                            })?
+                                            .clone()
+                                    }
+                                };
+                                captured.push(cell);
+                            }
+                            self.stack.push(Value::Closure(Rc::new(
+                                crate::instructions::ClosureData { function, captured },
+                            )));
+                        }
+                        Instruction::DeclareGlobal(_) => {
+                            // Resolved at compile time: the resolver simply does not
+                            // give these names a slot, so assignments to them already
+                            // emit StoreGlobal. Nothing to do at runtime.
+                        }
+                        // Legacy name-keyed access. The compiler no longer emits
+                        // these; kept so old bytecode still runs.
+                        Instruction::Load(name) => {
+                            if let Some(val) = self.globals.get(&name) {
+                                self.stack.push(val.clone());
+                            } else if self.functions.contains_key(&name) {
+                                self.stack.push(Value::Function(name.clone()));
+                            } else {
+                                return Err(format!("Var {} not found", name));
+                            }
+                        }
+                        Instruction::Jump(target) => {
+                            pc = target;
+                        }
+                        Instruction::JumpIfFalse(target) => {
+                            let val = self.stack.pop().ok_or("Stack underflow")?;
+                            if !is_truthy(&val) {
+                                pc = target;
+                            }
+                        }
+                        Instruction::JumpIfTrue(target) => {
+                            let val = self.stack.pop().ok_or("Stack underflow")?;
+                            if is_truthy(&val) {
+                                pc = target;
+                            }
+                        }
+                        Instruction::Len => {
+                            let val = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) = self.dispatch_dunder(&val, "__len__", Vec::new(), pc)? {
+                                pc = start;
+                                return Ok(());
+                            }
+                            let len = match val {
+                                Value::Str(s) => s.chars().count() as i64,
+                                Value::List(l) => l.borrow().len() as i64,
+                                Value::Tuple(t) => t.len() as i64,
+                                Value::Set(ref set) => set.borrow().len() as i64,
+                                Value::Range(a, b, c) => {
+                                    crate::instructions::range_len(a, b, c) as i64
+                                }
+                                Value::Dict(d) => d.borrow().len() as i64,
+                                _ => return Err(format!("Len called on invalid type: {:?}", val)),
+                            };
+                            self.stack.push(Value::Int(len));
+                        }
+                        Instruction::Halt => {
+                            // Only ever reached at `base_depth` 0: `Halt` sits
+                            // after the global statements, and a nested run is
+                            // always inside a function body.
+                            self.frames.truncate(base_depth);
+                            return Ok(());
+                        }
+                        Instruction::CallDynamic(arg_count, ref kw_names) => {
+                            let callee = self.stack.pop().ok_or("Stack underflow")?;
+
+                            let mut args = Vec::new();
+                            for _ in 0..arg_count {
+                                args.push(self.stack.pop().ok_or("Stack underflow")?);
+                            }
+                            args.reverse();
+                            let kw: Option<&[String]> = kw_names.as_ref().map(|n| n.as_slice());
+
+                            match callee {
+                                Value::NativeFunction(func) => {
+                                    // Builtins are Rust fn pointers over a flat
+                                    // Vec, with no parameter names to match.
+                                    if let Some(names) = kw {
+                                        return Err(format!(
+                                            "Builtin functions do not accept keyword arguments (got '{}')",
+                                            names[0]
+                                        ));
+                                    }
+                                    let result = func(args)?;
+                                    self.stack.push(result);
+                                }
+                                Value::Closure(closure) => {
+                                    let name = closure.function.clone();
+                                    let start_pc = *self.functions.get(&name)
+                                        .ok_or(format!("Function {} not found", name))?;
+                                    let sig = self.function_params.get(&name)
+                                        .ok_or_else(|| format!("No parameter info for {}", name))?
+                                        .clone();
+                                    let slots = bind_arguments(&sig, args, kw, None, &name)?;
+                                    let frame = Frame {
+                                        pc: start_pc,
+                                        slots,
+                                        cells: HashMap::new(),
+                                        captured: closure.captured.clone(),
+                                        func_name: Some(name),
+                                        discard_return: false,
+                                        pending_return: None,
+                        pending_jump: None,
+                                    };
+                                    // A generator function does not run when
+                                    // called; the frame becomes the generator.
+                                    if sig.is_async {
+                                        self.stack.push(Self::new_coroutine(frame));
+                                    } else if sig.is_generator {
+                                        self.stack.push(Self::new_generator(frame));
+                                    } else {
+                                        self.frames.last_mut().unwrap().pc = pc;
+                                        self.frames.push(frame);
+                                        pc = start_pc;
+                                    }
+                                }
+                                Value::NativeVm(def, receiver) => {
+                                    // The one builtin shape that accepts keywords,
+                                    // because it carries parameter names.
+                                    let mut full = Vec::with_capacity(args.len() + 1);
+                                    if let Some(r) = receiver {
+                                        full.push((*r).clone());
+                                    }
+                                    full.extend(args);
+                                    let bound = def.bind(full, kw)?;
+                                    // Sync the caller's pc so a traceback raised
+                                    // inside the callback points at this call.
+                                    if let Some(frame) = self.frames.last_mut() {
+                                        frame.pc = pc;
+                                    }
+                                    let result = (def.func)(self, bound)?;
+                                    self.stack.push(result);
+                                }
+                                Value::BoundNative(receiver, _, func) => {
+                                    if let Some(names) = kw {
+                                        return Err(format!(
+                                            "Builtin methods do not accept keyword arguments (got '{}')",
+                                            names[0]
+                                        ));
+                                    }
+                                    // The receiver becomes the first argument, so
+                                    // `xs.append(1)` is exactly `append(xs, 1)`.
+                                    let mut full = Vec::with_capacity(args.len() + 1);
+                                    full.push((*receiver).clone());
+                                    full.extend(args);
+                                    let result = func(full)?;
+                                    self.stack.push(result);
+                                }
+                                Value::BoundMethod(obj_ref, actual_class, lookup_class, method_name) => {
+                                    let func_name = format!("{}.{}", lookup_class, method_name);
+                                    let start_pc = *self.functions.get(&func_name).ok_or(format!("Method {} not found", func_name))?;
+                                    let sig = self.function_params.get(&func_name)
+                                        .ok_or_else(|| format!("No parameter info for method {}", func_name))?
+                                        .clone();
+
+                                    // The receiver keeps its real class, so calls it
+                                    // makes on `self` still find overrides.
+                                    let receiver = Value::Object(actual_class.clone(), obj_ref);
+                                    let new_variables =
+                                        bind_arguments(&sig, args, kw, Some(receiver), &func_name)?;
+                                    let frame = Frame {
+                                        pc: start_pc,
+                                        slots: new_variables,
+                                        cells: HashMap::new(),
+                                        captured: Vec::new(),
+                                        func_name: Some(func_name.clone()),
+                                        discard_return: false,
+                                        pending_return: None,
+                        pending_jump: None,
+                                    };
+                                    if sig.is_async {
+                                        self.stack.push(Self::new_coroutine(frame));
+                                    } else if sig.is_generator {
+                                        self.stack.push(Self::new_generator(frame));
+                                    } else {
+                                        self.frames.last_mut().unwrap().pc = pc;
+                                        self.frames.push(frame);
+                                        pc = start_pc;
+                                    }
+                                }
+                                Value::Class(ref class_name, ..) => {
+                                    // `Rect(3, 4)` as well as `new Rect(3, 4)`. The
+                                    // `new` keyword stays the primary spelling, but a
+                                    // class reached as a *value* has no keyword to
+                                    // attach — `cls(...)` inside a classmethod being
+                                    // the case that matters.
+                                    let class_name = class_name.clone();
+                                    if let Some(frame) = self.frames.last_mut() {
+                                        frame.pc = pc;
+                                    }
+                                    let obj = self.construct(&class_name, args, kw)?;
+                                    self.stack.push(obj);
+                                }
+                                Value::BoundClassMethod(class_name, mangled) => {
+                                    // The class value is the first argument, the way
+                                    // an instance is for a bound method.
+                                    let class_value = self
+                                        .globals
+                                        .get(&class_name)
+                                        .cloned()
+                                        .ok_or_else(|| format!("Class {} not found", class_name))?;
+                                    let mut full = Vec::with_capacity(args.len() + 1);
+                                    full.push(class_value);
+                                    full.extend(args);
+                                    let callee = Value::Function(mangled);
+                                    if let Some(frame) = self.frames.last_mut() {
+                                        frame.pc = pc;
+                                    }
+                                    let result = self.call_value(&callee, full)?;
+                                    self.stack.push(result);
+                                }
+                                Value::Function(name) => {
+                                    let start_pc = *self.functions.get(&name).ok_or(format!("Function {} not found", name))?;
+                                    let sig = self.function_params.get(&name)
+                                        .ok_or_else(|| format!("No parameter info for function {}", name))?
+                                        .clone();
+
+                                    let new_variables = bind_arguments(&sig, args, kw, None, &name)?;
+                                    let frame = Frame {
+                                        pc: start_pc,
+                                        slots: new_variables,
+                                        cells: HashMap::new(),
+                                        captured: Vec::new(),
+                                        func_name: Some(name.clone()),
+                                        discard_return: false,
+                                        pending_return: None,
+                        pending_jump: None,
+                                    };
+                                    if sig.is_async {
+                                        self.stack.push(Self::new_coroutine(frame));
+                                    } else if sig.is_generator {
+                                        self.stack.push(Self::new_generator(frame));
+                                    } else {
+                                        self.frames.last_mut().unwrap().pc = pc;
+                                        self.frames.push(frame);
+                                        pc = start_pc;
+                                    }
+                                }
+                                other => {
+                                    return Err(format!(
+                                        "'{}' object is not callable",
+                                        type_name(&other)
+                                    ))
+                                }
+                            }
+                        }
+                        // `perform_return` leaves the frame in place when a
+                        // `finally` must run first, so the depth check below is
+                        // what decides whether this run is finished — not merely
+                        // whether a frame was popped.
+                        Instruction::Yield => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let mut frame = self.frames.pop().ok_or("No frame to suspend")?;
+                            // `pc` already points past this instruction, so resuming
+                            // continues after the yield.
+                            frame.pc = pc;
+                            self.yielded = Some(value);
+                            self.suspended = Some(frame);
+                            // Popping the frame is what ends the run: the depth
+                            // check after this closure sees `frames.len()` back at
+                            // `base_depth` and returns, with no per-instruction flag.
+                            return Ok(());
+                        }
+                        Instruction::Return => match self.perform_return()? {
+                            Some(next) if self.frames.len() > base_depth => pc = next,
+                            _ => return Ok(()),
+                        },
+                        Instruction::MakeList(count) => {
+                            let mut list = Vec::new();
+                            for _ in 0..count {
+                                list.push(self.stack.pop().ok_or("Stack underflow")?);
+                            }
+                            list.reverse();
+                            self.stack.push(Value::new_list(list));
+                        }
+                        Instruction::MakeTuple(count) => {
+                            let mut tuple = Vec::new();
+                            for _ in 0..count {
+                                tuple.push(self.stack.pop().ok_or("Stack underflow")?);
+                            }
+                            tuple.reverse();
+                            self.stack.push(Value::Tuple(tuple));
+                        }
+                        Instruction::MakeSet(count) => {
+                            // Restore source order *before* deduplicating, so the
+                            // first occurrence wins — matching `set()` and set
+                            // comprehensions. Deduplicating while popping kept the
+                            // last one instead.
+                            let mut popped = Vec::with_capacity(count);
+                            for _ in 0..count {
+                                popped.push(self.stack.pop().ok_or("Stack underflow")?);
+                            }
+                            popped.reverse();
+                            self.stack.push(Value::new_set(popped)?);
+                        }
+                        Instruction::MatchTest(ref op) => {
+                            let op = op.clone();
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let holds = match op {
+                                MatchOp::Sequence { least, exact } => {
+                                    // A string is iterable but deliberately not a
+                                    // sequence *pattern*: `case [a, b]` against
+                                    // "ab" is almost never the intent, and Python
+                                    // excludes `str` for the same reason.
+                                    let len = match &value {
+                                        Value::List(l) => Some(l.borrow().len()),
+                                        Value::Tuple(t) => Some(t.len()),
+                                        _ => None,
+                                    };
+                                    match len {
+                                        Some(n) if exact => n == least,
+                                        Some(n) => n >= least,
+                                        None => false,
+                                    }
+                                }
+                                MatchOp::Mapping => matches!(value, Value::Dict(_)),
+                                MatchOp::Has(ref key) => match &value {
+                                    // An object's fields and a dict's keys share
+                                    // one representation, so one test covers both.
+                                    Value::Dict(d) | Value::Object(_, d) => {
+                                        d.borrow().contains_key(key)
+                                    }
+                                    _ => false,
+                                },
+                                MatchOp::Singleton(want) => match (&value, want) {
+                                    (Value::Nil, None) => true,
+                                    (Value::Bool(b), Some(w)) => *b == w,
+                                    _ => false,
+                                },
+                                MatchOp::Class(ref name) => match &value {
+                                    Value::Object(class_name, _) => {
+                                        // Through the MRO, so a subclass matches
+                                        // its base's pattern.
+                                        self.mro(class_name).iter().any(|c| c == name)
+                                    }
+                                    _ => false,
+                                },
+                            };
+                            self.stack.push(Value::Bool(holds));
+                        }
+                        Instruction::SendIter(target) => {
+                            let iter = self.stack.pop().ok_or("Stack underflow")?;
+                            let sent = self.stack.pop().ok_or("Stack underflow")?;
+                            let Value::Iterator(state) = iter else {
+                                return Err(format!(
+                                    "yield from expects an iterator, got {}",
+                                    type_name(&iter)
+                                ));
+                            };
+                            // A generator sub-iterator is resumed *with* the sent
+                            // value, which is the whole reason `yield from` cannot
+                            // be a `for` loop. Anything else — a list, a range, a
+                            // user `__next__` — has nowhere to put it, so it is
+                            // dropped, as CPython drops it for a non-generator.
+                            let gen = match &*state.borrow() {
+                                IterState::Gen(gen) => Some(gen.clone()),
+                                _ => None,
+                            };
+                            let (next, returned) = match gen {
+                                Some(gen) => {
+                                    let next = self.resume_generator(&gen, sent)?;
+                                    let returned = gen.borrow().returned.clone();
+                                    (next, returned)
+                                }
+                                // A plain iterator has no return value; `yield from
+                                // [1, 2]` evaluates to nil.
+                                None => (self.advance_iterator(&state)?, Value::Nil),
+                            };
+                            match next {
+                                Some(item) => self.stack.push(item),
+                                None => {
+                                    self.stack.push(returned);
+                                    pc = target;
+                                }
+                            }
+                        }
+                        Instruction::GetIter => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let iter = self.make_iterator(value)?;
+                            self.stack.push(iter);
+                        }
+                        Instruction::ForIter(target) => {
+                            let iter = self.stack.pop().ok_or("Stack underflow")?;
+                            let Value::Iterator(state) = iter else {
+                                return Err(format!(
+                                    "ForIter expects an iterator, got {}",
+                                    type_name(&iter)
+                                ));
+                            };
+                            match self.advance_iterator(&state)? {
+                                Some(item) => self.stack.push(item),
+                                None => pc = target,
+                            }
+                        }
+                        Instruction::MakeDict(count) => {
+                            // Pairs come off the stack last-first, so they are
+                            // staged and then inserted in source order: on a
+                            // duplicate key the *later* entry must win, as in
+                            // Python. `{1: "a", true: "b"}` is such a duplicate,
+                            // since `true` and `1` are one key.
+                            let mut pairs = Vec::with_capacity(count);
+                            for _ in 0..count {
+                                let v = self.stack.pop().ok_or("Stack underflow")?;
+                                let k = self.stack.pop().ok_or("Stack underflow")?;
+                                pairs.push((Key::from_owned(k)?, v));
+                            }
+                            let mut dict = HashMap::with_capacity(pairs.len());
+                            for (k, v) in pairs.into_iter().rev() {
+                                dict.insert(k, v);
+                            }
+                            // Registered, so the collector can reach it.
+                            self.stack.push(Value::new_dict(dict));
+                        }
+                        Instruction::Index => {
+                            let index_val = self.stack.pop().ok_or("Stack underflow")?;
+                            let array_val = self.stack.pop().ok_or("Stack underflow")?;
+
+                            if let Some(start) =
+                                self.dispatch_dunder(&array_val, "__getitem__", vec![index_val.clone()], pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+
+                            match array_val {
+                                Value::List(l) => {
+                                    if let Value::Int(idx) = index_val {
+                                        let item = resolve_index(idx, l.borrow().len(), "List")?;
+                                        let elem = l.borrow()[item].clone(); self.stack.push(elem);
+                                    } else {
+                                        return Err(index_error(&index_val, "List"));
+                                    }
+                                }
+                                Value::Tuple(t) => {
+                                    if let Value::Int(idx) = index_val {
+                                        let item = resolve_index(idx, t.len(), "Tuple")?;
+                                        self.stack.push(t[item].clone());
+                                    } else {
+                                        return Err(index_error(&index_val, "Tuple"));
+                                    }
+                                }
+                                Value::Range(start, stop, step) => {
+                                    if let Value::Int(idx) = index_val {
+                                        let len = crate::instructions::range_len(start, stop, step);
+                                        let item = resolve_index(idx, len, "Range")?;
+                                        // Arithmetic, so the loop never walks the
+                                        // range to reach an element.
+                                        self.stack
+                                            .push(Value::Int(start + item as i64 * step));
+                                    } else {
+                                        return Err("Range index must be integer".to_string());
+                                    }
+                                }
+                                Value::Str(s) => {
+                                    if let Value::Int(idx) = index_val {
+                                        let len = s.chars().count();
+                                        let item = resolve_index(idx, len, "String")?;
+                                        let c = s
+                                            .chars()
+                                            .nth(item)
+                                            .ok_or("String index out of range")?;
+                                        self.stack.push(Value::Str(c.to_string()));
+                                    } else {
+                                        return Err("String index must be integer".to_string());
+                                    }
+                                }
+                                Value::Dict(d) => {
+                                    let key = Key::from_owned(index_val)?;
+                                    let found = d.borrow().get(&key).cloned();
+                                    match found {
+                                        Some(val) => self.stack.push(val),
+                                        None => {
+                                            return Err(format!(
+                                                "Key not found: {}",
+                                                format_value(&key.to_value(), true)
+                                            ))
+                                        }
+                                    }
+                                }
+                                _ => return Err("Cannot index this type".to_string()),
+                            }
+                        }
+                        Instruction::WithEnter => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&value, "__enter__", Vec::new(), pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            // No protocol: the value binds as-is, which is what
+                            // makes `with open(...) as f` work.
+                            self.stack.push(value);
+                        }
+                        Instruction::WithExit => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Some(start) =
+                                self.dispatch_dunder(&value, "__exit__", Vec::new(), pc)?
+                            {
+                                pc = start;
+                                return Ok(());
+                            }
+                            // A file handle is an opaque Int, so it cannot carry
+                            // `__exit__`; releasing it is the same as `close`.
+                            if let Value::Int(id) = value {
+                                FILES.with(|f| f.borrow_mut().remove(&id));
+                            }
+                            // Keep the stack shape identical to the dispatching
+                            // path, which leaves the method's return value.
+                            self.stack.push(Value::Nil);
+                        }
+                        Instruction::SetSlice | Instruction::DeleteSlice => {
+                            let assigning = matches!(instruction, Instruction::SetSlice);
+                            let replacement = if assigning {
+                                Some(self.stack.pop().ok_or("Stack underflow")?)
+                            } else {
+                                None
+                            };
+                            let step_val = self.stack.pop().ok_or("Stack underflow")?;
+                            let end_val = self.stack.pop().ok_or("Stack underflow")?;
+                            let start_val = self.stack.pop().ok_or("Stack underflow")?;
+                            let target = self.stack.pop().ok_or("Stack underflow")?;
+
+                            let bound = |v: Value, what: &str| match v {
+                                Value::Nil => Ok(None),
+                                Value::Int(i) => Ok(Some(i)),
+                                other => Err(format!(
+                                    "Slice {} must be an integer, got {}",
+                                    what,
+                                    type_name(&other)
+                                )),
+                            };
+                            let start = bound(start_val, "start")?;
+                            let end = bound(end_val, "end")?;
+                            let step = bound(step_val, "step")?.unwrap_or(1);
+
+                            let Value::List(list) = target else {
+                                return Err(format!(
+                                    "Cannot assign to a slice of {}",
+                                    type_name(&target)
+                                ));
+                            };
+
+                            let len = list.borrow().len();
+                            let mut indices = slice_indices(start, end, step, len)?;
+
+                            match replacement {
+                                Some(value) => {
+                                    let items = sequence_items(&value)
+                                        .ok_or_else(|| {
+                                            format!(
+                                                "Can only assign a sequence to a slice, got {}",
+                                                type_name(&value)
+                                            )
+                                        })?;
+
+                                    if step == 1 {
+                                        // Contiguous: splice, so the length may change.
+                                        let at = indices.first().copied().unwrap_or_else(|| {
+                                            // An empty selection still has an
+                                            // insertion point.
+                                            slice_insert_point(start, len)
+                                        });
+                                        let mut borrowed = list.borrow_mut();
+                                        borrowed.drain(at..at + indices.len());
+                                        for (offset, item) in items.into_iter().enumerate() {
+                                            borrowed.insert(at + offset, item);
+                                        }
+                                    } else {
+                                        // Extended: one-for-one, as in Python.
+                                        if items.len() != indices.len() {
+                                            return Err(format!(
+                                                "Cannot assign {} value(s) to an extended slice of size {}",
+                                                items.len(),
+                                                indices.len()
+                                            ));
+                                        }
+                                        let mut borrowed = list.borrow_mut();
+                                        for (i, item) in indices.iter().zip(items) {
+                                            borrowed[*i] = item;
+                                        }
+                                    }
+                                }
+                                None => {
+                                    // Remove high-to-low so earlier removals do not
+                                    // shift the indices still to be removed.
+                                    indices.sort_unstable();
+                                    let mut borrowed = list.borrow_mut();
+                                    for i in indices.into_iter().rev() {
+                                        borrowed.remove(i);
+                                    }
+                                }
+                            }
+                        }
+                        Instruction::ImportMember(ref module, ref name) => {
+                            let source = self.stack.last().ok_or("Stack underflow")?;
+                            let Value::Dict(d) = source else {
+                                return Err(format!(
+                                    "Cannot import from '{}': it is a {}, not a module",
+                                    module,
+                                    type_name(source)
+                                ));
+                            };
+                            let member = d.borrow().get(&Key::from(name.as_str())).cloned();
+                            match member {
+                                Some(v) => self.stack.push(v),
+                                None => {
+                                    return Err(format!(
+                                        "Cannot import '{}' from '{}'",
+                                        name, module
+                                    ))
+                                }
+                            }
+                        }
+                        Instruction::AppendTo => {
+                            let item = self.stack.pop().ok_or("Stack underflow")?;
+                            let target = self.stack.pop().ok_or("Stack underflow")?;
+                            match target {
+                                Value::List(l) => l.borrow_mut().push(item),
+                                other => {
+                                    return Err(format!("Cannot append to {}", type_name(&other)))
+                                }
+                            }
+                        }
+                        Instruction::InsertInto => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let key = self.stack.pop().ok_or("Stack underflow")?;
+                            let target = self.stack.pop().ok_or("Stack underflow")?;
+                            match (target, key) {
+                                (Value::Dict(d), k) => {
+                                    d.borrow_mut().insert(Key::from_owned(k)?, value);
+                                }
+                                (other, _) => {
+                                    return Err(format!("Cannot insert into {}", type_name(&other)))
+                                }
+                            }
+                        }
+                        Instruction::ToList => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let items = sequence_items(&value).ok_or_else(|| {
+                                format!("Cannot build a list from {}", type_name(&value))
+                            })?;
+                            self.stack.push(Value::new_list(items));
+                        }
+                        Instruction::ToSet => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let items = sequence_items(&value)
+                                .ok_or_else(|| format!("Cannot build a set from {}", type_name(&value)))?;
+                            let mut unique: Vec<Value> = Vec::new();
+                            for item in items {
+                                unique.push(item);
+                            }
+                            self.stack.push(Value::new_set(unique)?);
+                        }
+                        Instruction::Unpack(count) => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let items = match sequence_items(&value) {
+                                Some(items) => items,
+                                None => match &value {
+                                    Value::Str(s) => {
+                                        s.chars().map(|c| Value::Str(c.to_string())).collect()
+                                    }
+                                    other => {
+                                        return Err(format!(
+                                            "Cannot unpack {} into {} targets",
+                                            type_name(other),
+                                            count
+                                        ))
+                                    }
+                                },
+                            };
+                            if items.len() != count {
+                                return Err(format!(
+                                    "Cannot unpack {} value(s) into {} target(s)",
+                                    items.len(),
+                                    count
+                                ));
+                            }
+                            // Pushed in order, so the reverse-order stores that
+                            // follow bind left to right.
+                            for item in items {
+                                self.stack.push(item);
+                            }
+                        }
+                        Instruction::Slice => {
+                            let step_val = self.stack.pop().ok_or("Stack underflow")?;
+                            let end_val = self.stack.pop().ok_or("Stack underflow")?;
+                            let start_val = self.stack.pop().ok_or("Stack underflow")?;
+                            let array_val = self.stack.pop().ok_or("Stack underflow")?;
+
+                            let bound = |v: Value, what: &str| match v {
+                                Value::Nil => Ok(None),
+                                Value::Int(i) => Ok(Some(i)),
+                                other => Err(format!(
+                                    "Slice {} must be an integer, got {}",
+                                    what,
+                                    type_name(&other)
+                                )),
+                            };
+                            let start = bound(start_val, "start")?;
+                            let end = bound(end_val, "end")?;
+                            let step = bound(step_val, "step")?.unwrap_or(1);
+
+                            match array_val {
+                                Value::List(l) => {
+                                    let items = l.borrow();
+                                    let picked = slice_indices(start, end, step, items.len())?
+                                        .into_iter()
+                                        .map(|i| items[i].clone())
+                                        .collect();
+                                    drop(items);
+                                    self.stack.push(Value::new_list(picked));
+                                }
+                                Value::Tuple(t) => {
+                                    let picked = slice_indices(start, end, step, t.len())?
+                                        .into_iter()
+                                        .map(|i| t[i].clone())
+                                        .collect();
+                                    self.stack.push(Value::Tuple(picked));
+                                }
+                                Value::Range(rstart, rstop, rstep) => {
+                                    let len = crate::instructions::range_len(rstart, rstop, rstep);
+                                    let picked = slice_indices(start, end, step, len)?
+                                        .into_iter()
+                                        .map(|i| Value::Int(rstart + i as i64 * rstep))
+                                        .collect();
+                                    self.stack.push(Value::new_list(picked));
+                                }
+                                Value::Str(s) => {
+                                    let chars: Vec<char> = s.chars().collect();
+                                    let picked: String = slice_indices(start, end, step, chars.len())?
+                                        .into_iter()
+                                        .map(|i| chars[i])
+                                        .collect();
+                                    self.stack.push(Value::Str(picked));
+                                }
+                                other => {
+                                    return Err(format!("Cannot slice {}", type_name(&other)))
+                                }
+                            }
+                        }
+                        Instruction::SetIndex => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let index_val = self.stack.pop().ok_or("Stack underflow")?;
+                            let array_val = self.stack.pop().ok_or("Stack underflow")?;
+
+                            if let Some(start) = self.dispatch_dunder(
+                                &array_val,
+                                "__setitem__",
+                                vec![index_val.clone(), value.clone()],
+                                pc,
+                            )? {
+                                // Index assignment is a statement, so the method's
+                                // return value is dropped and nothing is left behind.
+                                self.frames.last_mut().ok_or("No frame")?.discard_return = true;
+                                pc = start;
+                                return Ok(());
+                            }
+
+                            match array_val {
+                                Value::Dict(d) => {
+                                    d.borrow_mut().insert(Key::from_owned(index_val)?, value);
+                                }
+                                Value::List(l) => {
+                                    let Value::Int(idx) = index_val else {
+                                        return Err("List index must be integer".to_string());
+                                    };
+                                    let len = l.borrow().len();
+                                    let item = resolve_index(idx, len, "List")?;
+                                    l.borrow_mut()[item] = value;
+                                }
+                                other => return Err(format!(
+                                    "Cannot assign by index into {:?}", other
+                                )),
+                            }
+                        }
+                        Instruction::SetupTry(catch_pc, finally_pc) => {
+                            let frame_depth = self.frames.len();
+                            let stack_depth = self.stack.len();
+                            self.try_handlers.push((frame_depth, stack_depth, catch_pc, finally_pc));
+                        }
+                        Instruction::Throw => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            return Err(self.raise(value));
+                        }
+                        Instruction::EndFinally => {
+                            // Entered while unwinding: resume propagating.
+                            if let Some(value) = self.unwinding.take() {
+                                let message = crate::instructions::format_value(&value, false);
+                                self.pending_error = Some(value);
+                                return Err(message);
+                            }
+                            // Entered because a `return` was waiting on this
+                            // cleanup: resume it, which may hit another finally.
+                            let resuming = self
+                                .frames
+                                .last_mut()
+                                .and_then(|f| f.pending_return.take());
+                            if let Some(value) = resuming {
+                                self.stack.push(value);
+                                match self.perform_return()? {
+                                    Some(next) => pc = next,
+                                    None => return Ok(()),
+                                }
+                            } else if let Some(target) = self
+                                .frames
+                                .last_mut()
+                                .and_then(|f| f.pending_jump.take())
+                            {
+                                // Entered because a `break` or `continue` owed
+                                // this cleanup: carry on where it was going,
+                                // which is the next `ExitTry` or the jump itself.
+                                pc = target;
+                            }
+                        }
+                        Instruction::ClearTry => {
+                            self.try_handlers.pop();
+                        }
+                        Instruction::ExitTry => {
+                            // `break`/`continue` leaving a `try` block early.
+                            // Python runs the block's `finally` on the way out,
+                            // and so does this: resume at `pc`, which the
+                            // dispatch loop has already advanced past this
+                            // instruction, so nested blocks chain unaided.
+                            if let Some((_, _, _, Some(finally_pc))) = self.try_handlers.pop() {
+                                let resume = pc;
+                                if let Some(frame) = self.frames.last_mut() {
+                                    frame.pending_jump = Some(resume);
+                                    frame.pc = finally_pc;
+                                }
+                                pc = finally_pc;
+                            }
+                        }
+                        Instruction::Instantiate(ref class_name, arg_count, ref kw_names) => {
+                            let class_name = class_name.clone();
+                            let mut args = Vec::new();
+                            for _ in 0..arg_count {
+                                args.push(self.stack.pop().ok_or("Stack underflow")?);
+                            }
+                            args.reverse();
+                            let kw: Option<&[String]> = kw_names.as_ref().map(|n| n.as_slice());
+
+                            let class_val = match self.globals.get(&class_name) {
+                                Some(val) => val.clone(),
+                                None => return Err(format!("Class {} not found", class_name)),
+                            };
+
+                            let Value::Class(name, _, _, fields) = class_val else {
+                                return Err(format!("Cannot instantiate non-class {}", class_name));
+                            };
+
+                            // Seed declared fields, base class first so a subclass
+                            // can override. Deep-copied so instances never share a
+                            // mutable default.
+                            let mut attributes = HashMap::new();
+                            for (field, value) in self.inherited_fields(&name).iter().rev() {
+                                attributes.insert(Key::from(field.as_str()), deep_copy(value));
+                            }
+                            for (field, value) in fields.iter() {
+                                attributes.insert(Key::from(field.as_str()), deep_copy(value));
+                            }
+
+                            let obj = Value::new_object(name.clone(), attributes);
+                            let obj_ref = match &obj {
+                                Value::Object(_, d) => d.clone(),
+                                _ => unreachable!("new_object always returns an Object"),
+                            };
+                            // The object is the result of `new`, so it goes on the
+                            // stack before init runs and stays there afterwards.
+                            self.stack.push(obj);
+
+                            match self.find_method(&name, "init") {
+                                Some((init_name, start_pc)) => {
+                                    let sig = self.function_params.get(&init_name)
+                                        .ok_or_else(|| format!("No parameter info for {}", init_name))?
+                                        .clone();
+
+                                    let receiver = Value::Object(name.clone(), obj_ref);
+                                    let new_variables =
+                                        bind_arguments(&sig, args, kw, Some(receiver), &init_name)?;
+
+                                    self.frames.last_mut().unwrap().pc = pc;
+                                    self.frames.push(Frame {
+                                        pc: start_pc,
+                                        slots: new_variables,
+                                        cells: HashMap::new(),
+                                        captured: Vec::new(),
+                                        func_name: Some(init_name),
+                                        discard_return: true,
+                        pending_return: None,
+                        pending_jump: None,
+                                    });
+                                    pc = start_pc;
+                                }
+                                None => {
+                                    if arg_count > 0 {
+                                        return Err(format!(
+                                            "Class {} has no init method but was given {} argument(s)",
+                                            name, arg_count
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Instruction::SetProperty(prop) => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let obj = self.stack.pop().ok_or("Stack underflow")?;
+                            match obj {
+                                Value::Object(ref class_name, ref d) => {
+                                    // A property is looked up before the field
+                                    // store, and this ordering is not optional:
+                                    // `GetProperty` checks fields *first*, so
+                                    // writing a field named like a property would
+                                    // shadow the getter permanently.
+                                    let getter = self.find_method(class_name, &prop);
+                                    let is_property = getter.as_ref().is_some_and(|(m, _)| {
+                                        self.method_kinds.get(m).copied()
+                                            == Some(MethodKind::Property)
+                                    });
+                                    if is_property {
+                                        let setter_name = format!(
+                                            "{}{}",
+                                            prop,
+                                            crate::compiler::SETTER_SUFFIX
+                                        );
+                                        if self.find_method(class_name, &setter_name).is_none() {
+                                            return Err(format!(
+                                                "Cannot set '{}': property of '{}' has no setter",
+                                                prop, class_name
+                                            ));
+                                        }
+                                        let receiver = obj.clone();
+                                        self.call_dunder_value(
+                                            &receiver,
+                                            &setter_name,
+                                            vec![value],
+                                        )?;
+                                    } else {
+                                        d.borrow_mut().insert(Key::from(prop.as_str()), value);
+                                    }
+                                }
+                                _ => return Err("Cannot set property on non-object".to_string()),
+                            }
+                        }
+                        Instruction::GetProperty(prop) => {
+                            let obj = self.stack.pop().ok_or("Stack underflow")?;
+                            // Field names and string dict keys are the same shape,
+                            // so this is built once and reused below.
+                            let prop_key = Key::from(prop.as_str());
+
+                            // Builtin method call: `xs.append`, `s.upper`, and so on.
+                            // Dict keys win over methods so data access is never shadowed.
+                            let is_dict_key = matches!(&obj, Value::Dict(d) if d.borrow().contains_key(&prop_key));
+                            if !is_dict_key {
+                                // A method of a primitive type resolves straight to
+                                // its implementation, so shadowing the free function
+                                // of the same name cannot break the method call.
+                                // A method that may take a callback comes first, so
+                                // `xs.sort(key=f)` finds the re-entrant version.
+                                if let Some(def) = crate::callbacks::method_for(&obj, &prop) {
+                                    self.stack.push(Value::NativeVm(def, Some(Rc::new(obj))));
+                                    return Ok(());
+                                }
+                                if let Some((method, implementation)) =
+                                    crate::builtins::method_for(&obj, &prop)
+                                {
+                                    self.stack.push(Value::BoundNative(
+                                        Rc::new(obj),
+                                        method,
+                                        implementation,
+                                    ));
+                                    return Ok(());
+                                }
+                                // The generic helpers are still ordinary globals.
+                                if let Some(method) = builtin_method_for(&obj, &prop) {
+                                    match self.globals.get(method).cloned() {
+                                        Some(Value::NativeFunction(f)) => {
+                                            self.stack.push(Value::BoundNative(
+                                                Rc::new(obj),
+                                                method,
+                                                f,
+                                            ));
+                                        }
+                                        // `sorted`, `min`, and `max` take a
+                                        // callback, so they arrive as this shape.
+                                        Some(Value::NativeVm(def, _)) => {
+                                            self.stack
+                                                .push(Value::NativeVm(def, Some(Rc::new(obj))));
+                                        }
+                                        _ => {
+                                            return Err(format!(
+                                                "Builtin '{}' is unavailable",
+                                                method
+                                            ))
+                                        }
+                                    }
+                                    return Ok(());
+                                }
+                            }
+
+                            // `Class.method` yields the plain function, so a method
+                            // that does not take `self` acts as a static method.
+                            if let Value::Class(class_name, ..) = &obj {
+                                if let Some((mangled, _)) = self.find_method(class_name, &prop) {
+                                    // A classmethod reached through the class binds
+                                    // that class. Everything else — including a
+                                    // property's getter — is the plain function,
+                                    // which is what makes a `self`-less method act
+                                    // as a static one.
+                                    match self.method_kinds.get(&mangled).copied() {
+                                        Some(MethodKind::Class) => self.stack.push(
+                                            Value::BoundClassMethod(class_name.clone(), mangled),
+                                        ),
+                                        _ => self.stack.push(Value::Function(mangled)),
+                                    }
+                                    return Ok(());
+                                }
+                                return Err(format!(
+                                    "No method '{}' on class {}", prop, class_name
+                                ));
+                            }
+
+                            match obj.clone() {
+                                Value::Dict(d) => {
+                                    let found = d.borrow().get(&prop_key).cloned();
+                                    match found {
+                                        Some(val) => self.stack.push(val),
+                                        None => {
+                                            return Err(format!("Property {} not found", prop))
+                                        }
+                                    }
+                                }
+                                Value::Object(class_name, d) => {
+                                    let field = d.borrow().get(&prop_key).cloned();
+                                    if let Some(val) = field {
+                                        self.stack.push(val);
+                                    } else {
+                                        // Not a field, so look for a method on this
+                                        // class or anything it extends.
+                                        match self.find_method(&class_name, &prop) {
+                                            Some((mangled, _)) => {
+                                                let owner = mangled
+                                                    .rsplit_once('.')
+                                                    .map(|(c, _)| c.to_string())
+                                                    .unwrap_or_else(|| class_name.clone());
+                                                match self.method_kinds.get(&mangled).copied() {
+                                                    // Reading the attribute *is* the
+                                                    // call: that is what a property is.
+                                                    Some(MethodKind::Property) => {
+                                                        let receiver = Value::Object(
+                                                            class_name.clone(),
+                                                            d.clone(),
+                                                        );
+                                                        let value = self.call_dunder_value(
+                                                            &receiver,
+                                                            &prop,
+                                                            Vec::new(),
+                                                        )?;
+                                                        self.stack.push(value);
+                                                    }
+                                                    // No receiver, even through an
+                                                    // instance.
+                                                    Some(MethodKind::Static) => {
+                                                        self.stack.push(Value::Function(mangled))
+                                                    }
+                                                    // The *actual* class, so a
+                                                    // subclass's classmethod sees
+                                                    // itself rather than the owner.
+                                                    Some(MethodKind::Class) => {
+                                                        self.stack.push(Value::BoundClassMethod(
+                                                            class_name.clone(),
+                                                            mangled,
+                                                        ))
+                                                    }
+                                                    None => self.stack.push(Value::BoundMethod(
+                                                        d.clone(),
+                                                        class_name.clone(),
+                                                        owner,
+                                                        prop.clone(),
+                                                    )),
+                                                }
+                                            }
+                                            None => {
+                                                return Err(format!("Property {} not found on object {}", prop, class_name));
+                                            }
+                                        }
+                                    }
+                                }
+                                Value::List(_)
+                                | Value::Str(_)
+                                | Value::Tuple(_)
+                                | Value::Set(_)
+                                | Value::Range(..) => {
+                                    return Err(format!(
+                                        "No method '{}' on {}",
+                                        prop,
+                                        type_name(&obj)
+                                    ))
+                                }
+                                other => return Err(format!(
+                                    "Cannot read property '{}' of {:?}", prop, other
+                                )),
+                            }
+                        }
+                        Instruction::Import(name) => {
+                            let module = match crate::stdlib::load_module(&name) {
+                                Some(m) => m,
+                                None => {
+                                    // Distinguish "built in, but not in this build"
+                                    // from "no such module".
+                                    if let Some(reason) = crate::stdlib::unavailable_reason(&name) {
+                                        return Err(format!("Cannot import '{}': {}", name, reason));
+                                    }
+                                    self.load_user_module(&name)?
+                                }
+                            };
+                            self.stack.push(module);
+                        }
+                        Instruction::Call(..) => unreachable!("Replaced by CallDynamic"),
+                    }
+                    Ok(())
+                })();
+
+                // `Return` and `Halt` signal completion by unwinding to
+                // `base_depth`; error unwinding never truncates below it.
+                if res.is_ok() && self.frames.len() <= base_depth {
+                    return Ok(());
+                }
+
+                if let Err(err_msg) = res {
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.pc = pc;
+                    }
+                    // A handler installed *below* `base_depth` belongs to the run
+                    // that called us, and unwinding to it here would truncate
+                    // frames that run is still executing. Propagate instead: the
+                    // error travels out through the builtin as an ordinary `Err`
+                    // and the outer loop finds the handler itself. `pending_error`
+                    // is a field, so a thrown value survives the trip.
+                    let handler = match self.try_handlers.last() {
+                        Some(&(frame_depth, ..)) if frame_depth > base_depth => {
+                            self.try_handlers.pop()
+                        }
+                        _ if base_depth > 0 => return Err(err_msg),
+                        _ => None,
+                    };
+                    if let Some((frame_depth, stack_depth, catch_pc, finally_pc)) = handler {
+                        self.frames.truncate(frame_depth);
+                        self.stack.truncate(stack_depth);
+
+                        // A thrown value travels as itself; an internal error
+                        // becomes a structured Error the program can inspect.
+                        let error_value = self
+                            .pending_error
+                            .take()
+                            .unwrap_or_else(|| make_error_value(&err_msg));
+
+                        if catch_pc == crate::instructions::NO_CATCH {
+                            // try/finally with no catch: clean up, then rethrow.
+                            self.unwinding = Some(error_value);
+                            pc = finally_pc.unwrap_or(catch_pc);
+                        } else {
+                            // Reaching a `catch` does not discharge the
+                            // `finally`. Put a finally-only handler back, so
+                            // leaving the clause by *any* route -- another
+                            // `throw`, a `return`, a `break` -- still runs the
+                            // cleanup. Without it the finally ran only when the
+                            // clause fell out of its own bottom; the compiler
+                            // emits the matching `ClearTry` for that path.
+                            if finally_pc.is_some() {
+                                self.try_handlers.push((
+                                    frame_depth,
+                                    stack_depth,
+                                    crate::instructions::NO_CATCH,
+                                    finally_pc,
+                                ));
+                            }
+                            self.stack.push(error_value);
+                            pc = catch_pc;
+                        }
+                        self.frames.last_mut().unwrap().pc = pc;
+                    } else {
+                        let file_name = GLOBAL_FILE.get().map(|s| s.as_str()).unwrap_or("<unknown>");
+                        let mut trace = "Traceback (most recent call last):\n".to_string();
+                        for (_i, frame) in self.frames.iter().enumerate().rev() {
+                            let f_name = frame.func_name.as_deref().unwrap_or("<unknown>");
+                            let mut line_info_str = String::new();
+                            let current_pc = if frame.pc > 0 { frame.pc - 1 } else { 0 };
+                            if let Some(span) = self.instruction_spans.get(current_pc) {
+                                if span.start > 0 || span.end > 0 {
+                                    if let Some((line_num, _, line_content)) = get_line_info(span.start) {
+                                        line_info_str = format!("  File \"{}\", line {}, in {}\n    {}\n", file_name, line_num, f_name, line_content.trim());
+                                    }
+                                }
+                            }
+                            if line_info_str.is_empty() {
+                                line_info_str = format!("  File \"{}\", in {}\n", file_name, f_name);
+                            }
+                            trace.push_str(&line_info_str);
+                        }
+                        trace.push_str(&format!("Error: {}", err_msg));
+                        return Err(trace);
+                    }
+                }
+            }
+            // Module-level bindings live directly in `self.globals`, so there is
+            // nothing to snapshot when the outermost frame finishes.
+            self.frames.pop();
+        }
+        Ok(())
+    }
+
+    /// Locate a `.bl` module on disk: alongside the script, in `blaze_packages/`,
+    /// then anywhere on `BLAZE_PATH`.
+    fn resolve_module_path(name: &str) -> Option<std::path::PathBuf> {
+        let mut candidates = vec![
+            std::path::PathBuf::from(format!("{}.bl", name)),
+            std::path::PathBuf::from(format!("blaze_packages/{}.bl", name)),
+            std::path::PathBuf::from(format!("blaze_packages/{}/{}.bl", name, name)),
+        ];
+
+        if let Ok(paths_env) = std::env::var("BLAZE_PATH") {
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            for p in paths_env.split(sep) {
+                candidates.push(std::path::PathBuf::from(p).join(format!("{}.bl", name)));
+                candidates.push(
+                    std::path::PathBuf::from(p)
+                        .join(name)
+                        .join(format!("{}.bl", name)),
+                );
+            }
+        }
+
+        candidates.into_iter().find(|p| p.exists())
+    }
+
+    /// Load a user-written `.bl` module, memoized per VM by resolved path so that
+    /// importing the same module twice does not re-parse it or append a second
+    /// copy of its bytecode. Cycles are reported instead of recursing forever.
+    fn load_user_module(&mut self, name: &str) -> Result<Value, String> {
+        let path = Self::resolve_module_path(name)
+            .ok_or_else(|| format!("Module not found: {}", name))?;
+        let key = std::fs::canonicalize(&path)
+            .unwrap_or_else(|_| path.clone())
+            .to_string_lossy()
+            .into_owned();
+
+        if let Some(cached) = self.module_cache.get(&key) {
+            return Ok(cached.clone());
+        }
+
+        if self.loading_modules.contains(&key) {
+            let chain = self
+                .loading_modules
+                .iter()
+                .map(|k| {
+                    std::path::Path::new(k)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| k.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            return Err(format!("Circular import: {} -> {}", chain, name));
+        }
+
+        let code = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read module {}: {}", name, e))?;
+
+        self.loading_modules.push(key.clone());
+        let result = self.build_module(name, &code);
+        self.loading_modules.pop();
+
+        let module = result?;
+        self.module_cache.insert(key, module.clone());
+        Ok(module)
+    }
+
+    /// Compile a module's source, run it for its side effects, and splice its
+    /// functions into this VM under a `module.name` prefix.
+    fn build_module(&mut self, name: &str, code: &str) -> Result<Value, String> {
+        use chumsky::Parser;
+        use logos::Logos;
+
+        let lex = crate::lexer::Token::lexer(code);
+        let iter = lex.spanned().filter_map(|(t, s)| match t {
+            Ok(token) => Some((token, s)),
+            Err(_) => None,
+        });
+        let stream = chumsky::Stream::from_iter(code.len()..code.len(), iter);
+
+        let ast_tree = crate::parser::program_parser()
+            .parse(stream)
+            .map_err(|_| format!("Syntax error in module {}", name))?;
+
+        crate::typechecker::check_program(&ast_tree)
+            .map_err(|e| format!("Type error in module {}: {}", name, e))?;
+
+        let bytecode = crate::compiler::compile_to_bytecode(ast_tree, 0);
+        let mut module_vm = VM::new(&bytecode);
+        // Nested imports inside the module share this VM's cycle stack.
+        module_vm.loading_modules = self.loading_modules.clone();
+        module_vm
+            .run()
+            .map_err(|e| format!("Runtime error in module {}: {}", name, e))?;
+
+        let mut globals = module_vm.globals.clone();
+        let offset = self.instructions.len();
+        self.instructions.extend(bytecode.instructions.clone());
+        self.instruction_spans
+            .extend(bytecode.instruction_spans.clone());
+
+        for (f_name, start_pc) in &bytecode.functions {
+            let namespaced_name = format!("{}.{}", name, f_name);
+            self.functions.insert(namespaced_name.clone(), start_pc + offset);
+            globals.insert(f_name.clone(), Value::Str(namespaced_name));
+        }
+        for (f_name, params_data) in &bytecode.function_params {
+            self.function_params
+                .insert(format!("{}.{}", name, f_name), params_data.clone());
+        }
+
+        Ok(crate::instructions::dict_from_strings(globals))
+    }
+
+    /// Field initializers declared by a class's ancestors, nearest parent first.
+    /// The caller applies them in reverse so the most distant base is written
+    /// first and closer classes override it.
+    fn inherited_fields(&self, class_name: &str) -> Vec<(String, Value)> {
+        // Skip the class itself; `Instantiate` applies its own fields last so
+        // they win. Nearest base first, matching the method lookup order.
+        let mut collected = Vec::new();
+        for base in self.mro(class_name).into_iter().skip(1) {
+            if let Some(Value::Class(_, _, _, fields)) = self.globals.get(&base) {
+                collected.extend(fields.iter().cloned());
+            }
+        }
+        collected
+    }
+
+    /// C3 linearization of a class and its bases, as Python uses. Falls back to
+    /// a plain depth-first order if the hierarchy is inconsistent, so a bad
+    /// class definition degrades rather than hanging.
+    fn mro(&self, class_name: &str) -> Vec<String> {
+        fn bases(vm: &VM, name: &str) -> Vec<String> {
+            match vm.globals.get(name) {
+                Some(Value::Class(_, extends, _, _)) => extends.clone(),
+                _ => Vec::new(),
+            }
+        }
+
+        fn linearize(vm: &VM, name: &str, stack: &mut Vec<String>) -> Vec<String> {
+            // A cycle in `extends` would otherwise recurse forever.
+            if stack.iter().any(|n| n == name) {
+                return vec![name.to_string()];
+            }
+            stack.push(name.to_string());
+
+            let parents = bases(vm, name);
+            let mut sequences: Vec<Vec<String>> = parents
+                .iter()
+                .map(|p| linearize(vm, p, stack))
+                .collect();
+            sequences.push(parents.clone());
+
+            let mut result = vec![name.to_string()];
+            loop {
+                sequences.retain(|s| !s.is_empty());
+                if sequences.is_empty() {
+                    break;
+                }
+                // A good head appears in no sequence's tail.
+                let head = sequences
+                    .iter()
+                    .map(|s| s[0].clone())
+                    .find(|c| !sequences.iter().any(|s| s[1..].contains(c)));
+                let Some(head) = head else {
+                    // Inconsistent hierarchy: take what is left, in order.
+                    for seq in &sequences {
+                        for c in seq {
+                            if !result.contains(c) {
+                                result.push(c.clone());
+                            }
+                        }
+                    }
+                    break;
+                };
+                if !result.contains(&head) {
+                    result.push(head.clone());
+                }
+                for seq in &mut sequences {
+                    if seq.first() == Some(&head) {
+                        seq.remove(0);
+                    }
+                }
+            }
+
+            stack.pop();
+            result
+        }
+
+        linearize(self, class_name, &mut Vec::new())
+    }
+
+    /// If `receiver` is an object whose class defines `method`, push a frame to
+    /// call it and return the entry point. This is how operators reach user
+    /// classes: `a + b` becomes `a.__add__(b)` when `a` defines it.
+    ///
+    /// Returns `None` when the receiver is not an object or has no such method,
+    /// leaving the caller to take its built-in path.
+    fn dispatch_dunder(
+        &mut self,
+        receiver: &Value,
+        method: &str,
+        args: Vec<Value>,
+        current_pc: usize,
+    ) -> Result<Option<usize>, String> {
+        let Value::Object(class_name, obj_ref) = receiver else {
+            return Ok(None);
+        };
+        let Some((mangled, start_pc)) = self.find_method(class_name, method) else {
+            return Ok(None);
+        };
+
+        let sig = self
+            .function_params
+            .get(&mangled)
+            .ok_or_else(|| format!("No parameter info for {}", mangled))?
+            .clone();
+        let bound_self = Value::Object(class_name.clone(), obj_ref.clone());
+        // Operators always pass their operands positionally.
+        let slots = bind_arguments(&sig, args, None, Some(bound_self), &mangled)?;
+
+        self.frames.last_mut().ok_or("No frame")?.pc = current_pc;
+        self.frames.push(Frame {
+            pc: start_pc,
+            slots,
+            cells: HashMap::new(),
+            captured: Vec::new(),
+            func_name: Some(mangled),
+            discard_return: false,
+                        pending_return: None,
+                        pending_jump: None,
+        });
+        Ok(Some(start_pc))
+    }
+
+    /// Walk a class and its `extends` chain looking for a method, returning its
+    /// mangled `Class.method` name and bytecode offset.
+    fn find_method(&self, class_name: &str, method: &str) -> Option<(String, usize)> {
+        for c_name in self.mro(class_name) {
+            let mangled = format!("{}.{}", c_name, method);
+            if let Some(&pc) = self.functions.get(&mangled) {
+                return Some((mangled, pc));
+            }
+        }
+        None
+    }
+
+    /// Mark and clear unreachable dicts to break reference cycles.
+    ///
+    /// This walks values by reference — nothing is cloned. The previous version
+    /// cloned every root and every child into a work queue on each pass, which
+    /// combined with a fixed step-count trigger made building a large list
+    /// quadratic.
+    pub fn gc_collect(&self) {
+        use crate::instructions::ALLOCATED_DICTS;
+        use std::collections::HashSet;
+
+        fn mark(value: &Value, seen: &mut HashSet<usize>) {
+            match value {
+                Value::Dict(d) | Value::Object(_, d) | Value::BoundMethod(d, _, _, _) => {
+                    // Insert before descending, so a cycle terminates.
+                    if seen.insert(d.as_ptr() as usize) {
+                        for child in d.borrow().values() {
+                            mark(child, seen);
+                        }
+                    }
+                }
+                Value::List(l) => {
+                    if seen.insert(l.as_ptr() as usize) {
+                        for child in l.borrow().iter() {
+                            mark(child, seen);
+                        }
+                    }
+                }
+                Value::Tuple(items) => {
+                    for child in items {
+                        mark(child, seen);
+                    }
+                }
+                // `Value::Set` is deliberately absent: it stores `Key`, and a
+                // `Key` cannot contain a `Value`, so no set can be part of a
+                // cycle or keep anything else alive.
+
+                Value::BoundNative(receiver, _, _) => mark(receiver, seen),
+                // A bound receiver is a root: `xs.sort` holds the list alive.
+                Value::NativeVm(_, Some(receiver)) => mark(receiver, seen),
+                // A live `for` holds its sequence only through here, so an
+                // iterator is a root. Missing it would let the collector clear the
+                // list a loop is walking.
+                Value::Iterator(state) => match &*state.borrow() {
+                    IterState::Indexed { source, .. } => mark(source, seen),
+                    IterState::Object(obj) => mark(obj, seen),
+                    IterState::Gen(gen) => mark_generator(gen, seen),
+                    // A chain like `map(f, filter(p, xs))` reaches `xs` only
+                    // through these, so each link is a root.
+                    IterState::Mapped { sources, func } => {
+                        for source in sources {
+                            mark(source, seen);
+                        }
+                        mark(func, seen);
+                    }
+                    IterState::Filtered { source, pred } => {
+                        mark(source, seen);
+                        mark(pred, seen);
+                    }
+                    IterState::Enumerated { source, .. } => mark(source, seen),
+                    IterState::Zipped { sources } => {
+                        for source in sources {
+                            mark(source, seen);
+                        }
+                    }
+                },
+                // A suspended generator's locals are live even though its frame is
+                // not on the frame stack — which is exactly what the collector
+                // walks, so without this every local of every suspended generator
+                // would be collectable.
+                Value::Generator(state) | Value::Coroutine(state) => mark_generator(state, seen),
+                _ => {}
+            }
+        }
+
+        /// Everything a suspended generator can still reach: its frame's locals,
+        /// its cells, its captures, a return waiting on a `finally`, and the
+        /// operands it had pushed when it yielded.
+        ///
+        /// The `running` check is the cycle guard. A generator can reach itself —
+        /// `g = gen()` then a local inside holding `g` — and re-entering here would
+        /// not terminate. Marking is only ever called on a suspended generator, so
+        /// borrowing is safe; a running one has no frame to walk anyway.
+        fn mark_generator(
+            state: &Rc<RefCell<crate::instructions::GenState>>,
+            seen: &mut HashSet<usize>,
+        ) {
+            if !seen.insert(state.as_ptr() as usize) {
+                return;
+            }
+            let gen = state.borrow();
+            if let Some(frame) = &gen.frame {
+                for slot in &frame.slots {
+                    mark(slot, seen);
+                }
+                for cell in frame.cells.values() {
+                    mark(&cell.borrow(), seen);
+                }
+                for cell in &frame.captured {
+                    mark(&cell.borrow(), seen);
+                }
+                if let Some(pending) = &frame.pending_return {
+                    mark(pending, seen);
+                }
+            }
+            for operand in &gen.stack {
+                mark(operand, seen);
+            }
+        }
+
+        let mut reachable = HashSet::new();
+        for value in &self.stack {
+            mark(value, &mut reachable);
+        }
+        // Module-level bindings. These are roots in their own right — they used to
+        // live in frames[0], and omitting them here would let the collector clear
+        // every global dict and object.
+        for value in self.globals.values() {
+            mark(value, &mut reachable);
+        }
+        for frame in &self.frames {
+            for value in &frame.slots {
+                mark(value, &mut reachable);
+            }
+        }
+        for value in self.module_cache.values() {
+            mark(value, &mut reachable);
+        }
+
+        ALLOCATED_DICTS.with(|dicts| {
+            let mut dicts_mut = dicts.borrow_mut();
+            dicts_mut.retain(|weak| match weak.upgrade() {
+                Some(rc) => {
+                    if !reachable.contains(&(rc.as_ptr() as usize)) {
+                        // Clearing breaks the cycle; Rc then reclaims the memory.
+                        rc.borrow_mut().clear();
+                    }
+                    true
+                }
+                None => false,
+            });
+        });
+        crate::instructions::ALLOCATED_LISTS.with(|lists| {
+            let mut lists_mut = lists.borrow_mut();
+            lists_mut.retain(|weak| match weak.upgrade() {
+                Some(rc) => {
+                    if !reachable.contains(&(rc.as_ptr() as usize)) {
+                        rc.borrow_mut().clear();
+                    }
+                    true
+                }
+                None => false,
+            });
+        });
+    }
+
+    /// Leave the current function, but run any `finally` this frame still owes
+    /// first — `return` used to jump straight out, skipping cleanup entirely.
+    ///
+    /// `Ok(Some(pc))` continues at that address; `Ok(None)` means the last frame
+    /// returned and execution is finished.
+    fn perform_return(&mut self) -> Result<Option<usize>, String> {
+        // Only a handler belonging to *this* frame can intercept the return.
+        if let Some(&(depth, _, _, Some(finally_pc))) = self.try_handlers.last() {
+            if depth == self.frames.len() {
+                self.try_handlers.pop();
+                let value = self.stack.pop().ok_or("Stack underflow")?;
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.pending_return = Some(value);
+                    frame.pc = finally_pc;
+                }
+                return Ok(Some(finally_pc));
+            }
+        }
+
+        let finished = self.frames.pop();
+
+        // Drop any handler this frame still owned.
+        //
+        // `ClearTry` pops the handler at the end of a `try` block, so a block
+        // that runs to completion is tidy — but `return` (and `break`, and
+        // `continue`) leave from the *middle* of one, and used to leave the
+        // handler behind. A later `throw` anywhere in the program then found
+        // that dead entry, unwound into a `catch` belonging to a frame that was
+        // no longer running, and executed the clause against whatever frame was
+        // current: a silent wrong answer, or `Local slot N out of range`.
+        //
+        // The same hazard as a suspended generator's handlers, and the same fix:
+        // an entry is only reachable while the frame that installed it is alive.
+        while let Some(&(depth, ..)) = self.try_handlers.last() {
+            if depth > self.frames.len() {
+                self.try_handlers.pop();
+            } else {
+                break;
+            }
+        }
+
+        if finished.map(|f| f.discard_return).unwrap_or(false) {
+            // Drop the constructor's return value; the object it initialized is
+            // directly beneath it.
+            self.stack.pop();
+        }
+        if self.frames.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.frames.last().unwrap().pc))
+    }
+
+    /// Python's `iter()`: turn an iterable into a cursor over it.
+    ///
+    /// The order of the object cases is the protocol, and it is deliberately
+    /// backward-compatible: `__iter__` first, then `__next__` on the object
+    /// itself, then the `__len__`/`__getitem__` pair Blaze required before an
+    /// iterator protocol existed. Classes written against the old rule keep
+    /// working; new ones can use the Python one.
+    pub fn make_iterator(&mut self, value: Value) -> Result<Value, String> {
+        // Already a cursor. `iter(it)` is `it` in Python too, which is what makes
+        // an iterator usable directly in a `for`.
+        if matches!(value, Value::Iterator(_)) {
+            return Ok(value);
+        }
+
+        let state = match &value {
+            // No positional access, so flatten once here rather than per step —
+            // doing it inside `ForIter` would make iterating an n-element
+            // container O(n²). A dict yields its keys, matching `sequence_items`.
+            Value::Set(_) | Value::Dict(_) => IterState::Indexed {
+                source: Value::new_list(sequence_items(&value).unwrap_or_default()),
+                index: 0,
+            },
+            // Indexable as they are. A list stays aliased so in-place mutation is
+            // visible, and a range stays lazy — indexing one is O(1) arithmetic.
+            Value::List(_) | Value::Tuple(_) | Value::Str(_) | Value::Range(..) => {
+                IterState::Indexed {
+                    source: value.clone(),
+                    index: 0,
+                }
+            }
+            // Already a cursor with its own position; no method lookup needed.
+            Value::Generator(state) => IterState::Gen(state.clone()),
+            Value::Object(class_name, _) => {
+                let class_name = class_name.clone();
+                if self.find_method(&class_name, "__iter__").is_some() {
+                    let produced = self.call_dunder_value(&value, "__iter__", Vec::new())?;
+                    // Called exactly once, and the result must already *be* an
+                    // iterator — CPython's rule, and not merely a convention: the
+                    // usual `__iter__` returns `self`, so recursing here to
+                    // re-derive an iterator from it never terminates.
+                    return match &produced {
+                        Value::Iterator(_) => Ok(produced),
+                        Value::Object(produced_class, _)
+                            if self.find_method(produced_class, "__next__").is_some() =>
+                        {
+                            Ok(Value::Iterator(Rc::new(RefCell::new(IterState::Object(
+                                produced,
+                            )))))
+                        }
+                        other => Err(format!(
+                            "{}.__iter__ must return an iterator, got {}",
+                            class_name,
+                            type_name(other)
+                        )),
+                    };
+                }
+                if self.find_method(&class_name, "__next__").is_some() {
+                    IterState::Object(value.clone())
+                } else if self.find_method(&class_name, "__getitem__").is_some() {
+                    IterState::Indexed {
+                        source: value.clone(),
+                        index: 0,
+                    }
+                } else {
+                    return Err(format!(
+                        "'{}' is not iterable: it defines no __iter__, __next__, or __getitem__",
+                        class_name
+                    ));
+                }
+            }
+            other => {
+                return Err(format!("'{}' object is not iterable", type_name(other)));
+            }
+        };
+        Ok(Value::Iterator(Rc::new(RefCell::new(state))))
+    }
+
+    /// Build an uninitialised instance: allocate it and seed its declared fields.
+    ///
+    /// The half of construction that both `new Class(...)` and calling a class value
+    /// must agree on. Kept in one place because getting it wrong is quiet — a missed
+    /// base class means a field silently absent, and a missed `deep_copy` means every
+    /// instance sharing one mutable default.
+    fn new_instance(&mut self, class_name: &str) -> Result<Value, String> {
+        let class_val = self
+            .globals
+            .get(class_name)
+            .cloned()
+            .ok_or_else(|| format!("Class {} not found", class_name))?;
+        let Value::Class(name, _, _, fields) = class_val else {
+            return Err(format!("Cannot instantiate non-class {}", class_name));
+        };
+
+        // Base class first, so a subclass can override; deep-copied so instances
+        // never share a mutable default.
+        let mut attributes = HashMap::new();
+        for (field, value) in self.inherited_fields(&name).iter().rev() {
+            attributes.insert(Key::from(field.as_str()), deep_copy(value));
+        }
+        for (field, value) in fields.iter() {
+            attributes.insert(Key::from(field.as_str()), deep_copy(value));
+        }
+        Ok(Value::new_object(name, attributes))
+    }
+
+    /// Instantiate a class and run its `init`, returning the object.
+    ///
+    /// The re-entrant counterpart to `Instruction::Instantiate`: used when the class
+    /// arrives as a *value* rather than a compile-time name, which is what makes
+    /// `cls(...)` work inside a `@classmethod` — the whole point of having one.
+    pub fn construct(
+        &mut self,
+        class_name: &str,
+        args: Vec<Value>,
+        kw: Option<&[String]>,
+    ) -> Result<Value, String> {
+        let obj = self.new_instance(class_name)?;
+        let Value::Object(ref actual, ref obj_ref) = obj else {
+            unreachable!("new_instance always returns an Object");
+        };
+        if self.find_method(actual, "init").is_some() {
+            let receiver = Value::BoundMethod(
+                obj_ref.clone(),
+                actual.clone(),
+                actual.clone(),
+                "init".to_string(),
+            );
+            // `init`'s own return value is discarded; the object is the result.
+            self.call_blaze(&receiver, args, kw)?;
+        } else if !args.is_empty() {
+            return Err(format!(
+                "{}() takes no arguments: the class defines no init",
+                class_name
+            ));
+        }
+        Ok(obj)
+    }
+
+    /// A generator holding a fresh, unstarted frame.
+    fn new_generator(frame: Frame) -> Value {
+        Self::suspended_call(frame, false)
+    }
+
+    /// A coroutine: the same suspended frame, carrying the type that says an
+    /// event loop rather than a `for` is meant to drive it.
+    fn new_coroutine(frame: Frame) -> Value {
+        Self::suspended_call(frame, true)
+    }
+
+    fn suspended_call(frame: Frame, is_async: bool) -> Value {
+        let state = Rc::new(RefCell::new(crate::instructions::GenState {
+            frame: Some(frame),
+            stack: Vec::new(),
+            running: false,
+            started: false,
+            returned: Value::Nil,
+            closed: false,
+            handlers: Vec::new(),
+        }));
+        if is_async {
+            Value::Coroutine(state)
+        } else {
+            Value::Generator(state)
+        }
+    }
+
+    /// Run a generator until its next `yield`, or to completion.
+    ///
+    /// `sent` becomes the value of the `yield` expression that suspended it, which
+    /// is what `send(gen, x)` delivers; plain iteration sends nil.
+    ///
+    /// The mechanism is the same re-entrancy `call_value` uses — push a frame, run
+    /// to a known depth — with one addition: the generator carries its own slice of
+    /// the operand stack, because a `yield` can suspend part-way through an
+    /// expression and those operands must come back.
+    pub fn resume_generator(
+        &mut self,
+        state: &Rc<RefCell<crate::instructions::GenState>>,
+        sent: Value,
+    ) -> Result<Option<Value>, String> {
+        self.resume_with(state, Resume::Send(sent))
+    }
+
+    /// `resume_generator`, but the resumption may be a raise rather than a value.
+    ///
+    /// `Resume::Throw` is what `gen.throw(e)` and `gen.close()` need: the body
+    /// continues from its suspension point with an error in flight, so its own
+    /// `try`/`catch` and `finally` get to run. Sharing this body with `send` is
+    /// deliberate — the frame handling, the operand splice, and the
+    /// finished-generator bookkeeping are identical, and only the first moment
+    /// after the frame is pushed differs.
+    pub fn resume_with(
+        &mut self,
+        state: &Rc<RefCell<crate::instructions::GenState>>,
+        action: Resume,
+    ) -> Result<Option<Value>, String> {
+        let (frame, saved_stack, started, saved_handlers) = {
+            let mut gen = state.borrow_mut();
+            if gen.running {
+                // Reachable: `def g() { yield next(it) }` where `it` is `g`'s own
+                // generator. Without the guard, the frame would be resumed while
+                // already on the frame stack and its slots would be corrupted.
+                return Err("generator is already running".to_string());
+            }
+            match gen.frame.take() {
+                // Finished generators are inert rather than an error, so iterating
+                // one twice simply yields nothing the second time. Throwing into
+                // one is different: there is no body left to handle the error, so
+                // it surfaces at the call site — as in Python.
+                None => {
+                    return match action {
+                        Resume::Send(_) => Ok(None),
+                        Resume::Throw(value) => Err(self.raise(value)),
+                    }
+                }
+                Some(frame) => {
+                    gen.running = true;
+                    (
+                        frame,
+                        std::mem::take(&mut gen.stack),
+                        gen.started,
+                        std::mem::take(&mut gen.handlers),
+                    )
+                }
+            }
+        };
+
+        let base_frames = self.frames.len();
+        let base_stack = self.stack.len();
+        let base_handlers = self.try_handlers.len();
+        self.stack.extend(saved_stack);
+        // Re-install the body's own `try` handlers, rebased onto where the frame
+        // and stack sit *this* time — a later resume is at a different depth, and
+        // an absolute depth would truncate frames belonging to the caller.
+        for (frames_rel, stack_rel, catch_pc, finally_pc) in saved_handlers {
+            self.try_handlers.push((
+                base_frames + frames_rel,
+                base_stack + stack_rel,
+                catch_pc,
+                finally_pc,
+            ));
+        }
+        match action {
+            Resume::Send(sent) if started => {
+                // Lands where the suspended `Yield` instruction's result belongs,
+                // so `x = yield v` binds this.
+                self.stack.push(sent);
+            }
+            // A generator that has not started yet enters at its first instruction
+            // and has no `yield` expression waiting for a value, so nothing is
+            // pushed. Throwing pushes nothing either — the raise takes the place of
+            // the value the suspended `yield` would have produced.
+            Resume::Send(_) => {}
+            Resume::Throw(value) => self.throwing = Some(self.raise(value)),
+        }
+        self.frames.push(frame);
+
+        let outcome = self.run_until(base_frames);
+        // Cleared unconditionally. A frame whose `pc` is already past the end of
+        // the instruction vector executes nothing, and a leftover here would raise
+        // inside the *next* run instead — of any generator, at any point.
+        self.throwing = None;
+        // Taken unconditionally: leaving either set would let the *next* resume, of
+        // any generator, pick up this one's leftovers.
+        let yielded = self.yielded.take();
+        let suspended = self.suspended.take();
+
+        let mut gen = state.borrow_mut();
+        gen.running = false;
+        gen.started = true;
+
+        if let Err(e) = outcome {
+            // A failed body finishes the generator: Python does the same, and
+            // resuming a frame that already unwound would be meaningless.
+            gen.stack.clear();
+            gen.handlers.clear();
+            self.stack.truncate(base_stack);
+            self.try_handlers.truncate(base_handlers);
+            return Err(e);
+        }
+
+        match (yielded, suspended) {
+            (Some(value), Some(frame)) => {
+                // Everything the body pushed and has not consumed is its own —
+                // its operands, and equally its `try` handlers, which must not be
+                // left on the VM's stack for an unrelated error to find.
+                gen.stack = self.stack.split_off(base_stack);
+                gen.handlers = self
+                    .try_handlers
+                    .split_off(base_handlers)
+                    .into_iter()
+                    .map(|(frames, stack, catch_pc, finally_pc)| {
+                        (frames - base_frames, stack - base_stack, catch_pc, finally_pc)
+                    })
+                    .collect();
+                gen.frame = Some(frame);
+                Ok(Some(value))
+            }
+            // The body returned. Its value ends the iteration rather than becoming
+            // an item, so `Ok(None)` — but it is *recorded* rather than thrown away,
+            // because `x = yield from g()` binds exactly this.
+            _ => {
+                gen.returned = self.stack.get(base_stack).cloned().unwrap_or(Value::Nil);
+                self.stack.truncate(base_stack);
+                self.try_handlers.truncate(base_handlers);
+                gen.stack.clear();
+                gen.handlers.clear();
+                Ok(None)
+            }
+        }
+    }
+
+    /// `gen.close()` — raise `GeneratorExit` at the suspension point so the body's
+    /// `finally` clauses run, then finish the generator.
+    ///
+    /// Three outcomes, matching Python: the body lets the exit through (or was
+    /// never started, or is already finished) and this returns quietly; the body
+    /// catches it and *returns*, which is also fine; or the body catches it and
+    /// yields again, which is an error — a generator that refuses to close would
+    /// otherwise leave its caller with no way to release it.
+    pub fn close_generator(
+        &mut self,
+        state: &Rc<RefCell<crate::instructions::GenState>>,
+    ) -> Result<Value, String> {
+        {
+            let mut gen = state.borrow_mut();
+            if gen.closed || gen.frame.is_none() {
+                // Idempotent, and closing a finished generator is a no-op.
+                gen.closed = true;
+                return Ok(Value::Nil);
+            }
+            if !gen.started {
+                // Never entered, so there is no `finally` to run and nothing to
+                // unwind. Dropping the frame is the whole of the cleanup.
+                gen.frame = None;
+                gen.closed = true;
+                return Ok(Value::Nil);
+            }
+        }
+
+        let exit = self
+            .globals
+            .get("GeneratorExit")
+            .cloned()
+            .unwrap_or_else(|| Value::Str("GeneratorExit".to_string()));
+        let outcome = self.resume_with(state, Resume::Throw(exit));
+
+        let mut gen = state.borrow_mut();
+        gen.closed = true;
+        gen.frame = None;
+        gen.stack.clear();
+
+        match outcome {
+            // The exit travelled out, which is the ordinary path: swallowed here,
+            // because `close()` asked for it.
+            Err(e) if self.error_is_kind(&e, "GeneratorExit") => {
+                self.pending_error = None;
+                Ok(Value::Nil)
+            }
+            Err(e) => Err(e),
+            // The body caught the exit and yielded rather than finishing.
+            Ok(Some(_)) => Err("generator ignored GeneratorExit".to_string()),
+            Ok(None) => Ok(Value::Nil),
+        }
+    }
+
+    /// Every element of anything iterable, draining the protocol when needed.
+    ///
+    /// `sequence_items` is the no-VM fast path and covers the builtin containers;
+    /// it cannot help with an iterator or a user object, because advancing either
+    /// may run Blaze code. This is what the builtins that need all the elements
+    /// (`sorted`, `sum`, `list`, ...) call, so `sorted(iter(xs))` and
+    /// `sum(my_iterable)` work rather than reporting "not iterable".
+    pub fn iterable_to_vec(&mut self, value: &Value) -> Result<Vec<Value>, String> {
+        if let Some(items) = sequence_items(value) {
+            return Ok(items);
+        }
+        let iter = self.make_iterator(value.clone())?;
+        let Value::Iterator(state) = &iter else {
+            return Err(format!("'{}' object is not iterable", type_name(value)));
+        };
+        let state = state.clone();
+        let mut items = Vec::new();
+        while let Some(v) = self.advance_iterator(&state)? {
+            items.push(v);
+        }
+        Ok(items)
+    }
+
+    /// One step of an iterator, for the `next()` builtin. Takes the value rather
+    /// than the state so callers need not know the representation.
+    pub fn next_of(&mut self, iter: &Value) -> Result<Option<Value>, String> {
+        let Value::Iterator(state) = iter else {
+            return Err(format!("next() requires an iterator, got {}", type_name(iter)));
+        };
+        let state = state.clone();
+        self.advance_iterator(&state)
+    }
+
+    /// The next value, or `None` when the iterator is spent.
+    fn advance_iterator(&mut self, state: &Rc<RefCell<IterState>>) -> Result<Option<Value>, String> {
+        // What kind of step this is, decided while the borrow is held and acted on
+        // after it is released — `__next__` is arbitrary Blaze code and may well
+        // touch this same iterator, which would panic on a second borrow.
+        enum Step {
+            Take(Value, usize),
+            Ask(Value),
+            Resume(Rc<RefCell<crate::instructions::GenState>>),
+            /// Source iterator(s), plus the function/predicate/index it needs.
+            Map(Vec<Value>, Value),
+            Filter(Value, Value),
+            Enumerate(Value, i64),
+            Zip(Vec<Value>),
+            Done,
+        }
+
+        let step = {
+            let mut st = state.borrow_mut();
+            match &mut *st {
+                IterState::Indexed { source, index } => {
+                    let len = self.iterable_len(source)?;
+                    if *index >= len {
+                        Step::Done
+                    } else {
+                        let at = *index;
+                        *index += 1;
+                        Step::Take(source.clone(), at)
+                    }
+                }
+                IterState::Object(obj) => Step::Ask(obj.clone()),
+                IterState::Gen(state) => Step::Resume(state.clone()),
+                IterState::Mapped { sources, func } => Step::Map(sources.clone(), func.clone()),
+                IterState::Filtered { source, pred } => {
+                    Step::Filter(source.clone(), pred.clone())
+                }
+                IterState::Enumerated { source, next } => {
+                    let at = *next;
+                    // Bumped now rather than after the source answers. If it is
+                    // exhausted the counter is never read again, so this is
+                    // equivalent and keeps the borrow short.
+                    *next += 1;
+                    Step::Enumerate(source.clone(), at)
+                }
+                IterState::Zipped { sources } => Step::Zip(sources.clone()),
+            }
+        };
+
+        match step {
+            Step::Done => Ok(None),
+            Step::Take(source, at) => Ok(Some(self.index_into(&source, at)?)),
+            // Plain iteration sends nothing in; `send` is the way to pass a value.
+            Step::Resume(state) => self.resume_generator(&state, Value::Nil),
+            Step::Map(sources, func) => {
+                let Some(args) = self.next_row(&sources)? else {
+                    return Ok(None);
+                };
+                Ok(Some(self.call_value(&func, args)?))
+            }
+            Step::Filter(source, pred) => {
+                // The only step that can consume more than one source element, so
+                // the loop lives here rather than in the caller.
+                loop {
+                    let Some(v) = self.next_of(&source)? else {
+                        return Ok(None);
+                    };
+                    let wanted = match &pred {
+                        // `filter(nil, xs)` keeps the truthy elements.
+                        Value::Nil => is_truthy(&v),
+                        f => is_truthy(&self.call_value(f, vec![v.clone()])?),
+                    };
+                    if wanted {
+                        return Ok(Some(v));
+                    }
+                }
+            }
+            Step::Enumerate(source, at) => match self.next_of(&source)? {
+                None => Ok(None),
+                Some(v) => Ok(Some(Value::Tuple(vec![Value::Int(at), v]))),
+            },
+            Step::Zip(sources) => match self.next_row(&sources)? {
+                Some(row) => Ok(Some(Value::Tuple(row))),
+                None => Ok(None),
+            },
+            Step::Ask(obj) => match self.call_dunder_value(&obj, "__next__", Vec::new()) {
+                Ok(v) => Ok(Some(v)),
+                // Exhaustion travels as an exception, as in Python. Anything else
+                // is a real failure and propagates.
+                Err(e) if self.error_is_stop_iteration(&e) => {
+                    self.pending_error = None;
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            },
+        }
+    }
+
+    /// One element from each source, or `None` once any of them is spent.
+    ///
+    /// Shared by `map` and `zip`, whose multi-source behaviour is the same
+    /// question asked twice. Two details match CPython and are worth keeping:
+    /// sources are advanced left to right and the walk **stops at the first
+    /// exhausted one**, so a later generator is not stepped past the end; and no
+    /// sources at all yields nothing, rather than an endless run of empty rows.
+    fn next_row(&mut self, sources: &[Value]) -> Result<Option<Vec<Value>>, String> {
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        let mut row = Vec::with_capacity(sources.len());
+        for source in sources {
+            match self.next_of(source)? {
+                Some(v) => row.push(v),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(row))
+    }
+
+    /// Put a thrown value in flight, handing back the message that carries it.
+    ///
+    /// The value travels in `pending_error` so a `catch` clause binds the object
+    /// the program threw; the message is what the traceback and the `error_is_*`
+    /// checks see when nothing catches it.
+    fn raise(&mut self, value: Value) -> String {
+        let message = crate::instructions::format_value(&value, false);
+        self.pending_error = Some(value);
+        message
+    }
+
+    /// Whether an error means "this iterator is finished".
+    ///
+    /// A `throw StopIteration` arrives as the thrown value in `pending_error`; an
+    /// internal one arrives only as a message. Both are checked, so a user class
+    /// and a builtin can end an iteration the same way.
+    fn error_is_stop_iteration(&self, message: &str) -> bool {
+        self.error_is_kind(message, "StopIteration")
+    }
+
+    /// Whether the in-flight error is of a particular kind.
+    ///
+    /// A thrown value arrives in `pending_error` and an internal one only as a
+    /// message, so both are checked — which is what lets a user class and a
+    /// builtin signal the same condition the same way.
+    fn error_is_kind(&self, message: &str, kind: &str) -> bool {
+        if let Some(value) = &self.pending_error {
+            if let Value::Object(_, fields) = value {
+                if let Some(Value::Str(k)) = fields.borrow().get(&Key::from("kind")) {
+                    return k == kind;
+                }
+            }
+            if let Value::Str(s) = value {
+                return s == kind;
+            }
+        }
+        message.contains(kind)
+    }
+
+    /// How many elements an indexed iterator's source currently has.
+    ///
+    /// Re-read every step rather than cached, which is what the index-loop `for`
+    /// did: appending to a list while looping over it lengthens the loop. A user
+    /// class answers through `__len__`.
+    fn iterable_len(&mut self, source: &Value) -> Result<usize, String> {
+        Ok(match source {
+            Value::List(l) => l.borrow().len(),
+            Value::Tuple(t) => t.len(),
+            Value::Str(s) => s.chars().count(),
+            Value::Range(a, b, c) => crate::instructions::range_len(*a, *b, *c),
+            Value::Object(..) => match self.call_dunder_value(source, "__len__", Vec::new())? {
+                Value::Int(n) if n >= 0 => n as usize,
+                other => {
+                    return Err(format!(
+                        "__len__ must return a non-negative integer, got {}",
+                        crate::instructions::format_value(&other, false)
+                    ))
+                }
+            },
+            other => return Err(format!("'{}' has no length", type_name(other))),
+        })
+    }
+
+    /// One positional element, by the same rules `Index` uses.
+    fn index_into(&mut self, source: &Value, at: usize) -> Result<Value, String> {
+        let idx = at as i64;
+        Ok(match source {
+            Value::List(l) => l.borrow()[at].clone(),
+            Value::Tuple(t) => t[at].clone(),
+            Value::Str(s) => Value::Str(
+                s.chars()
+                    .nth(at)
+                    .map(|c| c.to_string())
+                    .ok_or("string index out of range")?,
+            ),
+            // O(1) arithmetic, which is what keeps a huge range from ever being
+            // materialized.
+            Value::Range(a, b, c) => {
+                if at >= crate::instructions::range_len(*a, *b, *c) {
+                    return Err("range index out of range".to_string());
+                }
+                Value::Int(a + idx * c)
+            }
+            Value::Object(..) => {
+                self.call_dunder_value(source, "__getitem__", vec![Value::Int(idx)])?
+            }
+            other => return Err(format!("'{}' is not indexable", type_name(other))),
+        })
+    }
+
+    /// Call a dunder method and return its value, rather than handing back a jump
+    /// target the way `dispatch_dunder` does.
+    ///
+    /// `dispatch_dunder` suits an operator, whose result *is* the whole answer of
+    /// the instruction. Iteration needs the value mid-instruction — to decide
+    /// whether to jump — so it goes through the re-entrant path instead.
+    fn call_dunder_value(
+        &mut self,
+        receiver: &Value,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, String> {
+        let Value::Object(class_name, obj_ref) = receiver else {
+            return Err(format!("{} expects an object", method));
+        };
+        let Some((mangled, _)) = self.find_method(class_name, method) else {
+            return Err(format!("'{}' has no {}", class_name, method));
+        };
+        let owner = mangled
+            .rsplit_once('.')
+            .map(|(c, _)| c.to_string())
+            .unwrap_or_else(|| class_name.clone());
+        let callee = Value::BoundMethod(
+            obj_ref.clone(),
+            class_name.clone(),
+            owner,
+            method.to_string(),
+        );
+        self.call_value(&callee, args)
+    }
+
+    /// Render a value for `print` and `str()`, letting a user's `__str__` run —
+    /// including on objects *nested inside* a collection, which is what
+    /// `format_value` alone cannot do.
+    pub fn render(&mut self, value: &Value, nested: bool) -> Result<String, String> {
+        // The closure holds the only `&mut self` for the duration; `format_with`
+        // itself needs no VM, which is the whole point of the split.
+        let mut on_object = |v: &Value, nested: bool| self.render_object(v, nested);
+        crate::instructions::format_with(value, nested, &mut on_object)
+    }
+
+    /// `__str__`/`__repr__` for one object, or `None` to let `<object Name>` stand.
+    fn render_object(&mut self, value: &Value, nested: bool) -> Result<Option<String>, String> {
+        let Value::Object(class_name, _) = value else {
+            return Ok(None);
+        };
+        // CPython uses `__repr__` inside a collection and `__str__` at the top
+        // level. Blaze looks for both in that order, with one deliberate
+        // divergence: CPython's *nested* fallback is the default `<object ...>`,
+        // never `__str__`, so a class defining only `__str__` reads unhelpfully
+        // inside a list. Falling back the other way in both positions is what a
+        // language with one such dunder should do.
+        let order = if nested {
+            ["__repr__", "__str__"]
+        } else {
+            ["__str__", "__repr__"]
+        };
+        for name in order {
+            if self.find_method(class_name, name).is_none() {
+                continue;
+            }
+            let rendered = self.call_dunder_value(value, name, Vec::new())?;
+            return Ok(Some(match rendered {
+                // Used verbatim, unquoted, even nested: an object's rendering is
+                // its own, not a string that happens to be inside a list.
+                Value::Str(s) => s,
+                // Anything else is rendered as usual. A `__str__` returning the
+                // object itself terminates on the cycle guard `format_with`
+                // entered before calling here, rather than recursing.
+                other => self.render(&other, nested)?,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Call any callable value from Rust, and hand back what it returned.
+    ///
+    /// This is the entry point a `NativeVm` builtin uses for its callback. Native
+    /// callees run directly; a Blaze function pushes a frame and is driven to
+    /// completion by a nested `run_until`.
+    pub fn call_value(&mut self, callee: &Value, args: Vec<Value>) -> Result<Value, String> {
+        match callee {
+            Value::NativeFunction(f) => f(args),
+            Value::BoundNative(receiver, _, f) => {
+                let mut full = Vec::with_capacity(args.len() + 1);
+                full.push((**receiver).clone());
+                full.extend(args);
+                f(full)
+            }
+            Value::NativeVm(def, receiver) => {
+                let mut full = Vec::with_capacity(args.len() + 1);
+                if let Some(r) = receiver {
+                    full.push((**r).clone());
+                }
+                full.extend(args);
+                let bound = def.bind(full, None)?;
+                (def.func)(self, bound)
+            }
+            Value::BoundClassMethod(class_name, mangled) => {
+                let class_value = self
+                    .globals
+                    .get(class_name)
+                    .cloned()
+                    .ok_or_else(|| format!("Class {} not found", class_name))?;
+                let mut full = Vec::with_capacity(args.len() + 1);
+                full.push(class_value);
+                full.extend(args);
+                self.call_blaze(&Value::Function(mangled.clone()), full, None)
+            }
+            Value::Function(_) | Value::Closure(_) | Value::BoundMethod(..) => {
+                self.call_blaze(callee, args, None)
+            }
+            other => Err(format!("'{}' object is not callable", type_name(other))),
+        }
+    }
+
+    /// Push a frame for a Blaze-defined callee and run only that call.
+    fn call_blaze(
+        &mut self,
+        callee: &Value,
+        args: Vec<Value>,
+        kw: Option<&[String]>,
+    ) -> Result<Value, String> {
+        /// Deep enough for any realistic nesting of callback-taking builtins,
+        /// shallow enough to stay well clear of the stack.
+        ///
+        /// Measured with this check lifted: the 64 MB interpreter stack (see
+        /// `on_big_stack` in main.rs) carries between 400 and 600 levels before
+        /// overflowing, so 64 leaves roughly an eightfold margin. Note the margin
+        /// depends on that stack size — raising this without raising that trades a
+        /// catchable error for a process abort.
+        const MAX_NATIVE_DEPTH: usize = 64;
+        if self.native_depth >= MAX_NATIVE_DEPTH {
+            return Err(format!(
+                "Maximum callback nesting depth ({}) exceeded",
+                MAX_NATIVE_DEPTH
+            ));
+        }
+
+        let (name, captured, receiver) = match callee {
+            Value::Function(n) => (n.clone(), Vec::new(), None),
+            Value::Closure(c) => (c.function.clone(), c.captured.clone(), None),
+            Value::BoundMethod(fields, actual_class, lookup_class, method) => (
+                format!("{}.{}", lookup_class, method),
+                Vec::new(),
+                // The real class, so an override still wins — same reason
+                // `CallDynamic` keeps them apart.
+                Some(Value::Object(actual_class.clone(), fields.clone())),
+            ),
+            other => return Err(format!("'{}' object is not callable", type_name(other))),
+        };
+
+        let start_pc = *self
+            .functions
+            .get(&name)
+            .ok_or_else(|| format!("Function {} not found", name))?;
+        let sig = self
+            .function_params
+            .get(&name)
+            .ok_or_else(|| format!("No parameter info for {}", name))?
+            .clone();
+        let slots = bind_arguments(&sig, args, kw, receiver, &name)?;
+
+        let frame = Frame {
+            pc: start_pc,
+            slots,
+            cells: HashMap::new(),
+            captured,
+            func_name: Some(name),
+            discard_return: false,
+            pending_return: None,
+                        pending_jump: None,
+        };
+        // Calling a generator function yields the generator itself, so
+        // `map(gen_fn, xs)` produces generators rather than running any of them.
+        if sig.is_async {
+            return Ok(Self::new_coroutine(frame));
+        }
+        if sig.is_generator {
+            return Ok(Self::new_generator(frame));
+        }
+
+        let base = self.frames.len();
+        self.frames.push(frame);
+
+        self.native_depth += 1;
+        let outcome = self.run_until(base);
+        self.native_depth -= 1;
+        // Frames above `base` are deliberately left in place on failure: they are
+        // the traceback, and whichever handler catches this truncates to its own
+        // depth anyway.
+        outcome?;
+
+        self.stack
+            .pop()
+            .ok_or_else(|| "callback returned no value".to_string())
+    }
+
+    /// How many collectable containers are currently registered. Drives the
+    /// allocation-based collection trigger.
+    fn heap_size() -> usize {
+        crate::instructions::ALLOCATED_DICTS.with(|d| d.borrow().len())
+            + crate::instructions::ALLOCATED_LISTS.with(|l| l.borrow().len())
+    }
+}
+
+/// Bounds-check a sequence index, returning a catchable error rather than
+/// panicking. Negative indices count back from the end, as in Python.
+pub(crate) fn resolve_index(idx: i64, len: usize, kind: &str) -> Result<usize, String> {
+    let adjusted = if idx < 0 { idx + len as i64 } else { idx };
+    if adjusted < 0 || adjusted as usize >= len {
+        return Err(format!(
+            "{} index {} out of range (length {})",
+            kind, idx, len
+        ));
+    }
+    Ok(adjusted as usize)
+}
+
+/// The elements of anything list-like, as an owned vector.
+///
+/// A range materializes here — the point of the lazy representation is that
+/// iterating and indexing never do, not that it can never be turned into a list.
+pub(crate) fn sequence_items(v: &Value) -> Option<Vec<Value>> {
+    match v {
+        Value::List(l) => Some(l.borrow().clone()),
+        Value::Tuple(t) => Some(t.clone()),
+        // Sorted, so iterating a set is reproducible. Python's order is an
+        // implementation detail; a language with golden tests cannot afford one.
+        Value::Set(set) => {
+            let mut keys: Vec<Key> = set.borrow().iter().cloned().collect();
+            keys.sort();
+            Some(keys.iter().map(Key::to_value).collect())
+        }
+        Value::Range(a, b, c) => Some(Value::range_to_vec(*a, *b, *c)),
+        // A string iterates as its characters, as in Python. This belongs here
+        // rather than at each call site: `list`, `set`, and slice assignment each
+        // carried their own copy of it, which is why `sorted("banana")` and
+        // `min("hello")` — iterating a string anywhere else — did not work.
+        Value::Str(s) => Some(s.chars().map(|c| Value::Str(c.to_string())).collect()),
+        // A dict iterates as its keys, as in Python — sorted, for the same reason
+        // a set is. `PrepareIter` converts one the same way, so `for k in d` and
+        // `sorted(d)` cannot disagree about what iterating a dict means.
+        Value::Dict(d) => {
+            let mut keys: Vec<Key> = d.borrow().keys().cloned().collect();
+            keys.sort();
+            Some(keys.iter().map(Key::to_value).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Where an *empty* contiguous slice inserts. `xs[2:2] = ys` selects nothing,
+/// so there is no first index to splice at — the clamped start is the position.
+fn slice_insert_point(start: Option<i64>, len: usize) -> usize {
+    match start {
+        None => 0,
+        Some(i) => {
+            let i = if i < 0 { i + len as i64 } else { i };
+            i.clamp(0, len as i64) as usize
+        }
+    }
+}
+
+/// A short, user-facing name for a value's type, for error messages.
+pub(crate) fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Nil => "nil",
+        // One type to a Blaze program: promotion past `i64` is an implementation
+        // detail, and `type(2 ** 100)` saying anything but "int" would leak it.
+        Value::Int(_) | Value::BigInt(_) => "int",
+        Value::Float(_) => "float",
+        Value::Str(_) => "string",
+        Value::Bool(_) => "bool",
+        Value::List(_) => "list",
+        Value::Tuple(_) => "tuple",
+        Value::Set(_) => "set",
+        Value::Range(..) => "range",
+        Value::Dict(_) => "dict",
+        Value::Object(..) => "object",
+        Value::Class(..) => "class",
+        Value::Closure(_) => "function",
+        Value::NativeFunction(_) => "builtin",
+        Value::BoundMethod(..) => "method",
+        Value::BoundNative(..) => "method",
+        Value::Function(_) => "function",
+        Value::BoundClassMethod(..) => "classmethod",
+        Value::Iterator(_) => "iterator",
+        Value::Generator(_) => "generator",
+        Value::Coroutine(_) => "coroutine",
+        Value::NativeVm(_, Some(_)) => "method",
+        Value::NativeVm(_, None) => "builtin_function",
+    }
+}
+
+/// Normalize a slice's bounds and produce the indices it selects, following
+/// Python's rules: negative bounds count from the end, out-of-range bounds
+/// clamp rather than raise, and a negative step walks backwards.
+///
+/// Returning the index list rather than a range keeps the three sequence types
+/// (list, tuple, string) on one code path.
+fn slice_indices(
+    start: Option<i64>,
+    end: Option<i64>,
+    step: i64,
+    len: usize,
+) -> Result<Vec<usize>, String> {
+    if step == 0 {
+        return Err("Slice step cannot be zero".to_string());
+    }
+    let len = len as i64;
+    // Walking backwards can legitimately reach index 0, so the lower stop bound
+    // has to sit one below it.
+    let (lower, upper) = if step < 0 { (-1, len - 1) } else { (0, len) };
+
+    let clamp = |i: i64| {
+        let i = if i < 0 { i + len } else { i };
+        i.clamp(lower, upper)
+    };
+
+    let begin = start.map_or(if step < 0 { upper } else { lower }, clamp);
+    let stop = end.map_or(if step < 0 { lower } else { upper }, clamp);
+
+    let mut out = Vec::new();
+    let mut i = begin;
+    while if step < 0 { i > stop } else { i < stop } {
+        out.push(i as usize);
+        i += step;
+    }
+    Ok(out)
+}
+
+/// The two operands of a numeric operation, promoted to a common type.
+/// An int paired with a float widens to float, as in Python.
+enum NumPair {
+    Ints(i64, i64),
+    /// At least one operand outgrew an `i64`. Kept separate from `Ints` rather
+    /// than promoting everything, so the common path allocates nothing.
+    Bigs(BigInt, BigInt),
+    Floats(f64, f64),
+}
+
+fn numeric_pair(a: &Value, b: &Value) -> Option<NumPair> {
+    // A bool counts as the integer 0 or 1, as it does in Python, where `bool` is
+    // a subclass of `int`. Blaze had it only in `Key` — so `{1: "a", true: "b"}`
+    // was one entry while `1 == true` was false, and `1 in {true}` disagreed with
+    // `1 in [true]`. Unifying here settles equality, ordering, and arithmetic in
+    // one place rather than three.
+    fn as_int(v: &Value) -> Option<i64> {
+        match v {
+            Value::Int(n) => Some(*n),
+            Value::Bool(b) => Some(i64::from(*b)),
+            _ => None,
+        }
+    }
+    match (a, b) {
+        (Value::Float(x), Value::Float(y)) => Some(NumPair::Floats(*x, *y)),
+        // A float on either side widens the whole operation, including a
+        // `BigInt` — which may round, or become infinite. Python does the same.
+        (Value::Float(x), other) => float_of(other).map(|y| NumPair::Floats(*x, y)),
+        (other, Value::Float(y)) => float_of(other).map(|x| NumPair::Floats(x, *y)),
+        (x, y) => match (as_int(x), as_int(y)) {
+            (Some(x), Some(y)) => Some(NumPair::Ints(x, y)),
+            // Only reached once something has already outgrown an `i64`.
+            _ => match (x.as_bigint(), y.as_bigint()) {
+                (Some(x), Some(y)) => Some(NumPair::Bigs(x, y)),
+                _ => None,
+            },
+        },
+    }
+}
+
+/// A numeric value as an `f64`, for the operations that widen to float.
+fn float_of(v: &Value) -> Option<f64> {
+    use num_traits::ToPrimitive;
+    match v {
+        Value::Int(n) => Some(*n as f64),
+        Value::Bool(b) => Some(f64::from(u8::from(*b))),
+        Value::Float(f) => Some(*f),
+        // `to_f64` saturates to infinity rather than failing, which is what an
+        // out-of-range float literal does too.
+        Value::BigInt(n) => n.to_f64(),
+        _ => None,
+    }
+}
+
+/// Python's floor division on arbitrary-precision integers: the quotient rounds
+/// towards negative infinity rather than towards zero.
+fn big_floor_div(x: &BigInt, y: &BigInt) -> BigInt {
+    let q = x / y;
+    // Truncating division already gave the right answer unless it cut a negative
+    // result towards zero.
+    if (x % y) != BigInt::from(0) && ((x < &BigInt::from(0)) != (y < &BigInt::from(0))) {
+        q - 1
+    } else {
+        q
+    }
+}
+
+/// Python's `%`, whose result takes the sign of the *divisor*.
+fn big_mod(x: &BigInt, y: &BigInt) -> BigInt {
+    x - big_floor_div(x, y) * y
+}
+
+/// Apply a binary arithmetic operation, promoting operands to a common numeric
+/// type. An `i64` result that does not fit promotes to arbitrary precision.
+/// `int_op` returns `Ok(None)` to mean "this overflowed an `i64`" — not an
+/// error, but a signal to redo the operation in arbitrary precision. `Err` stays
+/// reserved for a real failure such as division by zero, which no amount of
+/// precision would fix.
+fn numeric_binop(
+    a: Value,
+    b: Value,
+    op: &str,
+    int_op: fn(i64, i64) -> Result<Option<i64>, String>,
+    big_op: fn(&BigInt, &BigInt) -> Result<BigInt, String>,
+    float_op: fn(f64, f64) -> f64,
+) -> Result<Value, String> {
+    match numeric_pair(&a, &b) {
+        Some(NumPair::Ints(x, y)) => match int_op(x, y)? {
+            Some(n) => Ok(Value::Int(n)),
+            // Promotion, not an error. This is the whole of the fast path's cost:
+            // one predictable branch on a `checked_*` that almost never trips.
+            None => Ok(Value::integer(big_op(&BigInt::from(x), &BigInt::from(y))?)),
+        },
+        Some(NumPair::Bigs(x, y)) => Ok(Value::integer(big_op(&x, &y)?)),
+        Some(NumPair::Floats(x, y)) => Ok(Value::Float(float_op(x, y))),
+        None => Err(format!(
+            "Cannot apply '{}' to {:?} and {:?}",
+            op, a, b
+        )),
+    }
+}
+
+/// Order two values. Numbers compare numerically across int/float; strings
+/// compare lexicographically. Anything else is an error.
+/// `<=`, `<`, `>=`, `>` between two sets, which mean subset and superset rather
+/// than an ordering.
+///
+/// This cannot go through `compare_values`: sets are only *partially* ordered,
+/// so `{1}` and `{2}` are neither equal nor is one less than the other, and an
+/// `Ordering` has no way to say so.
+fn set_relation(a: &Value, b: &Value, op: &str) -> Option<bool> {
+    let (Value::Set(x), Value::Set(y)) = (a, b) else {
+        return None;
+    };
+    let (left, right) = (x.borrow(), y.borrow());
+    Some(match op {
+        "<=" => left.is_subset(&right),
+        "<" => left.is_subset(&right) && left.len() < right.len(),
+        ">=" => left.is_superset(&right),
+        ">" => left.is_superset(&right) && left.len() > right.len(),
+        _ => return None,
+    })
+}
+
+pub(crate) fn compare_values(a: &Value, b: &Value, op: &str) -> Result<std::cmp::Ordering, String> {
+    if let (Value::Str(x), Value::Str(y)) = (a, b) {
+        return Ok(x.cmp(y));
+    }
+    // Sequences compare element by element, and a prefix sorts before what
+    // extends it — Python's rule. This is what makes the decorate-and-sort
+    // idiom work: `xs.sort()` over `[[count, name], ...]` is the only way to
+    // order by a computed value, since a builtin cannot take `key=`.
+    let pair = match (a, b) {
+        (Value::List(x), Value::List(y)) => Some((x.borrow().clone(), y.borrow().clone())),
+        (Value::Tuple(x), Value::Tuple(y)) => Some((x.clone(), y.clone())),
+        _ => None,
+    };
+    if let Some((left, right)) = pair {
+        for (x, y) in left.iter().zip(right.iter()) {
+            match compare_values(x, y, op)? {
+                std::cmp::Ordering::Equal => continue,
+                unequal => return Ok(unequal),
+            }
+        }
+        return Ok(left.len().cmp(&right.len()));
+    }
+    match numeric_pair(a, b) {
+        Some(NumPair::Ints(x, y)) => Ok(x.cmp(&y)),
+        // Exact. Widening both to `f64` first would round them together and call
+        // two different integers equal.
+        Some(NumPair::Bigs(x, y)) => Ok(x.cmp(&y)),
+        Some(NumPair::Floats(x, y)) => x
+            .partial_cmp(&y)
+            .ok_or_else(|| format!("Cannot compare NaN with '{}'", op)),
+        None => Err(format!("Cannot compare {:?} and {:?} with '{}'", a, b, op)),
+    }
+}
+
+/// Defaults are stored once at compile time, so a mutable one (a list) would be
+/// shared by every call — Python's classic footgun. Copying on bind avoids it.
+fn deep_copy(v: &Value) -> Value {
+    match v {
+        Value::List(l) => Value::new_list(l.borrow().iter().map(deep_copy).collect()),
+        Value::Dict(d) => Value::new_dict(
+            d.borrow().iter().map(|(k, v)| (k.clone(), deep_copy(v))).collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Bind call arguments to parameter names, filling in defaults and collecting any
+/// surplus into the vararg. `receiver` is the bound `self` for methods, which
+/// occupies the first parameter slot and is not drawn from `args`.
+fn bind_arguments(
+    sig: &crate::compiler::FunctionSignature,
+    args: Vec<Value>,
+    kw_names: Option<&[String]>,
+    receiver: Option<Value>,
+    what: &str,
+) -> Result<Vec<Value>, String> {
+    // The resolver places parameters in slots 0..params.len(), then the vararg,
+    // then the body's other locals — so binding is a positional fill.
+    let mut slots = vec![Value::Nil; sig.slot_count];
+
+    // The compiler emits keyword operands last, so they split off the tail.
+    // Calls are the hot path and most carry no keywords, so the tracking vector
+    // that keyword binding needs is only allocated when there is one.
+    let kw_names = kw_names.unwrap_or(&[]);
+    let mut filled = if kw_names.is_empty() {
+        Vec::new()
+    } else {
+        vec![false; sig.params.len()]
+    };
+    let mark = |i: usize, filled: &mut Vec<bool>| {
+        if !filled.is_empty() {
+            filled[i] = true;
+        }
+    };
+
+    let mut args = args;
+    let kw_values = args.split_off(args.len() - kw_names.len());
+    let mut supplied = args.into_iter();
+
+    let skip = if let Some(self_val) = receiver {
+        if sig.params.is_empty() {
+            return Err(format!("{} must take 'self' as its first parameter", what));
+        }
+        slots[0] = self_val;
+        mark(0, &mut filled);
+        1
+    } else {
+        0
+    };
+
+    // Positional first, so a name can only land in a slot nothing has claimed.
+    for i in skip..sig.params.len() {
+        match supplied.next() {
+            Some(v) => {
+                slots[i] = v;
+                mark(i, &mut filled);
+            }
+            None => {
+                // Without keywords, everything left takes its default here and
+                // the second pass below has nothing to do.
+                if kw_names.is_empty() {
+                    for j in i..sig.params.len() {
+                        match sig.defaults.get(j).and_then(|d| d.as_ref()) {
+                            Some(default) => slots[j] = deep_copy(default),
+                            None => {
+                                return Err(format!(
+                                    "Missing argument {} to {}",
+                                    sig.params[j], what
+                                ))
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    for (name, value) in kw_names.iter().zip(kw_values) {
+        if sig.vararg.as_deref() == Some(name.as_str()) {
+            return Err(format!(
+                "{} cannot be passed by name to {} — it collects extra positional arguments",
+                name, what
+            ));
+        }
+        let idx = sig
+            .params
+            .iter()
+            .position(|p| p == name)
+            .ok_or_else(|| format!("{} has no parameter named '{}'", what, name))?;
+        if filled[idx] {
+            return Err(format!(
+                "{} got multiple values for parameter '{}'",
+                what, name
+            ));
+        }
+        slots[idx] = value;
+        filled[idx] = true;
+    }
+
+    // Anything a name or a position did not claim falls back to its default.
+    // The keyword-free path already did this inline.
+    if !filled.is_empty() {
+        for i in skip..sig.params.len() {
+            if filled[i] {
+                continue;
+            }
+            match sig.defaults.get(i).and_then(|d| d.as_ref()) {
+                Some(default) => slots[i] = deep_copy(default),
+                None => return Err(format!("Missing argument {} to {}", sig.params[i], what)),
+            }
+        }
+    }
+
+    match &sig.vararg {
+        Some(_) => {
+            // Immediately after the named parameters, by construction.
+            let slot = sig.params.len();
+            slots[slot] = Value::new_list(supplied.collect());
+        }
+        None => {
+            if supplied.next().is_some() {
+                return Err(format!("Too many arguments provided to {}", what));
+            }
+        }
+    }
+
+    Ok(slots)
+}
+
+/// Which *generic* builtins may be called as methods on a given receiver type.
+///
+/// The type-specific methods — everything CPython puts on `str`, `list`, and
+/// `dict` — live in [`crate::builtins`] and resolve before this is consulted.
+/// What remains here are the cross-type helpers (`len`, `sorted`, the numeric
+/// reducers, the conversions), whose implementations are ordinary globals. The
+/// table decides which names are reachable through a dot, keeping `xs.print`
+/// from resolving.
+fn builtin_method_for(receiver: &Value, prop: &str) -> Option<&'static str> {
+    const LIST: &[&str] = &["len", "sorted", "sum", "min", "max", "list", "tuple", "set"];
+    // A string iterates as its characters, so it answers to the sequence helpers
+    // too -- `"cba".sorted()` should mean what `sorted("cba")` means.
+    const STR: &[&str] = &[
+        "len", "int", "float", "list", "tuple", "set", "sorted", "sum", "min", "max",
+    ];
+    const DICT: &[&str] = &["len"];
+    const SEQ: &[&str] = &["len", "list", "sorted", "sum", "min", "max"];
+
+    let allowed = match receiver {
+        Value::List(_) => LIST,
+        Value::Str(_) => STR,
+        Value::Dict(_) => DICT,
+        Value::Tuple(_) | Value::Set(_) | Value::Range(..) => SEQ,
+        _ => return None,
+    };
+    allowed.iter().copied().find(|m| *m == prop)
+}
+
+/// Wrap an internal error message as a value programs can inspect: `e.kind` and
+/// `e.message`. Classified by message shape so libraries can branch on the kind
+/// without parsing text.
+pub(crate) fn error_value(message: &str) -> Value {
+    make_error_value(message)
+}
+
+fn make_error_value(message: &str) -> Value {
+    // First, because "StopIteration" would otherwise fall through to
+    // `RuntimeError` and `ForIter` would stop recognising the end of an iteration.
+    let kind = if message == "StopIteration" || message.starts_with("StopIteration:") {
+        "StopIteration"
+    } else if message == "GeneratorExit" || message.starts_with("GeneratorExit:") {
+        // Same reasoning as `StopIteration` above: `close()` recognises this kind,
+        // and a fall-through to `RuntimeError` would make it unrecognisable.
+        "GeneratorExit"
+    } else if message.contains("too large") {
+        // Integer arithmetic no longer overflows -- it promotes. What is left is
+        // the handful of places that genuinely cannot take an arbitrary-precision
+        // value: a `range` bound, a `**` exponent, and a conversion to `f64`.
+        "OverflowError"
+    } else if message.contains("index") && message.contains("out of range") {
+        "IndexError"
+    } else if message.starts_with("Key not found") || message.contains("is not in the set") {
+        // Python raises KeyError from `set.remove` too, not just from a dict.
+        "KeyError"
+    } else if message.starts_with("Division by zero") || message.starts_with("Modulo by zero") {
+        "ZeroDivisionError"
+    } else if message.starts_with("No method ") || message.starts_with("No property ") {
+        // Python's name for this, so `catch e { if e.kind == "AttributeError" }`
+        // reads the same in both languages.
+        "AttributeError"
+    } else if message.starts_with("Var ") || message.contains("not found") {
+        "NameError"
+    } else if message.contains("is not callable")
+        || message.contains("is not iterable")
+        || message.contains("unhashable type")
+    {
+        // Python's kind for all three, so `catch e { if e.kind == "TypeError" }`
+        // reads the same in both languages.
+        "TypeError"
+    } else if message.starts_with("Cannot ")
+        || message.contains("must be")
+        || message.contains("expects")
+        || message.contains("requires")
+    {
+        "TypeError"
+    } else {
+        "RuntimeError"
+    };
+
+    let mut fields = HashMap::new();
+    fields.insert(Key::from("kind"), Value::Str(kind.to_string()));
+    fields.insert(Key::from("message"), Value::Str(message.to_string()));
+    Value::new_object("Error".to_string(), fields)
+}
+
+/// Reference identity. Containers compare by address; immutable scalars have no
+/// meaningful address, so they fall back to equality.
+fn is_identical(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y),
+        (Value::Dict(x), Value::Dict(y)) => Rc::ptr_eq(x, y),
+        (Value::Object(_, x), Value::Object(_, y)) => Rc::ptr_eq(x, y),
+        (Value::Closure(x), Value::Closure(y)) => Rc::ptr_eq(x, y),
+        (Value::Nil, Value::Nil) => true,
+        // Two values of different types are never identical, which is what keeps
+        // `1 is true` false now that `1 == true` is true. Spelled out rather than
+        // left to the `==` fallthrough, because that fallthrough is exactly what
+        // would let the two operators mean the same thing.
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Float(x), Value::Float(y)) => x == y,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Int(_) | Value::Float(_) | Value::Bool(_), _) => false,
+        _ => a == b,
+    }
+}
+
+/// Blaze truthiness: nil, zero, empty string, and empty collections are false.
+pub(crate) fn is_truthy(v: &Value) -> bool {
+    match v {
+        Value::Nil => false,
+        Value::Int(n) => *n != 0,
+        // Always true: a `BigInt` never holds a value that fits in an `i64`, so
+        // it is never zero. Spelled out because the catch-all below would answer
+        // correctly by accident rather than by reason.
+        Value::BigInt(_) => true,
+        Value::Float(f) => *f != 0.0,
+        Value::Str(s) => !s.is_empty(),
+        Value::Bool(b) => *b,
+        Value::List(l) => !l.borrow().is_empty(),
+        Value::Tuple(t) => !t.is_empty(),
+        Value::Set(set) => !set.borrow().is_empty(),
+        Value::Dict(d) => !d.borrow().is_empty(),
+        _ => true,
+    }
+}
+
+/// Why an index was not usable: too large to be one, or not an integer at all.
+///
+/// An arbitrary-precision integer *is* an integer, so "must be integer" would be
+/// simply wrong for it -- and it can never be a valid index, since no sequence
+/// has that many elements.
+fn index_error(index: &Value, what: &str) -> String {
+    if matches!(index, Value::BigInt(_)) {
+        format!("{} index out of range", what)
+    } else {
+        format!("{} index must be integer", what)
+    }
+}
+
+/// Floor division matching Python: the quotient rounds toward negative infinity.
+fn int_floor_div(x: i64, y: i64) -> Result<Option<i64>, String> {
+    if y == 0 {
+        return Err("Division by zero".to_string());
+    }
+    // `None` means "overflowed"; `numeric_binop` redoes it in arbitrary
+    // precision rather than failing.
+    let Some(q) = x.checked_div(y) else {
+        return Ok(None);
+    };
+    let r = x % y;
+    if r != 0 && ((r < 0) != (y < 0)) {
+        Ok(q.checked_sub(1))
+    } else {
+        Ok(Some(q))
+    }
+}
+
+/// Modulo matching Python: the result takes the sign of the divisor.
+fn int_mod(x: i64, y: i64) -> Result<Option<i64>, String> {
+    if y == 0 {
+        return Err("Modulo by zero".to_string());
+    }
+    let Some(r) = x.checked_rem(y) else {
+        return Ok(None);
+    };
+    if r != 0 && ((r < 0) != (y < 0)) {
+        Ok(r.checked_add(y))
+    } else {
+        Ok(Some(r))
+    }
+}
+
+
+fn get_line_info(offset: usize) -> Option<(usize, usize, String)> {
+    let code = GLOBAL_CODE.get()?;
+    if offset >= code.len() {
+        return None;
+    }
+    let mut line_num = 1;
+    let mut col_num = 1;
+    let mut line_start = 0;
+    for (i, c) in code.char_indices() {
+        if i == offset {
+            col_num = offset - line_start + 1;
+            break;
+        }
+        if c == '\n' {
+            line_num += 1;
+            line_start = i + 1;
+        }
+    }
+    let line_end = code[line_start..].find('\n')
+        .map(|idx| line_start + idx)
+        .unwrap_or(code.len());
+    let line_content = code[line_start..line_end].to_string();
+    Some((line_num, col_num, line_content))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indices_count_back_from_the_end() {
+        assert_eq!(resolve_index(0, 3, "List"), Ok(0));
+        assert_eq!(resolve_index(2, 3, "List"), Ok(2));
+        assert_eq!(resolve_index(-1, 3, "List"), Ok(2));
+        assert_eq!(resolve_index(-3, 3, "List"), Ok(0));
+    }
+
+    #[test]
+    fn out_of_range_indices_are_errors_not_panics() {
+        assert!(resolve_index(3, 3, "List").is_err());
+        assert!(resolve_index(-4, 3, "List").is_err());
+        assert!(resolve_index(0, 0, "List").is_err());
+    }
+
+    fn sig(params: &[&str], defaults: &[Option<Value>], vararg: Option<&str>) -> crate::compiler::FunctionSignature {
+        crate::compiler::FunctionSignature {
+            params: params.iter().map(|p| p.to_string()).collect(),
+            defaults: defaults.to_vec(),
+            vararg: vararg.map(|v| v.to_string()),
+            slot_count: params.len() + usize::from(vararg.is_some()),
+            is_generator: false,
+            is_async: false,
+        }
+    }
+
+    #[test]
+    fn range_length_is_computed_not_counted() {
+        use crate::instructions::range_len;
+        assert_eq!(range_len(0, 5, 1), 5);
+        assert_eq!(range_len(2, 5, 1), 3);
+        // A partial final stride still counts.
+        assert_eq!(range_len(0, 10, 3), 4);
+        assert_eq!(range_len(10, 0, -3), 4);
+        assert_eq!(range_len(0, 1000000, 1), 1000000);
+    }
+
+    #[test]
+    fn empty_ranges_have_zero_length() {
+        use crate::instructions::range_len;
+        assert_eq!(range_len(0, 0, 1), 0);
+        assert_eq!(range_len(5, 0, 1), 0);
+        assert_eq!(range_len(0, 10, -1), 0);
+        // Guarded rather than dividing by zero.
+        assert_eq!(range_len(0, 10, 0), 0);
+    }
+
+    #[test]
+    fn range_length_does_not_overflow_on_extreme_bounds() {
+        use crate::instructions::range_len;
+        // The span here is 2^64-1, which is why the arithmetic widens to i128.
+        // Three strides fit: MIN, -1, MAX-1 — CPython agrees.
+        assert_eq!(range_len(i64::MIN, i64::MAX, i64::MAX), 3);
+        // A length CPython itself cannot express in a ssize_t.
+        assert_eq!(range_len(i64::MIN, i64::MAX, 1), u64::MAX as usize);
+    }
+
+    #[test]
+    fn keywords_fill_by_name_and_leave_defaults_alone() {
+        let s = sig(
+            &["a", "b", "c"],
+            &[None, Some(Value::Int(2)), Some(Value::Int(3))],
+            None,
+        );
+        let slots = bind_arguments(
+            &s,
+            vec![Value::Int(1), Value::Int(30)],
+            Some(&["c".to_string()]),
+            None,
+            "f",
+        )
+        .unwrap();
+        // `b` was named by neither, so it keeps its default.
+        assert_eq!(slots[0], Value::Int(1));
+        assert_eq!(slots[1], Value::Int(2));
+        assert_eq!(slots[2], Value::Int(30));
+    }
+
+    #[test]
+    fn keyword_order_does_not_matter() {
+        let s = sig(&["a", "b"], &[None, None], None);
+        let slots = bind_arguments(
+            &s,
+            vec![Value::Int(20), Value::Int(10)],
+            Some(&["b".to_string(), "a".to_string()]),
+            None,
+            "f",
+        )
+        .unwrap();
+        assert_eq!(slots[0], Value::Int(10));
+        assert_eq!(slots[1], Value::Int(20));
+    }
+
+    #[test]
+    fn a_parameter_cannot_be_given_twice() {
+        let s = sig(&["a", "b"], &[None, Some(Value::Int(2))], None);
+        let err = bind_arguments(
+            &s,
+            vec![Value::Int(1), Value::Int(9)],
+            Some(&["a".to_string()]),
+            None,
+            "f",
+        )
+        .unwrap_err();
+        assert!(err.contains("multiple values"), "{}", err);
+    }
+
+    #[test]
+    fn unknown_keyword_is_rejected() {
+        let s = sig(&["a"], &[None], None);
+        let err = bind_arguments(&s, vec![Value::Int(1)], Some(&["z".to_string()]), None, "f")
+            .unwrap_err();
+        assert!(err.contains("no parameter named 'z'"), "{}", err);
+    }
+
+    #[test]
+    fn vararg_cannot_be_named() {
+        // Otherwise it would be ambiguous with the positional overflow it collects.
+        let s = sig(&["a"], &[None], Some("rest"));
+        let err = bind_arguments(
+            &s,
+            vec![Value::Int(1), Value::Int(2)],
+            Some(&["rest".to_string()]),
+            None,
+            "v",
+        )
+        .unwrap_err();
+        assert!(err.contains("rest"), "{}", err);
+    }
+
+    #[test]
+    fn keyword_free_calls_still_bind_positionally() {
+        // The fast path skips the tracking vector entirely, so it needs its own
+        // coverage for the defaults it fills inline.
+        let s = sig(&["a", "b"], &[None, Some(Value::Int(7))], None);
+        let slots = bind_arguments(&s, vec![Value::Int(1)], None, None, "f").unwrap();
+        assert_eq!(slots[0], Value::Int(1));
+        assert_eq!(slots[1], Value::Int(7));
+
+        let err = bind_arguments(&s, vec![], None, None, "f").unwrap_err();
+        assert!(err.contains("Missing argument a"), "{}", err);
+    }
+
+    #[test]
+    fn slice_bounds_clamp_instead_of_erroring() {
+        // Out-of-range bounds are legal for a slice, unlike a plain index.
+        assert_eq!(slice_indices(Some(100), None, 1, 6), Ok(vec![]));
+        assert_eq!(slice_indices(Some(-100), Some(2), 1, 6), Ok(vec![0, 1]));
+        assert_eq!(slice_indices(None, Some(999), 1, 3), Ok(vec![0, 1, 2]));
+        // An inverted range is empty, not an error.
+        assert_eq!(slice_indices(Some(3), Some(1), 1, 6), Ok(vec![]));
+    }
+
+    #[test]
+    fn negative_slice_bounds_count_from_the_end() {
+        assert_eq!(slice_indices(Some(-2), None, 1, 6), Ok(vec![4, 5]));
+        assert_eq!(slice_indices(None, Some(-2), 1, 6), Ok(vec![0, 1, 2, 3]));
+        assert_eq!(slice_indices(Some(-4), Some(-1), 1, 6), Ok(vec![2, 3, 4]));
+    }
+
+    #[test]
+    fn negative_step_walks_backwards_and_reaches_zero() {
+        // The lower bound has to sit at -1 for a backwards walk, or index 0
+        // would never be emitted.
+        assert_eq!(slice_indices(None, None, -1, 4), Ok(vec![3, 2, 1, 0]));
+        assert_eq!(slice_indices(Some(4), Some(1), -1, 6), Ok(vec![4, 3, 2]));
+        assert_eq!(slice_indices(None, None, -2, 6), Ok(vec![5, 3, 1]));
+    }
+
+    #[test]
+    fn zero_step_is_an_error_not_an_infinite_loop() {
+        assert!(slice_indices(None, None, 0, 5).is_err());
+    }
+
+    #[test]
+    fn slicing_an_empty_sequence_is_empty() {
+        assert_eq!(slice_indices(None, None, 1, 0), Ok(vec![]));
+        assert_eq!(slice_indices(None, None, -1, 0), Ok(vec![]));
+        assert_eq!(slice_indices(Some(-1), Some(3), 1, 0), Ok(vec![]));
+    }
+
+    #[test]
+    fn floor_div_and_mod_follow_python_signs() {
+        // `Ok(None)` would mean "overflowed, redo it in arbitrary precision";
+        // none of these do.
+        assert_eq!(int_floor_div(7, 2), Ok(Some(3)));
+        assert_eq!(int_floor_div(-7, 2), Ok(Some(-4)));
+        assert_eq!(int_floor_div(7, -2), Ok(Some(-4)));
+        assert_eq!(int_mod(7, 3), Ok(Some(1)));
+        assert_eq!(int_mod(-7, 3), Ok(Some(2)));
+        assert_eq!(int_mod(7, -3), Ok(Some(-2)));
+    }
+
+    /// The arbitrary-precision versions must agree with the `i64` ones on every
+    /// sign combination, or an operation would change meaning at the point it
+    /// promotes -- the one place a bug here would be invisible in small tests.
+    #[test]
+    fn big_floor_div_and_mod_agree_with_the_i64_versions() {
+        for x in [-9i64, -7, -1, 0, 1, 7, 9] {
+            for y in [-3i64, -2, -1, 1, 2, 3] {
+                let (bx, by) = (BigInt::from(x), BigInt::from(y));
+                assert_eq!(
+                    big_floor_div(&bx, &by),
+                    BigInt::from(int_floor_div(x, y).unwrap().unwrap()),
+                    "// on {} and {}",
+                    x,
+                    y
+                );
+                assert_eq!(
+                    big_mod(&bx, &by),
+                    BigInt::from(int_mod(x, y).unwrap().unwrap()),
+                    "% on {} and {}",
+                    x,
+                    y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn division_by_zero_is_an_error() {
+        assert!(int_floor_div(1, 0).is_err());
+        assert!(int_mod(1, 0).is_err());
+    }
+
+    #[test]
+    fn numeric_pair_widens_int_to_float() {
+        assert!(matches!(
+            numeric_pair(&Value::Int(1), &Value::Float(2.0)),
+            Some(NumPair::Floats(1.0, 2.0))
+        ));
+        assert!(matches!(
+            numeric_pair(&Value::Int(1), &Value::Int(2)),
+            Some(NumPair::Ints(1, 2))
+        ));
+        assert!(numeric_pair(&Value::Int(1), &Value::Str("x".into())).is_none());
+    }
+
+    #[test]
+    fn comparison_spans_numeric_types_and_strings() {
+        assert!(compare_values(&Value::Int(1), &Value::Float(2.0), "<").unwrap().is_lt());
+        assert!(compare_values(&Value::Str("a".into()), &Value::Str("b".into()), "<").unwrap().is_lt());
+        assert!(compare_values(&Value::Nil, &Value::Int(1), "<").is_err());
+    }
+
+    #[test]
+    fn truthiness_covers_empty_collections() {
+        assert!(!is_truthy(&Value::Nil));
+        assert!(!is_truthy(&Value::Int(0)));
+        assert!(!is_truthy(&Value::Str(String::new())));
+        assert!(!is_truthy(&Value::new_list(vec![])));
+        assert!(is_truthy(&Value::Int(1)));
+        assert!(is_truthy(&Value::new_list(vec![Value::Int(1)])));
+    }
+
+    #[test]
+    fn gc_marking_terminates_on_a_self_referential_list() {
+        // Marking used to have no cycle guard for lists; a self-reference would
+        // recurse forever.
+        let list = Value::new_list(vec![Value::Int(1)]);
+        if let Value::List(l) = &list {
+            l.borrow_mut().push(list.clone());
+        }
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+        vm.stack.push(list);
+        vm.gc_collect(); // must return rather than hang
+    }
+
+    #[test]
+    fn gc_clears_unreachable_cycles_but_keeps_live_data() {
+        use crate::instructions::ALLOCATED_DICTS;
+
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+
+        // An unreachable pair that references each other.
+        {
+            let a = Value::new_dict(HashMap::new());
+            let b = Value::new_dict(HashMap::new());
+            if let (Value::Dict(da), Value::Dict(db)) = (&a, &b) {
+                da.borrow_mut().insert("peer".into(), b.clone());
+                db.borrow_mut().insert("peer".into(), a.clone());
+            }
+        }
+
+        // A live dict held by a frame variable.
+        let live = Value::new_dict(HashMap::new());
+        if let Value::Dict(d) = &live {
+            d.borrow_mut().insert("keep".into(), Value::Int(7));
+        }
+        vm.globals.insert("live".into(), live.clone());
+
+        vm.gc_collect();
+
+        match &live {
+            Value::Dict(d) => assert_eq!(d.borrow().get(&Key::from("keep")), Some(&Value::Int(7))),
+            _ => panic!("expected a dict"),
+        }
+        // The cycle's contents are cleared, which drops the Rcs holding it alive.
+        let still_registered = ALLOCATED_DICTS.with(|d| d.borrow().len());
+        assert!(still_registered >= 1, "the live dict must remain registered");
+    }
+
+    #[test]
+    fn an_iterator_keeps_its_sequence_alive_through_a_collection() {
+        // A live `for` loop holds its sequence *only* through the iterator parked
+        // in a slot. If the collector does not walk `Value::Iterator`, it clears
+        // the list mid-loop and the rest of the iteration sees nothing — a silent
+        // wrong answer rather than a crash.
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+
+        let iter = vm
+            .make_iterator(Value::new_list(vec![Value::Int(1), Value::Int(2)]))
+            .expect("a list is iterable");
+        // The iterator is the only reference: the list itself is not in a global,
+        // on the stack, or in a frame.
+        vm.stack.push(iter.clone());
+
+        vm.gc_collect();
+
+        assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(1)));
+        assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(2)));
+        assert_eq!(vm.next_of(&iter).unwrap(), None);
+    }
+
+    #[test]
+    fn an_exhausted_iterator_stays_exhausted() {
+        // `for` over a partly-consumed iterator has to resume where it left off
+        // and then stop, which only works if the position lives in the iterator
+        // rather than in the loop.
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+        let iter = vm.make_iterator(Value::new_list(vec![Value::Int(9)])).unwrap();
+        assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(9)));
+        assert_eq!(vm.next_of(&iter).unwrap(), None);
+        assert_eq!(vm.next_of(&iter).unwrap(), None, "must not restart");
+
+        // `iter()` of an iterator is that same iterator, which is what lets one be
+        // used directly in a `for`.
+        let again = vm.make_iterator(iter.clone()).unwrap();
+        match (&iter, &again) {
+            (Value::Iterator(a), Value::Iterator(b)) => assert!(Rc::ptr_eq(a, b)),
+            _ => panic!("expected iterators"),
+        }
+    }
+
+    #[test]
+    fn a_range_iterator_does_not_materialize() {
+        // The whole reason `for i in range(10_000_000)` is affordable: stepping a
+        // range is arithmetic, so no elements are ever allocated.
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+        let before = crate::instructions::ALLOCATED_LISTS.with(|l| l.borrow().len());
+        let iter = vm
+            .make_iterator(Value::Range(0, 10_000_000, 1))
+            .expect("a range is iterable");
+        assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(0)));
+        assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(1)));
+        assert_eq!(
+            crate::instructions::ALLOCATED_LISTS.with(|l| l.borrow().len()),
+            before,
+            "stepping a range must allocate no container"
+        );
+    }
+
+    #[test]
+    fn gc_reclaims_a_pure_list_cycle() {
+        use crate::instructions::ALLOCATED_LISTS;
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+
+        // A self-referential list, unreachable from any root. Before lists were
+        // registered, nothing could ever reclaim this.
+        let leaked_ptr = {
+            let a = Value::new_list(Vec::new());
+            let ptr = match &a {
+                Value::List(l) => {
+                    l.borrow_mut().push(a.clone());
+                    l.as_ptr() as usize
+                }
+                _ => unreachable!(),
+            };
+            ptr
+        };
+
+        let live = Value::new_list(vec![Value::Int(7)]);
+        vm.globals.insert("live".into(), live.clone());
+
+        vm.gc_collect();
+
+        // The reachable list keeps its contents.
+        match &live {
+            Value::List(l) => assert_eq!(l.borrow().as_slice(), &[Value::Int(7)]),
+            _ => panic!("expected a list"),
+        }
+        // The cycle was cleared, so its Rc dropped and the weak entry is gone.
+        let still_alive = ALLOCATED_LISTS.with(|lists| {
+            lists
+                .borrow()
+                .iter()
+                .filter_map(|w| w.upgrade())
+                .any(|rc| rc.as_ptr() as usize == leaked_ptr)
+        });
+        assert!(!still_alive, "an unreachable list cycle must be reclaimed");
+    }
+
+    #[test]
+    fn lists_alias_rather_than_copy() {
+        let a = Value::new_list(vec![Value::Int(1)]);
+        let b = a.clone();
+        if let Value::List(l) = &b {
+            l.borrow_mut().push(Value::Int(2));
+        }
+        // Mutation through one binding is visible through the other.
+        match &a {
+            Value::List(l) => assert_eq!(l.borrow().len(), 2),
+            _ => panic!("expected a list"),
+        }
+    }
+}

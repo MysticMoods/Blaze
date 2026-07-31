@@ -1,0 +1,192 @@
+# A tour of Blaze, in one runnable file.
+#
+# blaze run app.bl
+#
+# Everything here executes. Nothing needs input, a network, or a clock, so the
+# output is the same on every machine.
+
+import math
+import aio
+
+print("=== Blaze ===")
+
+# --- values and collections ---------------------------------------------------
+
+nums = [4, 1, 3, 2]
+print("list    ", nums, "sorted", sorted(nums), "sum", sum(nums))
+print("slice   ", nums[1:3], "reversed", nums[::-1], "last", nums[-1])
+
+# Dict keys are any immutable value, not only strings.
+scores = {"ada": 91, "alan": 84, "grace": 97}
+print("dict    ", scores, "keys", sorted(scores))
+print("keys    ", {1: "int", 1.5: "float", "s": "str", (1, 2): "tuple"})
+
+# Sets have real set algebra, and membership is a hash lookup.
+a = {1, 2, 3}
+b = {3, 4}
+print("sets    ", a | b, a & b, a - b, "subset", {1, 2} <= a)
+
+# Comprehensions, in all three flavours.
+print("comp    ", [n * n for n in range(6) if n % 2 == 0])
+print("dictcomp", {name: len(name) for name in ["ada", "grace"]})
+
+# --- strings ------------------------------------------------------------------
+
+who = "world"
+print(f"fstring  hello, {who} -- 2 + 2 = {2 + 2}")
+print("methods ", "  Blaze ".strip().upper(), "|", ", ".join(["a", "b", "c"]))
+
+# --- functions ----------------------------------------------------------------
+
+# Defaults and keyword arguments.
+def greet(name, greeting="Hello", punct="!") { return greeting + ", " + name + punct }
+print("kwargs  ", greet("Ada"), "|", greet("Alan", punct="?"))
+
+# A vararg collects the rest.
+def total(label, *values) { return label + ": " + str(sum(values)) }
+print("vararg  ", total("sum", 1, 2, 3, 4))
+
+# Closures: the counter keeps its own state, and `nonlocal` writes to it.
+def make_counter() {
+    n = 0
+    def tick() {
+        nonlocal n
+        n = n + 1
+        return n
+    }
+    return tick
+}
+count = make_counter()
+print("closure ", count(), count(), count())
+
+# Functions are values with their own type, so a dict of them is a dispatch table.
+def double(n) { return n * 2 }
+def negate(n) { return 0 - n }
+TRANSFORMS = {"double": double, "negate": negate}
+print("fn value", type(double), "| via dict:", TRANSFORMS["negate"](7))
+
+# --- classes ------------------------------------------------------------------
+
+class Shape {
+    name = "shape"
+    def area(self) { return 0 }
+    def __str__(self) { return self.name + "(" + str(self.area()) + ")" }
+}
+
+class Rect extends Shape {
+    def init(self, w, h) {
+        self.name = "rect"
+        self.w = w
+        self.h = h
+    }
+
+    def area(self) { return self.w * self.h }
+
+    # A computed attribute, reached without parentheses.
+    @property
+    def square(self) { return self.w == self.h }
+
+    @staticmethod
+    def unit() { return Rect(1, 1) }
+}
+
+r = Rect(3, 4)
+print("class   ", r, "area", r.area(), "square?", r.square)
+# `__str__` nests: printing a list of objects runs it for each.
+print("static  ", Rect.unit(), "| nested:", [r, Rect.unit()])
+
+# --- generators ---------------------------------------------------------------
+# Lazy, so an infinite one is fine as long as something stops taking.
+
+def fib() {
+    a = 0
+    b = 1
+    while true {
+        yield a
+        following = a + b
+        a = b
+        b = following
+    }
+}
+
+def take(source, n) {
+    out = []
+    for value in source {
+        if len(out) >= n { break }
+        append(out, value)
+    }
+    return out
+}
+print("generator", take(fib(), 10))
+
+# map and filter are lazy too, and chain.
+def is_odd(n) { return n % 2 == 1 }
+print("lazy    ", list(map(double, filter(is_odd, range(10)))))
+
+# --- pattern matching ---------------------------------------------------------
+
+def describe(value) {
+    match value {
+        case 0 { return "zero" }
+        case [x] { return "one-element list holding " + str(x) }
+        case [first, ...rest] { return "list, head " + str(first) + ", " + str(len(rest)) + " more" }
+        case {"kind": k} { return "mapping of kind " + k }
+        case Rect(w=w, h=h) { return "rect " + str(w) + " by " + str(h) }
+        # A bare name captures *anything*, so the guard has to check the type
+        # before comparing -- otherwise a string reaches `< 0` and raises. Python
+        # behaves the same way.
+        case n if type(n) == "int" and n < 0 { return "negative" }
+        case _ { return "something else: " + str(value) }
+    }
+}
+for probe in [0, [7], [1, 2, 3], {"kind": "event"}, r, -5, "hi"] {
+    print("match   ", describe(probe))
+}
+
+# --- numbers ------------------------------------------------------------------
+# An i64 that overflows promotes to arbitrary precision instead of wrapping.
+
+print("bignum  ", 2 ** 100)
+# print("exact   ", math.factorial(30))
+print("float   ", 1 / 3.0, math.sqrt(2), round(2.675, 2))
+# `/` truncates when both sides are integers, and `//` floors -- so they differ
+# on negatives. Worth seeing once.
+print("division", 10 / 4, 10 / 4.0, -7 / 2, -7 // 2)
+
+# --- errors -------------------------------------------------------------------
+
+def risky(n) {
+    if n == 0 { throw "refusing zero" }
+    return 100 // n
+}
+
+for n in [4, 0] {
+    try {
+        print("ok      ", risky(n))
+    } catch e {
+        print("caught  ", e)
+    } finally {
+        print("cleanup  runs either way")
+    }
+}
+
+# A built-in failure is a structured error carrying a kind you can test.
+try { print(1 // 0) } catch e { print("kind    ", e.kind, "|", e.message) }
+
+# --- async --------------------------------------------------------------------
+# Cooperative and single-threaded. `gather` overlaps its tasks; a sequence of
+# awaits does not.
+
+async def work(name, ticks) {
+    for i in range(ticks) { await aio.sleep(0) }
+    return name + " done"
+}
+
+async def main() {
+    both = await aio.gather(work("first", 2), work("second", 1))
+    solo = await work("third", 1)
+    return [both, solo]
+}
+print("async   ", aio.run(main()))
+
+print("=== end ===")

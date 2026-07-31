@@ -1,0 +1,63 @@
+# golden: cpython-derived
+# The mutating list and dict methods, checked against CPython.
+#
+# As with methods_str, the expectations come from running equivalent Python and
+# formatting the results the way Blaze prints them.
+
+xs = [3, 1, 2]
+xs.append(4)
+print(xs)
+xs.insert(0, 0)
+print(xs)
+xs.insert(99, 9)
+print(xs)
+xs.insert(-1, 8)
+print(xs)
+xs.remove(9)
+print(xs)
+print(xs.pop())
+print(xs.pop(0))
+print(xs)
+xs.reverse()
+print(xs)
+xs.sort()
+print(xs)
+xs.extend([7, 6])
+print(xs)
+xs.clear()
+print(xs)
+
+ys = ["b", "a", "c"]
+ys.sort()
+print(ys)
+ys.reverse()
+print(ys)
+print(ys.index("b"))
+print(ys.count("a"))
+
+zs = [1, 2]
+copy = zs.copy()
+copy.append(3)
+print(zs)
+print(copy)
+
+d = {"a": 1}
+d.update({"b": 2, "a": 9})
+print(d)
+print(d.setdefault("c", 3))
+print(d.setdefault("a", 99))
+print(d)
+print(d.pop("a"))
+print(d.pop("zz", "fallback"))
+print(d)
+e = d.copy()
+e.clear()
+print(d)
+print(e)
+print(fromkeys(["x", "y"], 0))
+print(fromkeys(["x"]))
+
+s = "a-b-c"
+print(s.split("-"))
+print(join(s.split("-"), "+"))
+print("+".join(s.split("-")))

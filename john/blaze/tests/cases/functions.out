@@ -1,0 +1,21 @@
+49
+side effect a
+nil
+nil
+Hi, world
+side effect b
+caller stack intact: 10
+55
+10
+2 1
+4.0
+true
+3.0
+0.0
+caught: Cannot import 'nope' from 'math'
+caught: Module not found: nosuchmodule
+HELLO BOB
+HI ANN!
+in:v!
+what?
+plain

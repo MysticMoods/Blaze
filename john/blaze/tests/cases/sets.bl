@@ -1,0 +1,57 @@
+# Set behaviour that CPython cannot be diffed against, because Blaze commits to
+# choices Python leaves unspecified.
+
+a = {3, 1, 2}
+
+# Iteration used to fail outright: `for` is an index loop and a hashed set has
+# no positional access, so `Instruction::PrepareIter` materializes it once
+# before the loop rather than once per step.
+for x in a { print("iter", x) }
+
+# Order is sorted, not arbitrary: display, iteration, and `pop` all have to be
+# reproducible for golden tests to mean anything.
+print(a)
+print(list(a), sorted(a))
+print({"b", "a", "c"})
+print({2.5, 1, "z", true})
+
+# `pop` takes the smallest element, for the same reason.
+b = {5, 3, 9}
+print(b.pop(), b.pop(), b)
+
+# Reference semantics, as in Python: binding does not copy, `copy()` does.
+c = {1}
+d = c
+e = c.copy()
+c.add(2)
+print("aliased", d, "copied", e)
+
+# Membership is a hash lookup now. An unhashable needle simply is not in the
+# set -- it could never have been put there.
+print(1 in c, [1] in c)
+
+# The empty set prints as `set()`, since `{}` is the empty dict.
+print(set(), {}, len(set()), len({}))
+
+# Sets are the one container that cannot form a cycle: they hold keys, and a key
+# cannot hold a container. So there is no `{...}` case to guard, unlike lists
+# and dicts.
+print({1, 2} == {2, 1}, {1, 2} == {1, 2, 3})
+
+# Mutating in place through every method that does so.
+s = {1, 2, 3}
+s.add(4)
+s.discard(1)
+s.remove(2)
+s.update({7}, [8])
+s.intersection_update({3, 4, 7, 8, 99})
+s.difference_update({8})
+s.symmetric_difference_update({3, 5})
+print("mutated", s)
+
+# Errors, rather than silence.
+try { {1}.remove(9) } catch err { print(err.kind, "|", err.message) }
+try { set().pop() } catch err { print(err.message) }
+try { {1}.add([2]) } catch err { print(err.message) }
+try { print({1} | 2) } catch err { print(err.message) }
+try { print({1} << {2}) } catch err { print(err.message) }

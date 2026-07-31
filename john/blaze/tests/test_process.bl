@@ -1,0 +1,23 @@
+# Test the process module
+import process
+
+print("Running process.run test...")
+res = process.run("cmd.exe", ["/c", "echo hello"])
+
+print("Process exit code:")
+print(res["exit_code"])
+print("Process stdout:")
+print(res["stdout"])
+
+# Assertions
+if res["exit_code"] == 0 {
+    print("exit_code check: PASSED")
+} else {
+    print("exit_code check: FAILED")
+}
+
+if len(res["stdout"]) > 0 {
+    print("stdout check: PASSED")
+} else {
+    print("stdout check: FAILED")
+}

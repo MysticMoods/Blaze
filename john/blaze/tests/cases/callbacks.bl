@@ -1,0 +1,144 @@
+# The parts of callback dispatch that a CPython diff cannot cover: statement
+# forms, what may be *used* as a callback, and the error paths through a
+# re-entrant call. The value-level agreement with CPython lives in
+# callbacks_cpython.bl.
+
+def neg(n) { return 0 - n }
+def is_even(n) { return n % 2 == 0 }
+
+# --- sort is in place and returns nothing ------------------------------------
+xs = [5, 1, 4, 2]
+print(xs.sort())
+print(xs)
+xs.sort(reverse=true)
+print(xs)
+xs.sort(key=neg)
+print(xs)
+# The free-function spelling stays available, as it is for every other method.
+sort(xs)
+print(xs)
+
+# --- anything callable is a callback ----------------------------------------
+# `map` is lazy, so these are wrapped in `list` to see the elements. A bare
+# `print(map(...))` prints `<iterator>`, as CPython prints `<map object>`.
+# A builtin.
+print(list(map(upper, ["ab", "cd"])))
+print(sorted(["ccc", "a", "bb"], key=len))
+
+# A closure, capturing an enclosing local.
+def scale_by(factor) {
+    def apply(n) { return n * factor }
+    return apply
+}
+triple = scale_by(3)
+print(list(map(triple, [1, 2, 3])))
+
+# A method bound to an instance.
+class Offset {
+    def init(self, by) { self.by = by }
+    def shift(self, n) { return n + self.by }
+}
+o = new Offset(10)
+print(list(map(o.shift, [1, 2, 3])))
+
+# A callback that itself calls a callback-taking builtin.
+def total_of(row) { return sum(map(neg, row)) }
+print(sorted([[1, 2], [5], [3]], key=total_of))
+
+# --- a dict iterates as its keys --------------------------------------------
+# `for k in d` and `sorted(d)` go through different machinery -- an index loop
+# and `sequence_items` -- so this checks the two agree. Before, neither worked:
+# iterating a dict raised "Key not found: 0".
+d = {"b": 2, "a": 1, "c": 3}
+for k in d { print(k, d[k]) }
+def value_of(k) { return d[k] }
+print(sorted(d, key=value_of, reverse=true))
+print(max(d, key=value_of))
+
+# --- errors inside a callback -----------------------------------------------
+# An error raised in the callback unwinds out through the builtin to a handler in
+# the *calling* frame. That handler lives below the nested run, so the error has
+# to travel out as an ordinary failure rather than being caught inside.
+def explode(n) { throw f"no good: {n}" }
+try {
+    print(sorted([1, 2], key=explode))
+} catch e {
+    print("outer caught:", e)
+}
+
+# A handler *inside* the callback belongs to the nested run and catches there,
+# leaving the builtin to carry on.
+def careful(n) {
+    try { throw "inner" } catch e { return 0 - n }
+}
+print(sorted([1, 3, 2], key=careful))
+
+# A builtin error inside a callback is still catchable outside. Note the `list`:
+# `map` is lazy, so building it runs nothing and raises nothing -- the failure
+# happens when the element is pulled.
+def bad_index(n) { return [1, 2][n] }
+m = map(bad_index, [0, 9])
+print("built without raising")
+try {
+    print(list(m))
+} catch e {
+    print("index error kind:", e.kind)
+}
+
+# The callback must be callable.
+try { print(sorted([1, 2], key=7)) } catch e { print(e.message) }
+# A string is not callable either. This used to report a *name* lookup failure,
+# because a bare function name loaded as `Value::Str` and so a string and a
+# function were one type; `Value::Function` separated them.
+try { print(list(map("not a function", [1]))) } catch e { print(e.message) }
+
+# --- keyword handling -------------------------------------------------------
+# These builtins are the only ones that accept keywords, because they are the
+# only ones carrying parameter names.
+try { print(sorted([1], nope=1)) } catch e { print(e.message) }
+try { print(sorted([1], 2, key=neg)) } catch e { print(e.message) }
+try { print(sorted([1], 2, 3, 4)) } catch e { print(e.message) }
+# A builtin without names still refuses them.
+try { print(upper("a", bad=1)) } catch e { print(e.message) }
+
+# --- the three hazards specific to re-entrancy ------------------------------
+# Mutating the list from inside its own key function must not panic on a second
+# borrow. It is emptied for the duration and the meddling is reported, exactly as
+# CPython does -- and the sorted result is still installed before the error.
+zs = [3, 1, 2]
+def sneaky(n) {
+    append(zs, 99)
+    return n
+}
+try { zs.sort(key=sneaky) } catch e { print("sort error:", e.message) }
+print(zs)
+
+# The key function sees the list as empty while the sort is running.
+ws = [3, 1, 2]
+seen = []
+def peek(n) {
+    append(seen, len(ws))
+    return n
+}
+ws.sort(key=peek)
+print(ws, seen)
+
+# A key function that fails leaves the list as it was found, not empty.
+vs = [3, 1, 2]
+def boom(n) {
+    if n == 1 { throw "boom" }
+    return n
+}
+try { vs.sort(key=boom) } catch e { print("key error:", e) }
+print(vs)
+
+# Nesting is bounded, so runaway recursion through a builtin raises instead of
+# overflowing the real stack.
+def deep(n) {
+    if n <= 0 { return 0 }
+    return sum(map(deep, [n - 1]))
+}
+print(deep(10))
+try { print(deep(200)) } catch e { print(e.message) }
+# ...and the limit is per-nesting, not cumulative: this still works afterwards.
+print(deep(10))

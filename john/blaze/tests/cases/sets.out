@@ -1,0 +1,18 @@
+iter 1
+iter 2
+iter 3
+{1, 2, 3}
+[1, 2, 3] [1, 2, 3]
+{"a", "b", "c"}
+{1, 2.5, "z"}
+3 5 {9}
+aliased {1, 2} copied {1}
+true false
+set() {} 0 0
+true false
+mutated {4, 5, 7}
+KeyError | remove(): 9 is not in the set
+pop(): set is empty
+add(): unhashable type: list
+Bitwise operations require integers or two sets, got set and int
+Shift operators do not apply to sets

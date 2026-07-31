@@ -1,0 +1,76 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Blaze",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.blaze",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.blaze",
+          "match": "\\b(if|else|while|for|in|return|try|catch)\\b"
+        },
+        {
+          "name": "keyword.declaration.blaze",
+          "match": "\\b(def|class|import|extends|new)\\b"
+        },
+        {
+          "name": "constant.language.blaze",
+          "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.blaze",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "support.function.blaze",
+          "match": "\\b(print|input|len|int|tuple|set|sum|max|range|open|read|write|close|split|join)\\b"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.blaze",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.blaze",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.blaze",
+          "match": "\\b[0-9]+\\.[0-9]+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.blaze",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    }
+  },
+  "scopeName": "source.blaze"
+}

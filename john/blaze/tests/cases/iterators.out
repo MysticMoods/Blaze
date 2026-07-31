@@ -1,0 +1,48 @@
+4
+3
+2
+1
+ha
+ha
+ha
+ha
+ha
+ha
+0
+1
+4
+9
+10 20
+exhausted
+StopIteration
+1
+rest 2
+rest 3
+rest 4
+spent
+a 5
+tuple 1
+tuple 2
+char h
+char i
+key a
+key b
+set 1
+set 3
+range 2
+range 5
+i 0
+i 1
+i 3
+i 4
+1 1
+1 2
+2 1
+2 2
+[1, 2, 3, 4]
+'int' object is not iterable
+'Opaque' is not iterable: it defines no __iter__, __next__, or __getitem__
+BadIter.__iter__ must return an iterator, got int
+got 1
+got 2
+raised: angry

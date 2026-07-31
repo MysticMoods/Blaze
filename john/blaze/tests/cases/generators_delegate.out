@@ -1,0 +1,34 @@
+1
+inner received a
+2
+inner received b
+delegate returned: inner-done
+3
+exhausted
+list returned nil
+[10, 20, "a", "b", 0, 1]
+chain: one-two
+[1, 2]
+self-delegation: list() requires an iterable: generator is already running
+1
+main caught: main-error
+2
+1
+caught: boom
+99
+spent
+1
+propagated: unhandled
+finished
+not started: early
+1
+cleaning up
+nil
+spent
+nil
+1
+exit seen: GeneratorExit
+nil
+nil
+[1] nil
+1 2 3

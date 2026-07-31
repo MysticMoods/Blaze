@@ -1,0 +1,22 @@
+﻿def try_catch_test() {
+    print("Starting try block...")
+    try {
+        a = 10 / 0  # This should throw a division by zero error
+        print("This should not print")
+    } catch e {
+        print("Caught exception:")
+        print(e)
+    }
+    print("After catch block")
+
+    try {
+        dict = {}
+        val = dict["nonexistent_key"]  # This should throw key not found
+        print("This should not print either")
+    } catch err {
+        print("Caught second exception:")
+        print(err)
+    }
+}
+
+try_catch_test()

@@ -1,0 +1,33 @@
+# `global` opts a name out of function-local assignment.
+count = 0
+def bump() {
+    global count
+    count += 1
+}
+bump()
+bump()
+print(count)
+
+shadow = "outer"
+def local_only() {
+    shadow = "inner"
+    return shadow
+}
+print(local_only(), shadow)
+
+a = 1
+b = 2
+def both() {
+    global a, b
+    a = 10
+    b = 20
+}
+both()
+print(a, b)
+
+# Mutating a global container never needed `global`, since it is a reference
+items = []
+def add(x) { items.append(x) }
+add(1)
+add(2)
+print(items)

@@ -1,0 +1,91 @@
+# The `fs` module, exercised against a real filesystem.
+#
+# Not a golden case: it creates and deletes files, so it is not hermetic and
+# lives here with the other host-OS scripts. Everything happens under one
+# scratch directory, which is removed at the end whether or not it existed
+# before.
+
+import fs
+
+root = "_fs_test_tmp"
+if fs.exists(root) { fs.remove(root) }
+
+fs.mkdir(fs.join(root, "sub", "deeper"))
+if not fs.is_dir(root) { throw "mkdir should create the directory" }
+if not fs.is_dir(fs.join(root, "sub", "deeper")) { throw "mkdir should create parents" }
+print("mkdir: PASSED")
+
+# --- reading and writing ---
+note = fs.join(root, "note.txt")
+fs.write_file(note, "first\nsecond\n")
+if not fs.is_file(note) { throw "write_file should create the file" }
+if fs.read_file(note) != "first\nsecond\n" { throw "read_file should round-trip" }
+print("write/read: PASSED")
+
+lines = fs.read_lines(note)
+if len(lines) != 2 { throw f"read_lines gave {len(lines)} lines, expected 2" }
+if lines[0] != "first" { throw "read_lines should strip the line ending" }
+print("read_lines: PASSED")
+
+fs.append_file(note, "third\n")
+if len(fs.read_lines(note)) != 3 { throw "append_file should add a line" }
+if fs.size(note) != 19 { throw f"size gave {fs.size(note)}, expected 19" }
+print("append/size: PASSED")
+
+# write_file replaces rather than appends
+fs.write_file(note, "replaced")
+if fs.read_file(note) != "replaced" { throw "write_file should truncate" }
+print("truncate: PASSED")
+
+# --- copy and move ---
+copy_path = fs.join(root, "copy.txt")
+fs.copy(note, copy_path)
+if fs.read_file(copy_path) != "replaced" { throw "copy should duplicate contents" }
+moved = fs.join(root, "moved.txt")
+fs.move(copy_path, moved)
+if fs.exists(copy_path) { throw "move should remove the source" }
+if fs.read_file(moved) != "replaced" { throw "move should preserve contents" }
+print("copy/move: PASSED")
+
+# --- listing ---
+fs.write_file(fs.join(root, "sub", "deeper", "buried.txt"), "x")
+names = fs.read_dir(root)
+# Sorted, so this comparison is stable across filesystems.
+if names != ["moved.txt", "note.txt", "sub"] { throw f"read_dir gave {names}" }
+print("read_dir: PASSED")
+
+found = fs.walk(root)
+if len(found) != 3 { throw f"walk found {len(found)} files, expected 3" }
+# Compared by basename: `walk` returns full paths, and the separator differs by
+# platform. Sorted paths put the top-level files before the nested one.
+names_found = []
+for f in found { append(names_found, fs.basename(f)) }
+if sorted(names_found) != ["buried.txt", "moved.txt", "note.txt"] {
+    throw f"walk gave {names_found}"
+}
+print("walk: PASSED")
+
+# --- path manipulation, which never touches the disk ---
+p = fs.join("a", "b", "c.tar.gz")
+if fs.basename(p) != "c.tar.gz" { throw "basename" }
+if fs.extension(p) != "gz" { throw "extension should be the last one, without the dot" }
+if fs.stem(p) != "c.tar" { throw "stem should drop only the last extension" }
+if fs.basename(fs.dirname(p)) != "b" { throw "dirname" }
+if fs.extension("README") != "" { throw "no extension should be empty, not an error" }
+if fs.basename("") != "" { throw "basename of empty" }
+# These work on a path that does not exist.
+if fs.extension(fs.join("nope", "ghost.txt")) != "txt" { throw "paths need not exist" }
+if not fs.is_file(fs.absolute(note)) { throw "absolute should still name the file" }
+print("paths: PASSED")
+
+# --- errors, rather than silence ---
+try {
+    fs.read_file(fs.join(root, "does_not_exist"))
+    throw "reading a missing file should raise"
+} catch e {
+    print("missing file raises: PASSED")
+}
+
+fs.remove(root)
+if fs.exists(root) { throw "remove should delete the tree" }
+print("remove: PASSED")

@@ -1,0 +1,79 @@
+# Comprehensions and set literals. A comprehension compiles to the same index
+# loop `for` uses, with the accumulator held in a compiler temporary.
+
+xs = [1, 2, 3, 4, 5]
+
+print([x * 2 for x in xs])
+print([x for x in xs if x % 2 == 0])
+print([x * x for x in range(5)])
+print([c for c in "abc"])
+
+# The condition short-circuits the element expression entirely
+print([x for x in range(10) if x % 3 == 0])
+
+# Dict comprehension. Keys must be strings, as everywhere else in Blaze.
+print({str(x): x * x for x in range(4)})
+print({k: 1 for k in ["a", "b"]})
+
+# Set comprehension deduplicates, preserving first-seen order
+print({x % 3 for x in range(10)})
+
+# Set literals. `{}` stays the empty dict — there is no empty set literal.
+print({1, 2, 3})
+print({1, 2, 2, 3})
+print({"a", "b", "a"})
+print({})
+print({"a": 1})
+
+# Empty results are not errors
+print([x for x in []])
+print([x for x in range(5) if x > 100])
+print({str(x): x for x in []})
+
+# Nested: the inner comprehension is just another expression
+print([y + 1 for y in [x * 10 for x in range(3)]])
+
+# Inside functions, where locals live in slots rather than the global map
+def squares(n) { return [i * i for i in range(n)] }
+print(squares(5))
+
+def evens(seq) {
+    out = [v for v in seq if v % 2 == 0]
+    return out
+}
+print(evens([1, 2, 3, 4, 5, 6]))
+
+# The loop variable is a local of the enclosing function, so a module-level
+# name of the same name is untouched
+shadowed = "module-level"
+def shadow_test() {
+    return [shadowed for shadowed in range(3)]
+}
+print(shadow_test())
+print(shadowed)
+
+# It stays visible after the comprehension, like a `for` variable
+def leaks() {
+    r = [i for i in range(3)]
+    return [r, i]
+}
+print(leaks())
+
+# Captured variables work inside a comprehension
+def outer() {
+    base = 5
+    def inner() { return [base * k for k in range(3)] }
+    return inner()
+}
+print(outer())
+
+# Comprehending over a lazy range never materializes it
+print(len([x for x in range(1000) if x % 250 == 0]))
+
+# Errors surface normally
+try { print([1 / 0 for x in range(2)]) } catch e { print("caught:", e) }
+
+# A dict comprehension may key on anything hashable, so this no longer needs a
+# `str()` around the loop variable.
+print({x: x * x for x in range(3)})
+try { print({[x]: 1 for x in range(2)}) } catch e { print("caught:", e) }

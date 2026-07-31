@@ -1,0 +1,28 @@
+0 1970 1 1 0 0 0
+   weekday 3 yearday 1 1970-01-01T00:00:00Z
+86399 1970 1 1 23 59 59
+   weekday 3 yearday 1 1970-01-01T23:59:59Z
+86400 1970 1 2 0 0 0
+   weekday 4 yearday 2 1970-01-02T00:00:00Z
+951782400 2000 2 29 0 0 0
+   weekday 1 yearday 60 2000-02-29T00:00:00Z
+1583020800 2020 3 1 0 0 0
+   weekday 6 yearday 61 2020-03-01T00:00:00Z
+1767225600 2026 1 1 0 0 0
+   weekday 3 yearday 1 2026-01-01T00:00:00Z
+before epoch 1969 12 31 23 59 59
+1900-01-01T00:00:00Z
+60 60
+same seed, same draws: true
+randint in range: 5
+randrange excludes the top: true true
+random() in [0,1): true
+uniform between bounds: true
+shuffle reproducible: true
+shuffle is a permutation: true
+sample size and distinctness: 3 3
+choice is a member: true
+random.randint(5, 1): empty range
+random.choice(): sequence is empty
+random.sample(): cannot take 5 from 1 items
+time.sleep() requires a non-negative duration

@@ -1,0 +1,78 @@
+# Function values are their own type.
+#
+# A bare function name used to load as `Value::Str`, which made a function and a
+# string *the same type*: `type(f)` would have said "string", any string whose text
+# happened to name a function was callable, and passing a non-function where one
+# was expected reported a failed name lookup instead of a type error.
+#
+# (functions.bl covers return values and stack discipline; this is about the type.)
+
+def greet(name) { return "hi " + name }
+def shout(name) { return greet(name).upper() }
+class Tool {
+    def init(self) { self.edge = 1 }
+    def sharpen(self, x) { return x * 2 }
+}
+
+# --- the type ----------------------------------------------------------------
+f = greet
+print(type(f), type("greet"), f)
+print(f("bob"), greet("ann"))
+
+# A string is not callable, not even one that names a real function.
+s = "greet"
+try { print(s("bob")) } catch e { print(e.kind + ":", e.message) }
+# ...and a string never equals a function.
+print(s == f, f == "greet")
+
+# Two references to one function are equal; different functions are not.
+print(f == greet, f == f, greet == shout)
+
+# --- what `type` reports for everything --------------------------------------
+# A survey, so the names are pinned down rather than incidental.
+def gen() { yield 1 }
+print(type(nil), type(1), type(1.5), type(true), type("s"))
+print(type([1]), type((1,)), type({1}), type({"a": 1}), type(range(2)))
+print(type(greet), type(len), type(gen()), type(iter([1])))
+print(type(new Tool()), type(Tool), type(new Tool().sharpen))
+
+# --- functions as data -------------------------------------------------------
+# A dispatch table, which is the common reason to want this.
+handlers = {"plain": greet, "loud": shout}
+for kind in handlers { print(kind, handlers[kind]("sam")) }
+
+# A function is hashable, as in Python, so it can be a key in its own right --
+# and it is a *different* key from the string of its name.
+by_fn = {greet: "the greeter", "greet": "just a word"}
+print(len(by_fn), by_fn[greet], by_fn["greet"])
+print(len({greet, greet, shout}))
+
+# In a list, passed around, returned.
+def pick(which) { if which { return greet } return shout }
+print(pick(true)("x"), pick(false)("x"))
+print(list(map(pick(true), ["a", "b"])))
+
+# --- a method reached through the class ---------------------------------------
+# `Tool.sharpen` is a plain *function*: no receiver is bound, so `self` is an
+# ordinary first parameter that has to be passed. That is what lets a method which
+# ignores `self` serve as a static one.
+m = Tool.sharpen
+print(type(m), m)
+print(m(new Tool(), 21))
+try { print(m(21)) } catch e { print(e.message) }
+# Reached through an *instance* it is a bound method instead -- a distinct type,
+# with the receiver already supplied.
+b = new Tool().sharpen
+print(type(b), b(21))
+
+# --- closures ----------------------------------------------------------------
+# A closure is its own type and compares by identity, since two closures over
+# different variables are not interchangeable.
+def make_adder(n) {
+    def add(x) { return x + n }
+    return add
+}
+a1 = make_adder(1)
+a2 = make_adder(2)
+print(type(a1), a1 == a1, a1 == a2)
+print(a1(10), a2(10))

@@ -1,0 +1,30 @@
+print("bitwise:", 6 & 3, 6 | 3, 6 ^ 3, ~5)
+print("shifts:", 1 << 4, 256 >> 4)
+print("precedence:", 1 | 2 & 3, (1 | 2) & 3)
+print("vs compare:", 1 << 2 == 4)
+print("hex/bin/oct:", 0xff, 0b1010, 0o17, 0xFF_FF)
+print("underscores:", 1_000_000, 3_000 + 1)
+print("floats:", 1.5e3, 2_000.5, 1e-2)
+
+assert 1 == 1
+assert 2 > 1, "math is broken"
+try { assert false } catch e { print("assert fires:", e) }
+try { assert 1 == 2, "custom message" } catch e { print("assert msg:", e) }
+
+d = {"a": 1, "b": 2}
+del d["a"]
+print("after del:", d)
+xs = [1, 2, 3]
+del xs[1]
+print("after del list:", xs)
+try { del d["nope"] } catch e { print("del missing:", e.kind) }
+
+# Bit flags, the classic use
+READ = 1 << 0
+WRITE = 1 << 1
+EXEC = 1 << 2
+perms = READ | WRITE
+print("has write:", perms & WRITE != 0, "has exec:", perms & EXEC != 0)
+
+# Precedence must match Python: & then ^ then |, all below arithmetic.
+print(2 & 3 ^ 1, 1 | 4 ^ 4, 1 + 2 << 1)

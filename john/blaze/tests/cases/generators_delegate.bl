@@ -1,0 +1,138 @@
+# `yield from`, `gen.throw`, and `gen.close` — the three parts of Python's
+# generator protocol Blaze used to be missing.
+#
+# Delegation is not sugar for `for v in inner { yield v }`, which is how it used to
+# be spelled. A loop has nowhere to route a `send` value through to the inner
+# generator, and no way to see what that generator *returned* at the end. Both are
+# checked below.
+#
+# Checked against CPython by hand.
+
+def inner() {
+    x = yield 1
+    print("inner received", x)
+    y = yield 2
+    print("inner received", y)
+    return "inner-done"
+}
+
+def outer() {
+    result = yield from inner()
+    print("delegate returned:", result)
+    yield 3
+}
+
+g = outer()
+print(next(g))
+# The sent value reaches the *inner* generator, through the delegation.
+print(g.send("a"))
+print(g.send("b"))
+print(next(g, "exhausted"))
+
+# --- delegating to something that is not a generator -------------------------
+# A list has no return value, so the expression is nil. Strings and ranges work
+# the same way; a sent value has nowhere to go and is dropped, as in CPython.
+def flat() {
+    r = yield from [10, 20]
+    print("list returned", r)
+    yield from "ab"
+    yield from range(2)
+}
+print(list(flat()))
+
+# --- chained delegation ------------------------------------------------------
+# Each level's return value reaches the level above it.
+def lvl1() { yield 1  return "one" }
+def lvl2() { a = yield from lvl1()  yield 2  return a + "-two" }
+def lvl3() { b = yield from lvl2()  print("chain:", b) }
+print(list(lvl3()))
+
+# A generator delegating to itself is caught by the same re-entrancy guard as any
+# other double resume, rather than corrupting the frame.
+def selfish() { yield from me }
+me = selfish()
+try { print(list(me)) } catch e { print("self-delegation:", e.message) }
+
+# --- a suspended generator's handlers travel with it -------------------------
+# `try_handlers` is a stack on the VM, and a generator suspended inside a `try`
+# used to leave its entry on top of it. The next error *anywhere* in the program
+# then found that handler and unwound into a `catch` belonging to a frame that was
+# not running — executing the generator's catch clause against the caller's slots.
+# Both prints below must come from where they were written.
+def suspended_in_try() {
+    try {
+        yield 1
+        yield 2
+    } catch e {
+        print("WRONG: the generator caught someone else's error")
+    }
+}
+it = suspended_in_try()
+print(next(it))
+try { throw "main-error" } catch e { print("main caught:", e) }
+print(next(it))
+
+# --- throw -------------------------------------------------------------------
+# The error is raised at the suspension point, so the body's own `catch` sees it.
+def catcher() {
+    try {
+        yield 1
+        yield 2
+    } catch e {
+        print("caught:", e)
+        yield 99
+    }
+}
+c = catcher()
+print(next(c))
+print(c.throw("boom"))
+print(next(c, "spent"))
+
+# Uncaught, it finishes the generator and surfaces at the call site.
+def bare() { yield 1  yield 2 }
+b = bare()
+print(next(b))
+try { b.throw("unhandled") } catch e { print("propagated:", e) }
+print(next(b, "finished"))
+
+# Throwing into a generator that was never started propagates immediately: there
+# is no suspension point yet, so no `catch` inside it can be reached.
+def fresh() { try { yield 1 } catch e { print("never runs") } }
+try { fresh().throw("early") } catch e { print("not started:", e) }
+
+# --- close -------------------------------------------------------------------
+# `close` raises GeneratorExit at the suspension point, so `finally` runs.
+def cleanup() {
+    try {
+        yield 1
+        yield 2
+    } finally {
+        print("cleaning up")
+    }
+}
+cl = cleanup()
+print(next(cl))
+print(cl.close())
+print(next(cl, "spent"))
+# Idempotent: closing twice is not an error.
+print(cl.close())
+
+# A body may catch the exit and finish on its own terms.
+def graceful() {
+    try { yield 1 } catch e { print("exit seen:", e.kind) }
+}
+gr = graceful()
+print(next(gr))
+print(gr.close())
+
+# Closing an unstarted or already-finished generator is a no-op.
+def once() { yield 1 }
+print(once().close())
+spent = once()
+print(list(spent), spent.close())
+
+# --- `throw` as a property name ----------------------------------------------
+# `throw` is a statement keyword, so it can only be reached as a method — which
+# needs the parser to accept a keyword after `.`. Other keywords work there too.
+d = {"from": 1, "in": 2, "class": 3}
+print(d.from, d.in, d.class)

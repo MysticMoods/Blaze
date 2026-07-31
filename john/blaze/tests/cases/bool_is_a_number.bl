@@ -1,0 +1,42 @@
+# A bool is the integer 0 or 1, as it is in Python — where `bool` subclasses `int`.
+#
+# Blaze had this only in `Key`, the dict-key projection, which has always made
+# `1`, `1.0`, and `true` one key. Everywhere else they were unrelated, so
+# `{1: "a", true: "b"}` collapsed to a single entry while `1 == true` was false,
+# and `1 in {true}` disagreed with `1 in [true]`. The `match` corpus found it:
+# CPython matched `case 0` against `False` and Blaze did not.
+#
+# `numeric_pair` is now the single place the three numeric types meet, so
+# equality, ordering, and arithmetic cannot drift apart again.
+#
+# Checked against CPython by hand; every line below prints what CPython prints.
+
+print(1 == true, 0 == false, 1.0 == true, 2 == true)
+print(1 != true, 0 == nil, false == nil)
+
+# `is` is *not* affected: identity implies the same type, so `1 is true` is false
+# even though they are equal. Without saying so explicitly, `is` would have
+# inherited the new `==` and the two operators would have meant the same thing.
+print(1 is true, 1 is 1, true is true, 1 is 1.0)
+
+# Structural equality sees it too, since it compares element by element.
+print([1] == [true], (0,) == (false,))
+
+# Membership agrees whichever container is used — the point of the fix.
+print(1 in [true], 1 in {true}, {1: "a", true: "b"})
+
+# Ordering and arithmetic, from the same unification.
+print(true < 2, false < 1, true + 1, false + 0, true * 3)
+print(sorted([true, 0, 2, false]))
+print(sum([true, true, false]))
+
+# A `case true` pattern still does *not* match `1`: Python compares the three
+# singleton literals by identity rather than `==`, and so does Blaze.
+match 1 {
+    case true { print("WRONG: 1 matched case true") }
+    case 1 { print("1 matches case 1, not case true") }
+}
+match nil {
+    case 0 { print("WRONG: nil matched case 0") }
+    case nil { print("nil matches case nil") }
+}

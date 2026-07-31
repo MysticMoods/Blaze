@@ -1,0 +1,21 @@
+function string <function greet>
+hi bob hi ann
+TypeError: 'string' object is not callable
+false false
+true true false
+nil int float bool string
+list tuple set dict range
+function builtin generator iterator
+Tool class method
+loud HI SAM
+plain hi sam
+2 the greeter just a word
+2
+hi x HI X
+["hi a", "hi b"]
+function <function Tool.sharpen>
+42
+Missing argument x to Tool.sharpen
+method 42
+function true false
+11 12

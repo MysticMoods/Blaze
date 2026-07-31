@@ -1,0 +1,55 @@
+# Reference cycles are collected; live data is untouched.
+def make_cycle(i) {
+    a = {"id": i}
+    b = {"peer": a}
+    a["peer"] = b
+    return 1
+}
+n = 0
+i = 0
+while i < 5000 {
+    n += make_cycle(i)
+    i += 1
+}
+print("cycles created:", n)
+
+keep = {"name": "survivor", "items": [1, 2, 3]}
+j = 0
+while j < 5000 {
+    scratch = {"n": j}
+    j += 1
+}
+print("live dict intact:", keep["name"], keep["items"])
+
+# Large list construction must stay linear, not quadratic.
+xs = []
+k = 0
+while k < 20000 { xs.append(k) k += 1 }
+total = 0
+for v in xs { total += v }
+print("list len:", xs.len(), "sum:", total)
+
+# Pure list cycles. Memory is not observable from Blaze, so this only pins the
+# behaviour; that the cycles are actually reclaimed is covered by a unit test
+# and measured separately (300k cycles: 432.9 MB before, 9.2 MB after).
+selfref = []
+append(selfref, selfref)
+append(selfref, "tail")
+print(len(selfref), selfref[1])
+print(selfref[0] is selfref)
+
+# A two-list cycle, with a live list that must survive collection
+left = []
+right = []
+append(left, right)
+append(right, left)
+survivor = [1, 2, 3]
+
+for i in range(5000) {
+    junk = []
+    append(junk, junk)
+}
+
+print(survivor, len(survivor))
+print(len(left), len(right))
+print(left[0] is right)

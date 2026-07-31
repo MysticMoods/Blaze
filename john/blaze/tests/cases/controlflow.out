@@ -1,0 +1,19 @@
+even 0
+odd 1
+even 2
+odd 3
+even 4
+upto 0
+upto 1
+upto 2
+skipped-evens 1
+skipped-evens 3
+skipped-evens 5
+while broke at 3
+nested 0 0
+nested 1 0
+nested 2 0
+false
+true
+guard held
+fallback 42

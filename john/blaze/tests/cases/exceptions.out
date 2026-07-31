@@ -1,0 +1,13 @@
+caught: plain string
+caught int: 42
+caught dict: 404 not found
+IndexError | List index 9 out of range (length 1)
+ZeroDivisionError | Division by zero
+KeyError | Key not found: "nope"
+TypeError | Cannot apply '+' to 1 and "s"
+caught: List index 9 out of range (length 1)
+normal: ["try", "finally"]
+caught: ["catch", "finally"]
+rethrow: ["cleanup ran", "outer saw: boom"]
+ValueError: port out of range
+ok port: 8080

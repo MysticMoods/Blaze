@@ -1,0 +1,95 @@
+# Properties, and the decorators a method can carry.
+#
+# Classes are built entirely at compile time, so only *declarative* decorators can
+# work: `@property`, `@<name>.setter`, `@staticmethod`, `@classmethod`. A wrapping
+# decorator like `@memoize` would have to run when the class is defined, and
+# applying it on each attribute access instead would give the memoizer a fresh
+# cache every time -- so the typechecker rejects it rather than doing something
+# subtly wrong.
+#
+# Checked against CPython by hand.
+
+class Rect {
+    def init(self, w, h) { self.w = w  self.h = h }
+
+    # Reading the attribute calls the method.
+    @property
+    def area(self) { return self.w * self.h }
+
+    @property
+    def width(self) { return self.w }
+
+    # Python's spelling for the other half. Registered under a mangled name, so it
+    # does not collide with the getter it shares a name with.
+    @width.setter
+    def width(self, value) {
+        if value <= 0 { throw "width must be positive" }
+        self.w = value
+    }
+
+    @staticmethod
+    def describe() { return "a rectangle" }
+
+    @classmethod
+    def square(cls, side) { return cls(side, side) }
+}
+
+r = new Rect(3, 4)
+print(r.area, r.width)
+
+# Assignment routes to the setter, including its validation.
+r.width = 10
+print(r.width, r.area)
+try { r.width = 0 } catch e { print("setter raised:", e) }
+
+# A property with no setter refuses assignment. It has to: `GetProperty` checks
+# fields *before* methods, so silently storing a field here would shadow the
+# getter permanently.
+try { r.area = 99 } catch e { print(e.message) }
+print(r.area)
+
+# --- staticmethod ------------------------------------------------------------
+# No receiver is bound, whether reached through the class or an instance.
+print(Rect.describe(), r.describe())
+print(type(Rect.describe), type(r.describe))
+
+# --- classmethod -------------------------------------------------------------
+# The class is bound as the first argument, which is what makes `cls(...)` work --
+# and `cls(...)` is the reason to want a classmethod at all.
+sq = Rect.square(5)
+print(sq.area, type(sq))
+print(r.square(2).area)
+print(type(Rect.square), type(r.square))
+
+# A class value is callable, so `Rect(3, 4)` works alongside `new Rect(3, 4)`.
+print(Rect(2, 5).area, new Rect(2, 5).area)
+# ...including by keyword.
+print(Rect(w=2, h=6).area)
+
+# --- inheritance -------------------------------------------------------------
+# Properties and both kinds of method are found through the MRO.
+class Square extends Rect {
+    def init(self, side, ignored) { self.w = side  self.h = side }
+    @property
+    def diagonal(self) { return self.w * 2 }
+}
+s = new Square(3, 0)
+print(s.area, s.diagonal, s.width)
+s.width = 7
+print(s.width, s.describe())
+
+# A classmethod called on the subclass constructs the *subclass*, because the
+# receiver's actual class is bound rather than the class that defined the method.
+made = Square.square(4)
+print(type(made), made.area, made.diagonal)
+
+# --- the errors the typechecker raises ---------------------------------------
+# Each of these is a compile-time error, so they live in comments rather than
+# code; `properties_rejected.bl` is not a thing because a rejected program cannot
+# be a golden case alongside a working one.
+#
+#   @memoize def m(self) {}         -> '@memoize' cannot be applied to a method
+#   @property @staticmethod def m()  -> two conflicting decorators
+#   @other.setter def m(self, v) {}  -> must decorate a method named 'other'
+#   @m.setter without @property m    -> has no matching '@property def m'
+print("decorator errors are compile-time; see the comment above")

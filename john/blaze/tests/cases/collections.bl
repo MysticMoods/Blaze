@@ -1,0 +1,27 @@
+# Lists are mutable and aliased; dicts are introspectable.
+xs = [1, 2, 3]
+print(xs, len(xs))
+xs[0] = 99
+print(xs)
+append(xs, 4)
+print(xs)
+print(pop(xs), xs)
+print(xs[-1], xs[-2])
+alias = xs
+append(alias, 7)
+print("aliased:", xs)
+print(sum([1, 2, 3]), sum([1, 2.5]))
+print(min([3, 1, 4]), max([3, 1, 4]), abs(-5), abs(-2.5))
+print(sorted([3, 1, 2]))
+print(2 in xs, 42 in xs, 42 not in xs)
+d = {"b": 2, "a": 1}
+print(d)
+print(keys(d), values(d))
+for pair in items(d) {
+    print("  ", pair[0], "=", pair[1])
+}
+print(has(d, "a"), has(d, "zz"), get(d, "zz", "fallback"))
+d["c"] = 3
+d["c"] += 10
+print(d["c"])
+print(tuple([1, 2]), set([1, 1, 2]))

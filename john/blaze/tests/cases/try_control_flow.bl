@@ -1,0 +1,126 @@
+# golden: cpython-derived
+# Leaving a `try` statement by something other than falling out of the bottom.
+#
+# `return`, `break`, `continue`, and a second `throw` all exit a `try` or a
+# `catch` early, and each has to do two things on the way: run the `finally` the
+# block still owes, and take the handler off the VM's stack. Every case below got
+# at least one of those wrong.
+#
+# The output is CPython's, produced by the equivalent Python program. Do not
+# bless it -- regenerate it by rewriting that program if the expected behaviour
+# genuinely changes.
+
+# --- the leak -----------------------------------------------------------------
+# A `return` from inside a `try` used to leave the handler behind. The next
+# `throw` *anywhere in the program* then found that dead entry and unwound into a
+# `catch` whose frame was no longer running -- executing the clause against
+# whatever frame happened to be current. Usually a wrong answer; sometimes
+# "Local slot 0 out of range" from a function unrelated to the error.
+def returns_from_try() {
+    try { return "returned" } catch e { print("UNREACHABLE: swallowed") }
+    return "fell through"
+}
+print(returns_from_try())
+
+def boom() { throw "boom" }
+try { boom() } catch e { print("caught cleanly:", e) }
+
+# `break` and `continue` leaked the same way, and worse: the stale handler sent a
+# later error back into the loop body, so output *repeated*.
+for i in range(3) { try { break } catch e { print("UNREACHABLE: break") } }
+for i in range(3) { try { continue } catch e { print("UNREACHABLE: continue") } }
+try { boom() } catch e { print("still cleanly:", e) }
+
+# --- finally runs on every way out --------------------------------------------
+def break_runs_finally() {
+    for i in range(3) {
+        try {
+            if i == 1 { break }
+            print("body", i)
+        } finally { print("fin", i) }
+    }
+    return "done"
+}
+print(break_runs_finally())
+
+def continue_runs_finally() {
+    for i in range(3) {
+        try {
+            if i == 1 { continue }
+            print("body", i)
+        } finally { print("fin", i) }
+    }
+    return "done"
+}
+print(continue_runs_finally())
+
+# Nested blocks unwind inner-first, and each `finally` resumes into the next.
+def nested() {
+    for i in range(2) {
+        try {
+            try { break } finally { print("inner") }
+        } finally { print("outer") }
+    }
+    return "done"
+}
+print(nested())
+
+def nested_return() {
+    try {
+        try { return "deep" } finally { print("inner fin") }
+    } finally { print("outer fin") }
+}
+print(nested_return())
+
+# --- leaving a `catch` early --------------------------------------------------
+# Reaching a `catch` does not discharge the `finally`, which is the case that
+# stayed broken longest: the cleanup ran only when the clause fell out of its own
+# bottom. A `return`, a `break`, or a fresh `throw` skipped it entirely.
+def throws_from_catch() {
+    try { throw "first" } catch e { throw "second" } finally { print("fin after rethrow") }
+}
+try { throws_from_catch() } catch e { print("propagated:", e) }
+
+def returns_from_catch() {
+    try { throw "x" } catch e { return "returned from catch" } finally { print("fin after return") }
+}
+print(returns_from_catch())
+
+def breaks_from_catch() {
+    for i in range(3) {
+        try { throw "x" } catch e {
+            if i == 1 { break }
+            print("caught", i)
+        } finally { print("fin", i) }
+    }
+    return "done"
+}
+print(breaks_from_catch())
+
+# A `try`/`catch` with no `finally` is the path that always worked; it must keep
+# working, since the fix above only installs a handler when there is cleanup.
+def no_finally() {
+    for i in range(3) {
+        try { throw "x" } catch e { if i == 1 { break }  print("plain", i) }
+    }
+    return "done"
+}
+print(no_finally())
+
+# --- a `while` loop, which patches its jumps differently -----------------------
+def while_loop() {
+    i = 0
+    while i < 3 {
+        i = i + 1
+        try {
+            if i == 2 { continue }
+            print("w", i)
+        } finally { print("w fin", i) }
+    }
+    return "done"
+}
+print(while_loop())
+
+# The handler stack is empty again at the end: an error here reaches the top
+# level rather than any of the blocks above.
+try { boom() } catch e { print("finally, still cleanly:", e) }

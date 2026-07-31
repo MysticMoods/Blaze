@@ -1,0 +1,168 @@
+# Generators: `yield`, suspendable frames, and `send`.
+#
+# Calling a function whose body contains `yield` does not run it — it builds a
+# `Value::Generator` holding the frame. Resuming pushes that frame back and runs
+# to the next `yield`, which pops its own frame and stashes it again.
+#
+# Every case here was checked against CPython by hand.
+
+def counter(n) {
+    i = 0
+    while i < n {
+        yield i
+        i = i + 1
+    }
+}
+
+# Calling it produces a generator; nothing has run yet.
+print(counter(3))
+
+for x in counter(3) { print(x) }
+print(list(counter(4)))
+print(sum(counter(5)))
+print(sorted(counter(3), reverse=true))
+print(max(counter(9)))
+
+g = counter(2)
+print(next(g), next(g), next(g, "done"))
+
+# --- laziness, which is the point ---------------------------------------------
+# An infinite generator is fine as long as you stop taking from it. This is what
+# no amount of `__len__`/`__getitem__` could express.
+def naturals() {
+    i = 0
+    while true {
+        yield i
+        i = i + 1
+    }
+}
+nat = naturals()
+print(next(nat), next(nat), next(nat))
+taken = []
+for n in naturals() {
+    if n >= 5 { break }
+    append(taken, n)
+}
+print(taken)
+
+# --- yield is an expression ---------------------------------------------------
+# `send` delivers a value back in as the result of the suspended `yield`, so a
+# generator can consume as well as produce.
+def echoes() {
+    got = yield 1
+    yield got
+}
+e = echoes()
+# The first `send` has no pending yield to receive it, so its value is discarded.
+print(send(e, "ignored"), send(e, "kept"))
+
+# Suspending part-way through an expression: the operands already pushed have to
+# come back on resume, which is why a generator carries its own stack slice.
+def adder() {
+    total = 0
+    while true {
+        total = total + (yield total) * 10
+    }
+}
+a = adder()
+print(next(a), send(a, 1), send(a, 2))
+
+# --- control flow inside a generator -----------------------------------------
+# `return` ends the iteration rather than producing an item.
+def upto(limit) {
+    i = 0
+    while true {
+        if i >= limit { return }
+        yield i
+        i = i + 1
+    }
+}
+print(list(upto(3)))
+
+# A `for` loop across a yield: the loop's iterator lives in a slot, so it is
+# saved and restored with the frame.
+def doubled(xs) {
+    for x in xs { yield x * 2 }
+}
+print(list(doubled([1, 2, 3])))
+
+# One generator consuming another, which is delegation without `yield from`.
+def evens(src) {
+    for v in src { if v % 2 == 0 { yield v } }
+}
+print(list(evens(upto(10))))
+
+# `try`/`finally` around a yield: the cleanup runs when the body finishes.
+def guarded() {
+    try {
+        yield "a"
+        yield "b"
+    } finally {
+        print("cleanup ran")
+    }
+}
+print(list(guarded()))
+
+# --- generators as methods and closures --------------------------------------
+class Bag {
+    def init(self, items) { self.items = items }
+    def each(self) { for i in self.items { yield i } }
+}
+print(list(new Bag(["x", "y"]).each()))
+
+# A generator closure. The captured variable is reached only from inside the
+# `yield`, which is exactly the case the resolver had to be taught about.
+def make_repeater(word) {
+    def rep(times) {
+        i = 0
+        while i < times {
+            yield word
+            i = i + 1
+        }
+    }
+    return rep
+}
+print(list(make_repeater("hi")(3)))
+
+# --- exhaustion and failure ---------------------------------------------------
+# A finished generator is inert rather than an error, so iterating twice yields
+# nothing the second time.
+def two() { yield 1  yield 2 }
+t = two()
+print(list(t), list(t))
+
+# An error inside the body propagates and finishes the generator.
+def bad() {
+    yield 1
+    throw "boom"
+}
+b = bad()
+print(next(b))
+try { print(next(b)) } catch e { print("caught:", e) }
+print(list(b))
+
+# Resuming a generator that is already running would corrupt its frame, so it
+# raises instead.
+def selfish() { yield next(me) }
+me = selfish()
+try { print(next(me)) } catch e { print(e.message) }
+
+# --- the collector ------------------------------------------------------------
+# A suspended generator's frame is *not* on the frame stack, which is what the
+# collector walks. Without an arm for it, `data` below would be cleared.
+def holder() {
+    data = [1, 2, 3]
+    yield "before gc"
+    yield len(data)
+}
+h = holder()
+print(next(h))
+junk = 0
+while junk < 3000 {
+    d = {"k": junk}
+    junk = junk + 1
+}
+print(next(h))
+
+# `send` to something that is not a generator.
+try { print(send(5, 1)) } catch e { print(e.message) }

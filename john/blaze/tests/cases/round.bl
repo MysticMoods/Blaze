@@ -1,0 +1,44 @@
+# `round`, which follows CPython on the two things about it that surprise people.
+#
+# The expected output here was checked against CPython case by case. Both rules
+# below are the ones a hand-written implementation gets wrong.
+
+# --- rule one: a half rounds to *even*, not away from zero --------------------
+# `f64::round` would say 1, 2, 3, 4 here. Python says 0, 2, 2, 4 -- and so does
+# every other language that took its rounding from IEEE 754.
+print(round(0.5), round(1.5), round(2.5), round(3.5))
+print(round(-0.5), round(-1.5), round(-2.5))
+print(round(0.49999999999999994))
+
+# --- rule two: one argument returns an int, two return a float ----------------
+print(type(round(2.7)), type(round(2.7, 1)))
+print(round(2.0), round(12.34, 0))
+
+# An integer is already round at any precision, however large.
+print(round(7), round(true), round(false))
+print(round(123456789012345678901234567890))
+print(round(2 ** 200) == 2 ** 200)
+
+# --- rounding happens on the decimal rendering, not by scaling ----------------
+# The classic case. 2.675 is stored as 2.67499999999999982, so the answer is
+# 2.67 -- but `2.675 * 100.0` rounds *up* to exactly 267.5, and scaling by a
+# power of ten therefore gives 2.68. CPython formats the exact value instead.
+print(round(2.675, 2), round(-2.675, 2))
+print(round(1.005, 2), round(9.995, 2), round(1.0055, 3))
+print(round(0.125, 2), round(0.135, 2))
+print(round(3.14159, 3), round(0.1, 1), round(1.0, 5))
+
+# --- negative digits round to tens, hundreds, ... -----------------------------
+# The ties-to-even rule applies here too: 1500 and 2500 both go to 2000.
+print(round(1234.5678, -2), round(1234.5678, -3))
+print(round(1500.0, -3), round(2500.0, -3), round(-1234.5678, -2))
+print(round(5.0, -1), round(15.0, -1), round(100.0, -1))
+
+# --- edges --------------------------------------------------------------------
+# A magnitude that no rounding can change, and a precision past what a float
+# holds. Both come back untouched rather than turning into 0 or infinity.
+print(round(1e300, 2), round(1e16, 2), round(2.675, 10))
+print(round(0.0, 3), round(-0.0, 3), round(1e-300, 2))
+
+try { print(round("x")) } catch e { print(e.message) }
+try { print(round(1.5, "x")) } catch e { print(e.message) }

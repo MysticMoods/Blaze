@@ -1,0 +1,29 @@
+10 USD
+10 USD
+cost: 10 USD !
+interpolated: 10 USD
+concat: 10 USD
+from-base
+from-base!
+<object Plain>
+1 2.5 hi true
+[1, 2] ["a", "b"] (1, 2) {1, 2} {"k": 1}
+42 2.5 [1, "a"] true
+range(0, 3)
+[10 USD]
+{"k": 10 USD}
+[[10 USD], (10 USD, 1)]
+{"list": [10 USD]}
+["10 USD", "10 USD"]
+10 USD
+1 and 2
+[Pair(1, 2)]
+1 and 2 [Pair(1, 2)]
+just-repr [just-repr]
+SelfRef(<object SelfRef>)
+[1, sneaky]
+3
+shadowed
+also-shadowed
+7
+7

@@ -1,0 +1,85 @@
+class Vec {
+    def init(self, x, y) { self.x = x  self.y = y }
+    def __add__(self, o) { return new Vec(self.x + o.x, self.y + o.y) }
+    def __sub__(self, o) { return new Vec(self.x - o.x, self.y - o.y) }
+    def __mul__(self, k) { return new Vec(self.x * k, self.y * k) }
+    def __eq__(self, o) { return self.x == o.x and self.y == o.y }
+    def __lt__(self, o) { return self.len2() < o.len2() }
+    def __len__(self) { return 2 }
+    def __getitem__(self, i) { return self.x if i == 0 else self.y }
+    def __contains__(self, v) { return v == self.x or v == self.y }
+    def len2(self) { return self.x * self.x + self.y * self.y }
+    def show(self) { return f"Vec({self.x}, {self.y})" }
+}
+a = new Vec(1, 2)
+b = new Vec(3, 4)
+print("add:", (a + b).show())
+print("sub:", (b - a).show())
+print("mul:", (a * 3).show())
+print("eq:", a == new Vec(1, 2), a == b)
+print("lt/gt:", a < b, b < a, b > a)
+print("len:", len(a))
+print("index:", a[0], a[1])
+print("contains:", 2 in a, 9 in a)
+
+class Counter {
+    def init(self) { self.items = {} }
+    def __setitem__(self, k, v) { self.items[k] = v }
+    def __getitem__(self, k) { return self.items[k] }
+}
+c = new Counter()
+c["hits"] = 5
+print("setitem/getitem:", c["hits"])
+
+# super
+class Animal {
+    def init(self, name) { self.name = name }
+    def speak(self) { return "..." }
+    def describe(self) { return f"{self.name} says {self.speak()}" }
+}
+class Dog extends Animal {
+    def speak(self) { return "woof" }
+    def describe(self) { return "Dog: " + super.describe() }
+}
+print(new Dog("Rex").describe())
+
+# static method
+class MathUtil {
+    def triple(n) { return n * 3 }
+}
+print("static:", MathUtil.triple(7))
+
+# is / is not
+xs = [1, 2]
+ys = xs
+zs = [1, 2]
+print("identity:", xs is ys, xs is zs, xs == zs, xs is not zs)
+
+# Virtual dispatch: an inherited method must see the override.
+class Base {
+    def name(self) { return "base" }
+    def greet(self) { return "I am " + self.name() }
+}
+class Derived extends Base {
+    def name(self) { return "derived" }
+}
+print(new Base().greet())
+print(new Derived().greet())
+
+# `**` binds tighter than unary minus and is right-associative, matching Python
+print(-2 ** 2)
+print(2 ** 3 ** 2)
+print(2 ** -1)
+print(-2 ** -2)
+print(~2 ** 2)
+print((-2) ** 2)
+print(1 + 2 ** 3 * 2)
+
+# `not` binds looser than comparison, so it applies to the whole test
+print(not 3 in [1, 2])
+print(not 3 in [1, 2, 3])
+print(not 1 == 2)
+print(not 1 < 2 and 3 > 2)
+print(not not true)
+print(true and not false)
+print(not "k" in {"a": 1})

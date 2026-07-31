@@ -1,0 +1,23 @@
+# Normalize to LF in the repository; check out native on Windows.
+* text=auto
+
+# Golden test expectations are compared against captured stdout. The harness
+# normalizes CRLF before diffing, but pinning these to LF keeps the committed
+# bytes identical on every platform and avoids spurious diffs.
+*.out text eol=lf
+*.bl  text eol=lf
+
+# Rust and config sources.
+*.rs   text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.md   text eol=lf
+*.yml  text eol=lf
+
+# Windows-only scripts keep CRLF so they run correctly under cmd.exe.
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets must never be line-ending converted.
+*.ico binary
+*.exe binary

@@ -1,0 +1,137 @@
+# `match` — the parts `match_cpython.bl` cannot cover.
+#
+# That corpus checks every pattern against every subject with CPython as the
+# reference, which is where the shape rules are settled. This file covers what is
+# Blaze's own: guards, arm ordering, the statement's behaviour when nothing
+# matches, and the divergences from Python that were chosen deliberately.
+
+# --- ordering and guards -----------------------------------------------------
+# The first arm that matches *and* whose guard holds wins; nothing falls through.
+def size(n) {
+    match n {
+        case 0 { return "zero" }
+        case n if n < 0 { return "negative" }
+        case n if n < 10 { return "small" }
+        case _ { return "large" }
+    }
+}
+print(size(0), size(-4), size(3), size(1000))
+
+# A guard runs only after the pattern matched, so it can read what was bound.
+def pair_sum(v) {
+    match v {
+        case [a, b] if a + b > 10 { return "big pair" }
+        case [a, b] { return f"pair {a + b}" }
+        case _ { return "not a pair" }
+    }
+}
+print(pair_sum([1, 2]), pair_sum([9, 9]), pair_sum([1]))
+
+# A failing guard falls through to the next arm rather than ending the match.
+match [1, 2] {
+    case [a, b] if false { print("never") }
+    case [a, b] { print("second arm", a, b) }
+}
+
+# --- no matching arm ---------------------------------------------------------
+# Does nothing at all, as Python's does. There is no error and no default.
+match 7 { case 8 { print("never") } }
+print("fell through")
+
+# An empty match is legal and does nothing.
+match 7 {}
+print("empty match is fine")
+
+# --- the subject is evaluated once -------------------------------------------
+# Every arm tests the same value, so a side effect cannot happen per-`case`.
+calls = 0
+def subject() { global calls  calls = calls + 1  return [1, 2] }
+match subject() {
+    case [] { print("empty") }
+    case [a] { print("one") }
+    case [a, b] { print("two") }
+}
+print("subject evaluated", calls, "time(s)")
+
+# --- bindings outlive the arm ------------------------------------------------
+# A pattern writes its bindings as it matches, which is what lets a guard see
+# them. A *partly* matched arm can therefore leave a name bound even though its
+# body never ran. Python behaves the same way; the alternative is a temporary per
+# binding for a case no correct program can observe.
+leaked = "untouched"
+match [1, 99] {
+    case [leaked, 5] { print("never") }
+    case _ { print("leaked is now", leaked) }
+}
+
+# --- match is a statement, and nests -----------------------------------------
+for v in [[1, [2]], [3, 4]] {
+    match v {
+        case [a, [b]] {
+            match b {
+                case 2 { print("nested match saw 2, outer a =", a) }
+                case _ { print("nested other") }
+            }
+        }
+        case [a, b] { print("flat", a, b) }
+    }
+}
+
+# `break` and `continue` reach the enclosing loop from inside an arm.
+found = nil
+for v in [1, 2, 3, 4] {
+    match v {
+        case 3 { found = v  break }
+        case _ { continue }
+    }
+}
+print("found", found)
+
+# --- inside a function, patterns bind locals ---------------------------------
+# The resolver gives every captured name a slot, so a closure over one captures
+# the local rather than a global of the same name.
+a = "global-a"
+def closes_over() {
+    match [1, 2] {
+        case [a, b] {
+            def inner() { return a + b }
+            return inner()
+        }
+    }
+}
+print(closes_over(), a)
+
+# --- deliberate divergences from Python --------------------------------------
+# Class patterns are keyword-only: there is no `__match_args__`, so `Point(a, b)`
+# has no defined field order to bind positionally.
+class Point { def init(self, x, y) { self.x = x  self.y = y } }
+match new Point(1, 2) {
+    case Point(x=px, y=py) { print("keyword class pattern", px, py) }
+}
+
+# A sequence pattern matches a list *or* a tuple — a pattern is about shape.
+# A string is not a sequence here, as in Python.
+for v in [[1, 2], (1, 2), "ab"] {
+    match v {
+        case [a, b] { print("sequence", a, b) }
+        case _ { print("not a sequence:", v) }
+    }
+}
+
+# `...rest` always binds a *list*, even from a tuple.
+match (1, 2, 3) {
+    case [first, ...rest] { print(first, rest, type(rest)) }
+}
+
+# --- errors the typechecker raises -------------------------------------------
+# Each is a compile-time error, so they live in comments rather than code.
+#
+#   case {k: v}                  -> a mapping pattern's key must be a constant
+#   case [a] | [a, b]            -> alternatives must bind the same names
+#   case [x, x]                  -> 'x' is bound twice by the same pattern
+#
+# A second `...` in one sequence pattern is rejected too, but as a *parse* error
+# with the generic message: the custom one is written, and chumsky's backtracking
+# swallows it while trying the other pattern forms. Rejected either way, which is
+# the property that matters; the message is the pre-existing diagnostics gap.
+print("pattern errors are compile-time; see the comment above")

@@ -1,0 +1,125 @@
+# The iterator protocol.
+#
+# `for` used to be an index loop -- `Len` and `Index` every step -- which meant a
+# dict raised "Key not found: 0", a class had to supply `__len__`/`__getitem__`,
+# and nothing could be consumed lazily. It now compiles to `GetIter`/`ForIter`.
+#
+# Every case here was checked against CPython by hand; the expression-level cases
+# live in callbacks_cpython.bl, which is diffed against it automatically.
+
+# --- the Python protocol ------------------------------------------------------
+class Countdown {
+    def init(self, from_n) { self.n = from_n }
+    def __iter__(self) { return self }
+    def __next__(self) {
+        if self.n <= 0 { throw StopIteration }
+        self.n = self.n - 1
+        return self.n + 1
+    }
+}
+for x in new Countdown(4) { print(x) }
+
+# `__iter__` may hand back a *different* object, so one collection can be walked
+# by several independent cursors.
+class Repeat {
+    def init(self, value, times) { self.value = value  self.times = times }
+    def __iter__(self) { return new RepeatCursor(self.value, self.times) }
+}
+class RepeatCursor {
+    def init(self, value, left) { self.value = value  self.left = left }
+    def __next__(self) {
+        if self.left <= 0 { throw StopIteration }
+        self.left = self.left - 1
+        return self.value
+    }
+}
+r = new Repeat("ha", 3)
+for a in r { print(a) }
+# Still three: the cursor was fresh, not shared.
+for b in r { print(b) }
+
+# --- the protocol Blaze had before, kept working ------------------------------
+# One knowing divergence: Blaze asks `__len__` for the bound, where CPython's
+# legacy path calls `__getitem__` with 0, 1, 2, ... until it raises IndexError.
+# Blaze's rule is what classes here were written against, so it stays.
+class Squares {
+    def init(self, n) { self.n = n }
+    def __len__(self) { return self.n }
+    def __getitem__(self, i) { return i * i }
+}
+for s in new Squares(4) { print(s) }
+
+# --- iter() and next() --------------------------------------------------------
+it = iter([10, 20])
+print(next(it), next(it))
+print(next(it, "exhausted"))
+try { print(next(it)) } catch e { print(e.kind) }
+
+# An iterator is itself iterable, so a partly-consumed one finishes a loop --
+# this is the lazy consumption an index loop could not express.
+it2 = iter([1, 2, 3, 4])
+print(next(it2))
+for rest in it2 { print("rest", rest) }
+# And it stays spent.
+for nothing in it2 { print("unreachable", nothing) }
+print("spent")
+
+# `next` accepts any iterable, going through `iter` first, as in Python.
+print(next("abc"), next(range(5, 9)))
+
+# --- every builtin container --------------------------------------------------
+for v in (1, 2) { print("tuple", v) }
+for c in "hi" { print("char", c) }
+for k in {"b": 2, "a": 1} { print("key", k) }
+for m in {3, 1} { print("set", m) }
+for i in range(2, 8, 3) { print("range", i) }
+
+# --- break and continue ------------------------------------------------------
+# The iterator carries its own position, so `continue` jumps to the loop head.
+# The index loop needed it patched to a separate increment instead, and sending
+# it to the head hung the program.
+for i in range(10) {
+    if i == 2 { continue }
+    if i == 5 { break }
+    print("i", i)
+}
+
+# Nested loops over one list keep separate positions.
+for p in [1, 2] {
+    for q in [1, 2] { print(p, q) }
+}
+
+# --- growing a list while looping over it ------------------------------------
+# The length is re-read each step, so this terminates only because of the guard.
+# That is what the index loop did, and changing it silently would be worse than
+# keeping it. (CPython behaves the same way.)
+grow = [1]
+for g in grow {
+    if len(grow) < 4 { append(grow, g + 1) }
+}
+print(grow)
+
+# --- what is not iterable ----------------------------------------------------
+try { for z in 5 { print(z) } } catch e { print(e.message) }
+
+class Opaque { def init(self) { self.x = 1 } }
+try { for z in new Opaque() { print(z) } } catch e { print(e.message) }
+
+class BadIter {
+    def init(self) { self.x = 1 }
+    def __iter__(self) { return 7 }
+}
+try { for z in new BadIter() { print(z) } } catch e { print(e.message) }
+
+# An error raised inside `__next__` is not swallowed -- only StopIteration ends
+# the loop.
+class Angry {
+    def init(self) { self.n = 0 }
+    def __iter__(self) { return self }
+    def __next__(self) {
+        self.n = self.n + 1
+        if self.n > 2 { throw "angry" }
+        return self.n
+    }
+}
+try { for z in new Angry() { print("got", z) } } catch e { print("raised:", e) }

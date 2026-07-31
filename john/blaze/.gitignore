@@ -1,0 +1,12 @@
+# Generator scratch output.
+#
+# The corpora that matter are the committed tests/cases/*.out files. These are the
+# intermediate files the scripts in tests/tools write next to the crate on their
+# way to producing them -- regenerable, and noise in `git status`.
+methods_corpus.bl
+methods_expected.txt
+keys_corpus.bl
+keys_expected.txt
+mut_expected.txt
+sets_corpus.bl
+sets_expected.txt

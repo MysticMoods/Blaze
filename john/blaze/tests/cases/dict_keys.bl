@@ -1,0 +1,92 @@
+# Dict keys: any hashable value, as in Python.
+#
+# `Value::Dict` used to be a `HashMap<String, Value>`, so `{1: 2}` and
+# `d[1] = "x"` were runtime errors. Keys are now projected into
+# `instructions::Key`, which covers exactly the immutable, hashable shapes.
+
+# Nil is a valid key. There is a `nil` literal now, but a function falling off its
+# end must still produce the same value -- and the same *key* -- so both spellings
+# are kept here.
+def nothing() {}
+none = nothing()
+if none != nil { throw "a function falling off its end must yield nil" }
+
+# Ints, floats, bools, nil, strings, and tuples of those.
+d = {1: "one", "1": "string one", 2.5: "float", true: "bool"}
+d[none] = "nil"
+print(d[1], d["1"], d[2.5], d[true], d[none])
+
+# Insertion, lookup, and deletion all take the same key set.
+counts = {}
+counts[10] = 1
+counts[10] += 1
+counts[20] = 5
+print(counts, counts[10])
+del counts[20]
+print(counts)
+
+# A tuple key works because a tuple is immutable.
+grid = {}
+grid[(0, 0)] = "origin"
+grid[(1, 2)] = "point"
+print(grid[(0, 0)], grid[(1, 2)])
+print(grid)
+
+# Python's numeric unification: 1, 1.0, and true are one key.
+same = {}
+same[1] = "int"
+same[1.0] = "float"
+same[true] = "bool"
+print(same, len(same))
+
+# So a literal can hold a duplicate key without looking like one, and the later
+# entry wins -- pairs leave the stack last-first, so they are staged and
+# replayed in source order rather than inserted as they pop.
+print({1: "first", true: "second"})
+print({"a": 1, "a": 2})
+
+# Mixed keys sort deterministically for display: nil, then numbers, then
+# strings, then tuples. A HashMap has no order, and golden tests need one.
+mixed = {"b": 1, 3: 1, 1.5: 1, "a": 1, 2: 1}
+mixed[none] = 1
+print(mixed)
+
+# `in` tests keys, and `keys`/`values`/`items` round-trip them.
+m = {3: "c", 1: "a", 2: "b"}
+print(1 in m, 9 in m, "1" in m)
+print(m.keys(), m.values())
+print(m.items())
+print(m.get(2), m.get(99, "default"), m.has(3))
+print(m.pop(1), m)
+
+# Unhashable keys are refused, not silently accepted -- a list can be mutated
+# after insertion, which would strand the entry under a stale hash.
+try { d2 = {}
+    d2[[1, 2]] = "x" } catch e { print(e.kind, "|", e.message) }
+try { print({}[{"a": 1}]) } catch e { print(e.kind, "|", e.message) }
+try { print(fromkeys([[1]], 0)) } catch e { print("fromkeys:", e.message) }
+
+# A missing key names itself, quoted the way Python's KeyError does.
+try { print({1: "a"}[2]) } catch e { print(e.kind, "|", e.message) }
+try { print({"k": "a"}["j"]) } catch e { print(e.kind, "|", e.message) }
+
+# Object fields are string keys in the same map, so introspection still works.
+class Point {
+    def init(self, x, y) { self.x = x
+        self.y = y }
+}
+p = new Point(3, 4)
+print(p.x, p.y, keys(p), get(p, "x"))
+
+# A container that contains itself renders as `[...]` / `{...}` rather than
+# recursing -- unbounded recursion here overflowed the stack and aborted the
+# process, which no Blaze-level error could catch.
+cyc = {}
+cyc["self"] = cyc
+print(cyc)
+loop = []
+append(loop, loop)
+print(loop)
+nested = {"inner": [1]}
+append(nested["inner"], nested)
+print(nested)

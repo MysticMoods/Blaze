@@ -1,0 +1,30 @@
+(1, 2, 3) 3 1 3
+(5,) ()
+grouping: 20
+nested: ((1, 2), (3, 4))
+big
+b
+safe
+Hello, Blaze!
+7 + 1 = 8
+upper: BLAZE
+list [1, 2] len 5
+ternary inside: yes
+literal braces {here}
+
+Hello, world!
+Hi, world!
+Hey, world?
+["a"] ["b"]
+compound: 3
+single eval: [15, 20] 1
+dict compound: 11
+unpack list: 1 2
+unpack tuple: 10 20 30
+unpack string: h i
+unpack range: 0 1
+unpack return: 7 8
+swap by values: 2 1
+swap by list: 1 2
+caught: Cannot unpack 3 value(s) into 2 target(s)
+caught: Cannot unpack int into 2 targets

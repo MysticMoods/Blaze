@@ -1,0 +1,75 @@
+# Constructors, methods, and single inheritance.
+class Point {
+    def init(self, x, y) {
+        self.x = x
+        self.y = y
+    }
+    def sum(self) {
+        return self.x + self.y
+    }
+    def label(self) {
+        return "Point(" + str(self.x) + "," + str(self.y) + ")"
+    }
+}
+class Point3 extends Point {
+    def scaled(self) {
+        return self.sum() * 2
+    }
+}
+p = new Point(3, 4)
+print(p.x, p.y, p.sum(), p.label())
+q = new Point3(2, 5)
+print(q.x, q.sum(), q.scaled(), q.label())
+p.x += 10
+print(p.x, p.sum())
+try {
+    bad = new Point(1)
+} catch e {
+    print("arity:", e)
+}
+
+# Multiple inheritance, resolved with a C3 linearization as in Python.
+class A2 {
+    def who(self) { return "A" }
+    def only_a(self) { return "a-only" }
+}
+class B3 extends A2 { def who(self) { return "B" } }
+class C3 extends A2 {
+    def who(self) { return "C" }
+    def only_c(self) { return "c-only" }
+}
+class D3 extends B3, C3 {}
+
+d3 = new D3()
+print(d3.who())
+print(d3.only_a())
+print(d3.only_c())
+
+# `super` walks the receiver's MRO, so a base's super reaches its sibling
+# rather than its own parent. A depth-first walk would give "D2->B2->A".
+class Bs extends A2 { def who(self) { return "B2->" + super.who() } }
+class Cs extends A2 { def who(self) { return "C2->" + super.who() } }
+class Ds extends Bs, Cs { def who(self) { return "D2->" + super.who() } }
+print(new Ds().who())
+
+# Fields are seeded from every base, nearest first
+class F1 { x = 1 }
+class F2 { y = 2 }
+class F3 extends F1, F2 { z = 3 }
+f3 = new F3()
+print(f3.x, f3.y, f3.z)
+
+# A subclass's own field still wins over an inherited one
+class G1 { tag = "base" }
+class G2 extends G1 { tag = "derived" }
+print(new G2().tag)
+
+# Single inheritance is unchanged
+class S1 { def hi(self) { return "s1" } }
+class S2 extends S1 {}
+print(new S2().hi())
+
+# A cyclic `extends` must terminate rather than recurse forever
+class Cy1 extends Cy2 {}
+class Cy2 extends Cy1 {}
+print(new Cy1())

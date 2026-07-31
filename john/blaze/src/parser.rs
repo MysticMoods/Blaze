@@ -1,0 +1,1312 @@
+use chumsky::prelude::*;
+use crate::lexer::Token;
+use crate::ast::{BlazeType, Expr, Param, Pattern, Statement, StatementNode, FunctionDef, ClassDef, Program};
+
+/// Turn an integer literal's text into an expression, at whatever precision it
+/// needs.
+///
+/// A literal that fits in an `i64` becomes `Expr::Int`; anything larger becomes
+/// `Expr::BigInt`, carrying the value in decimal so the compiler need not know
+/// about radix prefixes. The lexer deliberately does not do this: it would have
+/// to reject an over-large literal, which is what it used to do.
+fn int_literal(text: &str) -> Expr {
+    let (digits, radix) = match text.get(..2).map(str::to_ascii_lowercase).as_deref() {
+        Some("0x") => (&text[2..], 32),
+        Some("0b") => (&text[2..], 2),
+        Some("0o") => (&text[2..], 8),
+        _ => (text, 10),
+    };
+    let radix = if radix == 32 { 16 } else { radix };
+    if let Ok(n) = i64::from_str_radix(digits, radix) {
+        return Expr::Int(n);
+    }
+    match num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix) {
+        Some(n) => Expr::BigInt(n.to_string()),
+        // Unreachable for text the lexer produced, which is always valid digits
+        // in its radix; `0` keeps the parser total rather than panicking.
+        None => Expr::Int(0),
+    }
+}
+
+/// Split an f-string body into literal runs and `{...}` holes, then build the
+/// concatenation it stands for: `f"a{x}b"` becomes `"a" + str(x) + "b"`.
+///
+/// `{{` and `}}` are literal braces. Each hole is lexed and parsed as a full
+/// expression, which is why this runs at parse time rather than during parser
+/// construction.
+fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, Simple<Token>> {
+    use chumsky::Stream;
+    use logos::Logos;
+
+    let mut parts: Vec<Expr> = Vec::new();
+    let mut literal = String::new();
+    let mut chars = raw.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                literal.push('{');
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                literal.push('}');
+            }
+            '}' => {
+                return Err(Simple::custom(
+                    span,
+                    "unmatched '}' in interpolated string (write '}}' for a literal brace)",
+                ))
+            }
+            '{' => {
+                // Collect the hole, tracking nesting so `{d["k"]}` and dict
+                // literals inside a hole survive.
+                let mut depth = 1usize;
+                let mut source = String::new();
+                for inner in chars.by_ref() {
+                    match inner {
+                        '{' => {
+                            depth += 1;
+                            source.push(inner);
+                        }
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            source.push(inner);
+                        }
+                        _ => source.push(inner),
+                    }
+                }
+                if depth != 0 {
+                    return Err(Simple::custom(span, "unterminated '{' in interpolated string"));
+                }
+                if source.trim().is_empty() {
+                    return Err(Simple::custom(span, "empty '{}' in interpolated string"));
+                }
+
+                if !literal.is_empty() {
+                    parts.push(Expr::String(std::mem::take(&mut literal)));
+                }
+
+                let tokens = Token::lexer(&source)
+                    .spanned()
+                    .filter_map(|(t, s)| t.ok().map(|tok| (tok, s)));
+                let stream = Stream::from_iter(source.len()..source.len(), tokens);
+                let parsed = expression_parser()
+                    .then_ignore(end())
+                    .parse(stream)
+                    .map_err(|_| {
+                        Simple::custom(
+                            span.clone(),
+                            format!("invalid expression in interpolated string: {{{}}}", source.trim()),
+                        )
+                    })?;
+
+                // Interpolation always stringifies, so `f"{1}"` is "1".
+                parts.push(Expr::Call {
+                    callee: Box::new(Expr::Variable("str".to_string())),
+                    arguments: vec![parsed],
+                    keywords: Vec::new(),
+                });
+            }
+            _ => literal.push(c),
+        }
+    }
+
+    if !literal.is_empty() {
+        parts.push(Expr::String(literal));
+    }
+
+    // Fold into left-associative `+`. An empty f-string is just "".
+    Ok(parts
+        .into_iter()
+        .reduce(|acc, next| Expr::BinaryOp {
+            left: Box::new(acc),
+            operator: crate::ast::Operator::Add,
+            right: Box::new(next),
+        })
+        .unwrap_or_else(|| Expr::String(String::new())))
+}
+
+/// The expression grammar, standalone so that string interpolation can re-parse
+/// the contents of `{...}` holes without going through `statement_parser`.
+pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + Clone {
+    recursive(|expr| {
+        let value = select! {
+            Token::IntVal(text) => int_literal(&text),
+            Token::FloatVal(s) => Expr::Float(s.parse::<f64>().unwrap()),
+            Token::StringVal(s) => Expr::String(s),
+            Token::Identifier(s) => Expr::Variable(s),
+            Token::KwNil => Expr::Nil,
+            Token::KwTrue => Expr::Bool(true),
+            Token::KwFalse => Expr::Bool(false),
+        };
+        
+        // The `for x in it [if cond]` tail shared by all three comprehension
+        // forms. Parsed as a unit so each literal only has to try it once.
+        let comp_clause = just(Token::KwFor)
+            .ignore_then(select! { Token::Identifier(s) => s })
+            .then_ignore(just(Token::KwIn))
+            .then(expr.clone())
+            .then(just(Token::KwIf).ignore_then(expr.clone()).or_not())
+            .boxed();
+
+        // Comprehension first: `[x for x in xs]` would otherwise parse its head
+        // as a one-element list and then choke on `for`.
+        let list_expr = expr
+            .clone()
+            .then(comp_clause.clone())
+            .map(|(element, ((variable, iterable), condition))| Expr::Comprehension {
+                kind: crate::ast::CompKind::List,
+                element: Box::new(element),
+                value: None,
+                variable,
+                iterable: Box::new(iterable),
+                condition: condition.map(Box::new),
+            })
+            .or(expr
+                .clone()
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .map(Expr::List))
+            .delimited_by(just(Token::LeftBracket), just(Token::RightBracket));
+
+        let dict_comp = expr
+            .clone()
+            .then_ignore(just(Token::Colon))
+            .then(expr.clone())
+            .then(comp_clause.clone())
+            .map(|((key, val), ((variable, iterable), condition))| Expr::Comprehension {
+                kind: crate::ast::CompKind::Dict,
+                element: Box::new(key),
+                value: Some(Box::new(val)),
+                variable,
+                iterable: Box::new(iterable),
+                condition: condition.map(Box::new),
+            });
+
+        let set_comp = expr
+            .clone()
+            .then(comp_clause.clone())
+            .map(|(element, ((variable, iterable), condition))| Expr::Comprehension {
+                kind: crate::ast::CompKind::Set,
+                element: Box::new(element),
+                value: None,
+                variable,
+                iterable: Box::new(iterable),
+                condition: condition.map(Box::new),
+            });
+
+        // A set literal needs at least one element — `{}` stays the empty dict,
+        // as in Python. The dict forms are tried first because `{a: b ...}`
+        // shares a prefix with the set forms.
+        let set_literal = expr
+            .clone()
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .at_least(1)
+            .map(Expr::Set);
+
+        // At least one pair, so an empty match cannot commit here and starve the
+        // set alternative below it.
+        let dict_literal = expr
+            .clone()
+            .then_ignore(just(Token::Colon))
+            .then(expr.clone())
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .at_least(1)
+            .map(Expr::Dict);
+
+        let dict_expr = dict_comp
+            .or(set_comp)
+            .or(dict_literal)
+            .or(set_literal)
+            // `{}` is the empty dict, matching Python — there is no empty set
+            // literal.
+            .or(empty().to(Expr::Dict(Vec::new())))
+            .delimited_by(just(Token::LeftBrace), just(Token::RightBrace));
+
+        // A parenthesised argument list, shared by calls and `new`. Each entry is
+        // either `expr` or `name = expr`; the keyword form is tried first, so a
+        // bare `f(x)` backtracks off the missing `=` and parses as positional.
+        enum Arg {
+            Pos(Expr),
+            Kw(String, Expr),
+        }
+
+        let arg_list = select! { Token::Identifier(s) => s }
+            .then_ignore(just(Token::Assign))
+            .then(expr.clone())
+            .map(|(name, value)| Arg::Kw(name, value))
+            .or(expr.clone().map(Arg::Pos))
+            .separated_by(just(Token::Comma))
+            .allow_trailing()
+            .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+            .try_map(|args, span: std::ops::Range<usize>| {
+                let mut positional = Vec::new();
+                let mut keywords: Vec<(String, Expr)> = Vec::new();
+                for arg in args {
+                    match arg {
+                        Arg::Pos(e) => {
+                            // Otherwise the operand order on the stack would no
+                            // longer match the names attached to the call.
+                            if !keywords.is_empty() {
+                                return Err(Simple::custom(
+                                    span,
+                                    "Positional argument follows keyword argument",
+                                ));
+                            }
+                            positional.push(e);
+                        }
+                        Arg::Kw(name, value) => {
+                            if keywords.iter().any(|(seen, _)| *seen == name) {
+                                return Err(Simple::custom(
+                                    span,
+                                    format!("Duplicate keyword argument '{}'", name),
+                                ));
+                            }
+                            keywords.push((name, value));
+                        }
+                    }
+                }
+                Ok((positional, keywords))
+            })
+            .boxed();
+
+        let instantiate_expr = just(Token::KwNew)
+            .ignore_then(select! { Token::Identifier(s) => s })
+            .then(arg_list.clone())
+            .map(|(class_name, (arguments, keywords))| Expr::Instantiate {
+                class_name,
+                arguments,
+                keywords,
+            });
+
+        // `(a)` is grouping; `(a,)` and `(a, b)` are tuples, and `()` is the
+        // empty tuple. The trailing comma is what disambiguates the 1-element
+        // case, so it has to be tracked rather than merely allowed.
+        let paren_expr = expr
+            .clone()
+            .then(just(Token::Comma).ignore_then(expr.clone()).repeated())
+            .then(just(Token::Comma).or_not())
+            .or_not()
+            .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+            .map(|contents| match contents {
+                None => Expr::Tuple(Vec::new()),
+                Some(((first, rest), trailing)) => {
+                    if rest.is_empty() && trailing.is_none() {
+                        first
+                    } else {
+                        let mut items = vec![first];
+                        items.extend(rest);
+                        Expr::Tuple(items)
+                    }
+                }
+            });
+
+        let super_expr = just(Token::KwSuper).to(Expr::Super);
+
+        let fstring = select! { Token::FStringVal(raw) => raw }
+            .try_map(|raw, span| build_interpolation(&raw, span));
+
+        let atom = instantiate_expr
+            .or(super_expr)
+            .or(dict_expr)
+            .or(list_expr)
+            .or(fstring)
+            .or(value)
+            .or(paren_expr);
+
+        enum Postfix {
+            Index(Expr),
+            Slice(Option<Expr>, Option<Expr>, Option<Expr>),
+            Call(Vec<Expr>, Vec<(String, Expr)>),
+            Property(String),
+        }
+
+        // `[a:b]` and `[a:b:c]`. Every bound is optional, so this must be tried
+        // before the plain-index rule: `xs[1]` fails here at the missing colon
+        // and backtracks, but `xs[:1]` would never parse as an index at all.
+        let bound = expr.clone().or_not();
+        let slice_body = bound.clone()
+            .then_ignore(just(Token::Colon))
+            .then(bound.clone())
+            .then(just(Token::Colon).ignore_then(bound.clone()).or_not())
+            .map(|((start, end), step)| Postfix::Slice(start, end, step.flatten()));
+
+        let postfix = atom.clone().then(
+            choice((
+                slice_body.or(expr.clone().map(Postfix::Index))
+                    .delimited_by(just(Token::LeftBracket), just(Token::RightBracket)),
+                arg_list.clone().map(|(args, kw)| Postfix::Call(args, kw)),
+                // A keyword is accepted as a property name. After a `.` a name is
+                // the only thing that can follow, so there is no ambiguity to
+                // resolve — and without this `gen.throw(e)` cannot be written at
+                // all, since `throw` is a statement keyword. It also makes a dict
+                // entry named `from` or `in` reachable with `.` rather than only
+                // through `d["from"]`.
+                just(Token::Dot)
+                    .ignore_then(select! {
+                        Token::Identifier(s) => s,
+                        Token::KwThrow => "throw".to_string(),
+                        Token::KwFrom => "from".to_string(),
+                        Token::KwIn => "in".to_string(),
+                        Token::KwIf => "if".to_string(),
+                        Token::KwElse => "else".to_string(),
+                        Token::KwNot => "not".to_string(),
+                        Token::KwAnd => "and".to_string(),
+                        Token::KwOr => "or".to_string(),
+                        Token::KwReturn => "return".to_string(),
+                        Token::KwClass => "class".to_string(),
+                        Token::KwImport => "import".to_string(),
+                        Token::KwTry => "try".to_string(),
+                        Token::KwCatch => "catch".to_string(),
+                        Token::KwFinally => "finally".to_string(),
+                        Token::KwYield => "yield".to_string(),
+                        Token::KwWith => "with".to_string(),
+                        Token::KwDel => "del".to_string(),
+                        Token::KwWhile => "while".to_string(),
+                        Token::KwFor => "for".to_string(),
+                        Token::KwBreak => "break".to_string(),
+                        Token::KwContinue => "continue".to_string(),
+                    })
+                    .map(Postfix::Property),
+            )).repeated()
+        ).foldl(|expr, postfix| match postfix {
+            Postfix::Index(idx) => Expr::Index { array: Box::new(expr), index: Box::new(idx) },
+            Postfix::Slice(start, end, step) => Expr::Slice {
+                array: Box::new(expr),
+                start: start.map(Box::new),
+                end: end.map(Box::new),
+                step: step.map(Box::new),
+            },
+            Postfix::Call(args, keywords) => Expr::Call {
+                callee: Box::new(expr),
+                arguments: args,
+                keywords,
+            },
+            Postfix::Property(prop) => Expr::PropertyAccess { obj: Box::new(expr), property: prop },
+        });
+
+        let postfix = postfix.boxed();
+        // `**` binds tighter than unary minus and is right-associative, so
+        // `-x ** y` is `-(x ** y)` and `2 ** 3 ** 2` is `2 ** (3 ** 2)`. Both
+        // need the two levels to be mutually recursive: `**`'s right operand is
+        // a full unary expression, which is what also lets `2 ** -1` parse.
+        //
+        // `not` is deliberately *not* here — it sits below comparison, so
+        // `not x in y` means `not (x in y)`.
+        // `await` sits just above the arithmetic ladder: `await f() + 1` is
+        // `(await f()) + 1`, matching Python, where `await` binds tighter than
+        // every binary operator and looser than a call or an index.
+        let postfix = just(Token::KwAwait)
+            .repeated()
+            .then(postfix)
+            .foldr(|_, e| Expr::Await(Box::new(e)))
+            .boxed();
+
+        let prefix_op = choice((just(Token::Minus), just(Token::Tilde)));
+        let apply_prefix = |op: Token, rhs: Expr| {
+            let operator = match op {
+                Token::Minus => crate::ast::Operator::Neg,
+                _ => crate::ast::Operator::BitNot,
+            };
+            Expr::UnaryOp { operator, operand: Box::new(rhs) }
+        };
+
+        // Only the exponent recurses. Keeping the *prefix run* iterative below
+        // matters: a `recursive` wrapped around it overflows the stack at ~100
+        // chained `-`, where a plain `.repeated()` handles thousands.
+        let power = recursive(|power| {
+            postfix
+                .clone()
+                .then(
+                    just(Token::Power)
+                        .ignore_then(
+                            prefix_op
+                                .clone()
+                                .repeated()
+                                .then(power.clone())
+                                .foldr(apply_prefix),
+                        )
+                        .or_not(),
+                )
+                .map(|(base, exponent)| match exponent {
+                    Some(e) => Expr::BinaryOp {
+                        left: Box::new(base),
+                        operator: crate::ast::Operator::Pow,
+                        right: Box::new(e),
+                    },
+                    None => base,
+                })
+                .boxed()
+        });
+
+        let power = prefix_op
+            .repeated()
+            .then(power)
+            .foldr(apply_prefix)
+            .boxed();
+        let mul_div = power.clone().then(choice((just(Token::Multiply), just(Token::Divide), just(Token::FloorDivide), just(Token::Modulo))).then(power.clone()).repeated())
+            .foldl(|l, (op, r)| Expr::BinaryOp { left: Box::new(l), operator: match op { 
+                Token::Multiply => crate::ast::Operator::Mul, 
+                Token::Modulo => crate::ast::Operator::Mod, 
+                Token::FloorDivide => crate::ast::Operator::FloorDiv,
+                _ => crate::ast::Operator::Div 
+            }, right: Box::new(r) });
+        
+        let mul_div = mul_div.boxed();
+        let add_sub = mul_div.clone().then(just(Token::Plus).or(just(Token::Minus)).then(mul_div.clone()).repeated())
+            .foldl(|l, (op, r)| Expr::BinaryOp { left: Box::new(l), operator: match op { Token::Plus => crate::ast::Operator::Add, _ => crate::ast::Operator::Sub }, right: Box::new(r) });
+
+        // `not in` is two tokens, so it has to be tried before bare `in`.
+        let comparison_op = choice((
+            just(Token::Equals).to(crate::ast::Operator::Eq),
+            just(Token::NotEquals).to(crate::ast::Operator::NotEq),
+            just(Token::GreaterThanEq).to(crate::ast::Operator::GreaterEq),
+            just(Token::LessThanEq).to(crate::ast::Operator::LessEq),
+            just(Token::GreaterThan).to(crate::ast::Operator::Gt),
+            just(Token::LessThan).to(crate::ast::Operator::Lt),
+            just(Token::KwNot)
+                .ignore_then(just(Token::KwIn))
+                .to(crate::ast::Operator::NotIn),
+            just(Token::KwIn).to(crate::ast::Operator::In),
+            // Two-token forms come first so the bare keyword does not win.
+            just(Token::KwIs)
+                .ignore_then(just(Token::KwNot))
+                .to(crate::ast::Operator::IsNot),
+            just(Token::KwIs).to(crate::ast::Operator::Is),
+        ));
+
+        let add_sub = add_sub.boxed();
+        let shift = add_sub
+            .clone()
+            .then(choice((just(Token::Shl), just(Token::Shr))).then(add_sub.clone()).repeated())
+            .foldl(|l, (op, r)| Expr::BinaryOp {
+                left: Box::new(l),
+                operator: if op == Token::Shl {
+                    crate::ast::Operator::Shl
+                } else {
+                    crate::ast::Operator::Shr
+                },
+                right: Box::new(r),
+            })
+            .boxed();
+
+        let bit_and = shift
+            .clone()
+            .then(just(Token::Ampersand).ignore_then(shift.clone()).repeated())
+            .foldl(|l, r| Expr::BinaryOp {
+                left: Box::new(l),
+                operator: crate::ast::Operator::BitAnd,
+                right: Box::new(r),
+            })
+            .boxed();
+
+        let bit_xor = bit_and
+            .clone()
+            .then(just(Token::Caret).ignore_then(bit_and.clone()).repeated())
+            .foldl(|l, r| Expr::BinaryOp {
+                left: Box::new(l),
+                operator: crate::ast::Operator::BitXor,
+                right: Box::new(r),
+            })
+            .boxed();
+
+        let bit_or = bit_xor
+            .clone()
+            .then(just(Token::Pipe).ignore_then(bit_xor.clone()).repeated())
+            .foldl(|l, r| Expr::BinaryOp {
+                left: Box::new(l),
+                operator: crate::ast::Operator::BitOr,
+                right: Box::new(r),
+            })
+            .boxed();
+
+        // Kept as a flat chain rather than folded left, so `a < b < c` can compile
+        // to `a < b and b < c` with `b` evaluated once.
+        let comparison = bit_or
+            .clone()
+            .then(comparison_op.then(bit_or.clone()).repeated())
+            .map(|(first, rest)| {
+                if rest.is_empty() {
+                    first
+                } else {
+                    Expr::Compare { first: Box::new(first), rest }
+                }
+            });
+
+        let comparison = comparison.boxed();
+        // `not` binds looser than comparison but tighter than `and`, as in
+        // Python — so `not x in y` is `not (x in y)`, not `(not x) in y`.
+        let logical_not = just(Token::KwNot)
+            .repeated()
+            .then(comparison.clone())
+            .foldr(|_, rhs| Expr::UnaryOp {
+                operator: crate::ast::Operator::Not,
+                operand: Box::new(rhs),
+            })
+            .boxed();
+
+        let comparison = logical_not;
+        let logical_and = comparison.clone().then(just(Token::KwAnd).then(comparison.clone()).repeated())
+            .foldl(|l, (_, r)| Expr::BinaryOp { left: Box::new(l), operator: crate::ast::Operator::And, right: Box::new(r) });
+        
+        
+
+        let logical_and = logical_and.boxed();
+        let logical_or = logical_and.clone().then(just(Token::KwOr).then(logical_and.clone()).repeated())
+            .foldl(|l, (_, r)| Expr::BinaryOp { left: Box::new(l), operator: crate::ast::Operator::Or, right: Box::new(r) });
+
+        let logical_or = logical_or.boxed();
+        // Conditional expression, lowest precedence: `a if cond else b`.
+        // Statements beginning with `if` are matched by `if_block` earlier in
+        // the statement chain, so there is no ambiguity with if-statements.
+        let conditional = logical_or
+            .clone()
+            .then(
+                just(Token::KwIf)
+                    .ignore_then(logical_or.clone())
+                    .then_ignore(just(Token::KwElse))
+                    .then(expr.clone())
+                    .or_not(),
+            )
+            .map(|(then_val, tail)| match tail {
+                Some((condition, else_val)) => Expr::Conditional {
+                    condition: Box::new(condition),
+                    then_val: Box::new(then_val),
+                    else_val: Box::new(else_val),
+                },
+                None => then_val,
+            })
+            .boxed();
+
+        // `yield` is lower still, so `yield a if c else b` yields the conditional's
+        // value rather than parsing as `(yield a) if c else b` — matching Python,
+        // where `yield` binds loosest of all.
+        // `yield from x` must be tried before plain `yield`, or the latter matches
+        // and leaves `from x` behind as a syntax error.
+        just(Token::KwYield)
+            .ignore_then(just(Token::KwFrom))
+            .ignore_then(conditional.clone())
+            .map(|v| Expr::YieldFrom(Box::new(v)))
+            .or(just(Token::KwYield)
+                .ignore_then(conditional.clone())
+                .map(|v| Expr::Yield(Box::new(v))))
+            .or(conditional)
+    })
+}
+
+pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>> + Clone {
+    recursive(|statement| {
+        // 1. EXPRESSIONS
+        let expr = expression_parser().boxed();
+
+        // 2. TYPES
+        let blaze_type = type_parser();
+
+        // 3. STATEMENTS
+        let import_stmt = just(Token::KwImport)
+            .ignore_then(select! { Token::Identifier(s) => s })
+            .map(StatementNode::Import);
+
+        let from_import_stmt = just(Token::KwFrom)
+            .ignore_then(select! { Token::Identifier(s) => s })
+            .then_ignore(just(Token::KwImport))
+            .then(
+                select! { Token::Identifier(s) => s }
+                    .separated_by(just(Token::Comma))
+                    .at_least(1),
+            )
+            .map(|(module, names)| StatementNode::ImportFrom { module, names });
+
+        // x (int) = 10
+        let assignment = select! { Token::Identifier(s) => s }.separated_by(just(Token::Comma)).at_least(1)
+            // Two annotation forms: the original `x (int)` and the Python-style
+            // `x: int`. Both produce the same list of types.
+            .then(
+                blaze_type
+                    .clone()
+                    .separated_by(just(Token::Comma))
+                    .at_least(1)
+                    .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+                    .or(just(Token::Colon)
+                        .ignore_then(blaze_type.clone().separated_by(just(Token::Comma)).at_least(1)))
+                    .or_not(),
+            )
+            .then_ignore(just(Token::Assign))
+            .then(expr.clone().separated_by(just(Token::Comma)).at_least(1))
+            .try_map(|((names, types_opt), values), span| {
+                // One value for several targets is destructuring (`a, b = xs`);
+                // the sequence's length is only knowable at runtime. Any other
+                // mismatch is a real arity error.
+                if names.len() != values.len() && values.len() != 1 {
+                    return Err(Simple::custom(span, format!(
+                        "Assignment has {} target(s) but {} value(s)",
+                        names.len(), values.len()
+                    )));
+                }
+                let types = match types_opt {
+                    Some(t) => {
+                        if t.len() != names.len() {
+                            return Err(Simple::custom(span, format!(
+                                "Assignment has {} target(s) but {} type annotation(s)",
+                                names.len(), t.len()
+                            )));
+                        }
+                        t.into_iter().map(Some).collect()
+                    }
+                    None => vec![None; names.len()],
+                };
+                Ok(StatementNode::Assignment { names, types, values })
+            });
+
+        // x += 1, obj.prop *= 2, d["k"] -= 3.
+        // Desugared here into the plain assignment forms. Note this evaluates the
+        // target expression twice, so `f()[i] += 1` would call `f` twice.
+        let compound_op = choice((
+            just(Token::PlusAssign).to(crate::ast::Operator::Add),
+            just(Token::MinusAssign).to(crate::ast::Operator::Sub),
+            just(Token::MulAssign).to(crate::ast::Operator::Mul),
+            just(Token::FloorDivAssign).to(crate::ast::Operator::FloorDiv),
+            just(Token::DivAssign).to(crate::ast::Operator::Div),
+            just(Token::ModAssign).to(crate::ast::Operator::Mod),
+            just(Token::PowAssign).to(crate::ast::Operator::Pow),
+        ));
+
+        let compound_assignment = expr.clone()
+            .then(compound_op)
+            .then(expr.clone())
+            .try_map(|((target, operator), value), span| {
+                if !matches!(
+                    target,
+                    Expr::Variable(_) | Expr::PropertyAccess { .. } | Expr::Index { .. }
+                ) {
+                    return Err(Simple::custom(span, "Invalid compound assignment target"));
+                }
+                Ok(StatementNode::CompoundAssign { target, operator, value })
+            });
+
+        let break_stmt = just(Token::KwBreak).to(StatementNode::Break);
+        let continue_stmt = just(Token::KwContinue).to(StatementNode::Continue);
+
+        // A nested `def` reuses this same recursive statement parser for its body.
+        let nested_function = function_def_parser(statement.clone())
+            .map(|f| StatementNode::NestedFunction(Box::new(f)));
+
+        let nonlocal_stmt = just(Token::KwNonlocal)
+            .ignore_then(
+                select! { Token::Identifier(s) => s }
+                    .separated_by(just(Token::Comma))
+                    .at_least(1),
+            )
+            .map(StatementNode::Nonlocal);
+
+        let global_stmt = just(Token::KwGlobal)
+            .ignore_then(
+                select! { Token::Identifier(s) => s }
+                    .separated_by(just(Token::Comma))
+                    .at_least(1),
+            )
+            .map(StatementNode::Global);
+
+        // obj.prop = 5 or dict["key"] = 5
+        let set_assignment = expr.clone()
+            .then_ignore(just(Token::Assign))
+            .then(expr.clone())
+            .try_map(|(lhs, rhs), span| {
+                match lhs {
+                    Expr::PropertyAccess { obj, property } => Ok(StatementNode::SetProperty { obj: *obj, property, value: rhs }),
+                    Expr::Index { array, index } => Ok(StatementNode::SetIndex { target: *array, index: *index, value: rhs }),
+                    Expr::Slice { array, start, end, step } => Ok(StatementNode::SetSlice {
+                        target: *array,
+                        start,
+                        end,
+                        step,
+                        value: rhs,
+                    }),
+                    _ => Err(Simple::custom(span, "Invalid assignment target")),
+                }
+            });
+
+        let block_body = statement.clone().repeated().delimited_by(just(Token::LeftBrace), just(Token::RightBrace))
+            .or(statement.clone().map(|s| vec![s]));
+
+        let if_block = just(Token::KwIf).ignore_then(expr.clone())
+            .then_ignore(just(Token::Colon).or_not())
+            .then(block_body.clone())
+            .then(
+                just(Token::KwElse).ignore_then(just(Token::Colon).or_not())
+                .ignore_then(block_body.clone())
+                .or_not()
+            )
+            .map(|((condition, body), else_body)| StatementNode::IfBlock { condition, body, else_body });
+
+        let while_block = just(Token::KwWhile).ignore_then(expr.clone())
+            .then_ignore(just(Token::Colon).or_not())
+            .then(block_body.clone())
+            .map(|(condition, body)| StatementNode::WhileBlock { condition, body });
+
+        let for_block = just(Token::KwFor).ignore_then(select! { Token::Identifier(s) => s })
+            .then_ignore(just(Token::KwIn))
+            .then(expr.clone())
+            .then_ignore(just(Token::Colon).or_not())
+            .then(block_body.clone())
+            .map(|((loop_variable, iterable), body)| StatementNode::ForBlock { loop_variable, iterable, body });
+
+        let with_block = just(Token::KwWith)
+            .ignore_then(expr.clone())
+            .then(
+                just(Token::KwAs)
+                    .ignore_then(select! { Token::Identifier(s) => s })
+                    .or_not(),
+            )
+            .then_ignore(just(Token::Colon).or_not())
+            .then(block_body.clone())
+            .map(|((value, name), body)| StatementNode::WithBlock { value, name, body });
+
+        // `catch` is optional when a `finally` is present, so `try { } finally { }`
+        // parses -- the error then propagates after cleanup runs.
+        let try_catch_block = just(Token::KwTry)
+            .ignore_then(just(Token::Colon).or_not())
+            .ignore_then(block_body.clone())
+            .then(
+                just(Token::KwCatch)
+                    .ignore_then(select! { Token::Identifier(s) => s })
+                    .then_ignore(just(Token::Colon).or_not())
+                    .then(block_body.clone())
+                    .or_not(),
+            )
+            .then(
+                just(Token::KwFinally)
+                    .ignore_then(just(Token::Colon).or_not())
+                    .ignore_then(block_body.clone())
+                    .or_not(),
+            )
+            .try_map(|((try_body, catch), finally_body), span| {
+                if catch.is_none() && finally_body.is_none() {
+                    return Err(Simple::custom(span, "try requires a catch or a finally"));
+                }
+                Ok(StatementNode::TryCatch { try_body, catch, finally_body })
+            });
+
+        let assert_stmt = just(Token::KwAssert)
+            .ignore_then(expr.clone())
+            .then(just(Token::Comma).ignore_then(expr.clone()).or_not())
+            .map(|(cond, message)| StatementNode::Assert(cond, message));
+
+        let del_stmt = just(Token::KwDel)
+            .ignore_then(expr.clone())
+            .try_map(|target, span| match target {
+                Expr::Index { .. } | Expr::Slice { .. } => Ok(StatementNode::Delete(target)),
+                _ => Err(Simple::custom(span, "del expects an indexed target, e.g. del d[\"k\"]")),
+            });
+
+        let throw_stmt = just(Token::KwThrow)
+            .ignore_then(expr.clone())
+            .map(StatementNode::Throw);
+
+        let return_stmt = just(Token::KwReturn)
+            .ignore_then(expr.clone().or_not())
+            .map(StatementNode::Return);
+
+        let expr_stmt = expr.clone().map(StatementNode::ExprStatement);
+
+        // --- patterns ---------------------------------------------------------
+        //
+        // A closed grammar rather than a reuse of `expr`. A pattern is *tested and
+        // destructured*, not evaluated, so `case x` must bind rather than compare
+        // against a variable called `x` — the two readings cannot both be right,
+        // and sharing the expression parser would make the distinction invisible.
+        let pattern = recursive(|pattern| {
+            // Literals only, and negative numbers written out: a pattern is
+            // compared with `==`, and there is nothing else here to evaluate.
+            let literal = select! {
+                Token::IntVal(text) => int_literal(&text),
+                Token::FloatVal(s) => Expr::Float(s.parse::<f64>().unwrap()),
+                Token::StringVal(s) => Expr::String(s),
+                Token::KwNil => Expr::Nil,
+                Token::KwTrue => Expr::Bool(true),
+                Token::KwFalse => Expr::Bool(false),
+            }
+            .or(just(Token::Minus).ignore_then(select! {
+                // Negated here rather than in `int_literal`, so `-9223372036854775808`
+                // is an `Int` even though its magnitude is not.
+                Token::IntVal(text) => match int_literal(&text) {
+                    Expr::Int(n) => Expr::Int(-n),
+                    Expr::BigInt(s) => match s.parse::<i64>() {
+                        Ok(_) => unreachable!("int_literal already demoted this"),
+                        Err(_) => match format!("-{}", s).parse::<i64>() {
+                            Ok(n) => Expr::Int(n),
+                            Err(_) => Expr::BigInt(format!("-{}", s)),
+                        },
+                    },
+                    other => other,
+                },
+                Token::FloatVal(s) => Expr::Float(-s.parse::<f64>().unwrap()),
+            }))
+            .map(Pattern::Literal);
+
+            // `...name` or a bare `...`, at most one per sequence pattern.
+            let rest = just(Token::Ellipsis)
+                .ignore_then(select! { Token::Identifier(s) => s }.or_not());
+
+            enum SeqItem {
+                Pat(Pattern),
+                Rest(Option<String>),
+            }
+            let seq_items = rest
+                .clone()
+                .map(SeqItem::Rest)
+                .or(pattern.clone().map(SeqItem::Pat))
+                .separated_by(just(Token::Comma))
+                .allow_trailing();
+
+            let sequence = seq_items
+                .delimited_by(just(Token::LeftBracket), just(Token::RightBracket))
+                .try_map(|items, span| {
+                    let mut before = Vec::new();
+                    let mut rest = None;
+                    let mut after = Vec::new();
+                    for item in items {
+                        match item {
+                            SeqItem::Rest(name) => {
+                                if rest.is_some() {
+                                    return Err(Simple::custom(
+                                        span,
+                                        "a sequence pattern may have only one '...'",
+                                    ));
+                                }
+                                rest = Some(name);
+                            }
+                            SeqItem::Pat(p) if rest.is_none() => before.push(p),
+                            SeqItem::Pat(p) => after.push(p),
+                        }
+                    }
+                    Ok(Pattern::Sequence { before, rest, after })
+                });
+
+            // `{"k": p}`. Keys are expressions so a computed constant reads
+            // naturally, but they are *values* to look up, not patterns.
+            let mapping = expr
+                .clone()
+                .then_ignore(just(Token::Colon))
+                .then(pattern.clone())
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LeftBrace), just(Token::RightBrace))
+                .map(Pattern::Mapping);
+
+            // `Point(x=p, y=q)`, keyword-only — see `Pattern::Class`.
+            let class = select! { Token::Identifier(s) => s }
+                .then(
+                    select! { Token::Identifier(s) => s }
+                        .then_ignore(just(Token::Assign))
+                        .then(pattern.clone())
+                        .separated_by(just(Token::Comma))
+                        .allow_trailing()
+                        .delimited_by(just(Token::LeftParen), just(Token::RightParen)),
+                )
+                .map(|(name, fields)| Pattern::Class { name, fields });
+
+            // Parentheses are both grouping and the tuple-pattern spelling, and
+            // the **trailing comma** is what separates them — exactly as it does
+            // for tuple *expressions*. `(p)` is a group, `(p,)` is a one-element
+            // sequence. Collapsing the two turned `(a,)` into a bare capture,
+            // which matched everything.
+            //
+            // `separated_by` without `allow_trailing` stops before a trailing
+            // comma, so the `or_not` after it is how the comma is detected.
+            let group = pattern
+                .clone()
+                .separated_by(just(Token::Comma))
+                .at_least(1)
+                .then(just(Token::Comma).or_not())
+                .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+                .map(|(items, trailing)| {
+                    if items.len() == 1 && trailing.is_none() {
+                        items.into_iter().next().unwrap()
+                    } else {
+                        Pattern::Sequence {
+                            before: items,
+                            rest: None,
+                            after: Vec::new(),
+                        }
+                    }
+                })
+                // `()` — the empty sequence pattern.
+                .or(just(Token::LeftParen)
+                    .ignore_then(just(Token::RightParen))
+                    .map(|_| Pattern::Sequence {
+                        before: Vec::new(),
+                        rest: None,
+                        after: Vec::new(),
+                    }));
+
+            let name = select! { Token::Identifier(s) => s }.map(|s| {
+                if s == "_" {
+                    Pattern::Wildcard
+                } else {
+                    Pattern::Capture(s)
+                }
+            });
+
+            // `class` before `name`, or `Point(...)` would bind `Point` and then
+            // choke on the parenthesis.
+            let atom = literal
+                .or(sequence)
+                .or(mapping)
+                .or(class)
+                .or(group)
+                .or(name)
+                .boxed();
+
+            // `as` binds tighter than `|`, so `a | b as x` is `a | (b as x)` —
+            // matching Python.
+            let with_as = atom
+                .clone()
+                .then(
+                    just(Token::KwAs)
+                        .ignore_then(select! { Token::Identifier(s) => s })
+                        .or_not(),
+                )
+                .map(|(p, name)| match name {
+                    Some(n) => Pattern::As(Box::new(p), n),
+                    None => p,
+                });
+
+            with_as
+                .separated_by(just(Token::Pipe))
+                .at_least(1)
+                .map(|mut alts| {
+                    if alts.len() == 1 {
+                        alts.pop().unwrap()
+                    } else {
+                        Pattern::Or(alts)
+                    }
+                })
+        })
+        .boxed();
+
+        let match_block = just(Token::KwMatch)
+            .ignore_then(expr.clone())
+            .then_ignore(just(Token::Colon).or_not())
+            .then(
+                just(Token::KwCase)
+                    .ignore_then(pattern)
+                    .then(just(Token::KwIf).ignore_then(expr.clone()).or_not())
+                    .then_ignore(just(Token::Colon).or_not())
+                    .then(block_body.clone())
+                    .map(|((pattern, guard), body)| crate::ast::MatchArm {
+                        pattern,
+                        guard,
+                        body,
+                    })
+                    .repeated()
+                    .delimited_by(just(Token::LeftBrace), just(Token::RightBrace)),
+            )
+            .map(|(subject, arms)| StatementNode::Match { subject, arms });
+
+        // FINAL LINK: Order matters!
+        // `compound_assignment` must precede `assignment` (which would otherwise
+        // consume the bare identifier) and both must precede `expr_stmt`.
+        from_import_stmt
+            .or(import_stmt)
+            .or(with_block)
+            .or(try_catch_block)
+            .or(break_stmt)
+            .or(continue_stmt)
+            .or(global_stmt)
+            .or(nonlocal_stmt)
+            .or(throw_stmt)
+            .or(assert_stmt)
+            .or(del_stmt)
+            .or(nested_function)
+            .or(compound_assignment)
+            .or(assignment)
+            .or(set_assignment)
+            .or(match_block)
+            .or(if_block)
+            .or(while_block)
+            .or(for_block)
+            .or(return_stmt)
+            .or(expr_stmt)
+            .map_with_span(|node, span: std::ops::Range<usize>| Statement { node, span })
+    })
+}
+
+/// Constant expressions permitted as parameter defaults. Deliberately narrower
+/// than the full expression grammar: defaults are evaluated once, at compile
+/// time, so they cannot depend on runtime state.
+fn const_expr_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + Clone {
+    recursive(|c| {
+        let literal = select! {
+            Token::IntVal(text) => int_literal(&text),
+            Token::FloatVal(s) => Expr::Float(s.parse::<f64>().unwrap()),
+            Token::StringVal(s) => Expr::String(s),
+            Token::KwNil => Expr::Nil,
+            Token::KwTrue => Expr::Bool(true),
+            Token::KwFalse => Expr::Bool(false),
+        };
+
+        let negated = just(Token::Minus).ignore_then(literal).map(|e| Expr::UnaryOp {
+            operator: crate::ast::Operator::Neg,
+            operand: Box::new(e),
+        });
+
+        let list = c
+            .clone()
+            .separated_by(just(Token::Comma))
+            .delimited_by(just(Token::LeftBracket), just(Token::RightBracket))
+            .map(Expr::List);
+
+        negated.or(literal).or(list)
+    })
+}
+
+/// Parse a `def`, taking the statement parser to use for its body.
+///
+/// Parameterised so that a nested `def` can reuse the *enclosing* recursive
+/// statement parser. Calling `statement_parser()` here instead would recurse
+/// forever while the parser is being constructed.
+pub fn function_def_parser<P>(body_parser: P) -> impl Parser<Token, FunctionDef, Error = Simple<Token>>
+where
+    P: Parser<Token, Statement, Error = Simple<Token>> + Clone + 'static,
+{
+    // `@dec` lines above the `def`. The decorator is a full expression, so
+    // `@a.b` and `@make(x)` both work.
+    let decorators = just(Token::At)
+        .ignore_then(expression_parser())
+        .repeated();
+
+    // Both parameter annotation forms: `x (int)` and `x: int`.
+    let type_annotation = type_parser()
+        .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+        .or(just(Token::Colon).ignore_then(type_parser()))
+        .or_not()
+        .map(|t| t.unwrap_or(BlazeType::Any));
+
+    let param = select! { Token::Identifier(s) => s }
+        .then(type_annotation)
+        .then(just(Token::Assign).ignore_then(const_expr_parser()).or_not())
+        .map(|((name, ty), default)| Param { name, ty, default });
+
+    let vararg = just(Token::Multiply)
+        .ignore_then(select! { Token::Identifier(s) => s })
+        .then(
+            type_parser()
+                .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+                .or(just(Token::Colon).ignore_then(type_parser()))
+                .or_not()
+                .map(|t| t.unwrap_or(BlazeType::Any)),
+        );
+
+    let args_list = param
+        .clone()
+        .separated_by(just(Token::Comma))
+        .at_least(1)
+        .then(just(Token::Comma).ignore_then(vararg.clone()).or_not())
+        .or(vararg.map(|v| (Vec::new(), Some(v))))
+        // A trailing comma, allowed after the last parameter *or* after the
+        // vararg. It cannot go on the `separated_by` above: `allow_trailing`
+        // there would eat the comma that introduces `*rest`, and the vararg
+        // would then fail to match.
+        .then_ignore(just(Token::Comma).or_not());
+
+    let args_list_delimited = args_list
+        .or_not()
+        .map(|opt| opt.unwrap_or((Vec::new(), None)))
+        .delimited_by(just(Token::LeftParen), just(Token::RightParen));
+
+    let def = just(Token::KwAsync)
+        .or_not()
+        .then_ignore(just(Token::KwDef))
+        .then(select! { Token::Identifier(s) => s }) // Get name
+        .then(args_list_delimited) // Params
+        .then(just(Token::Arrow).ignore_then(type_parser()).or_not()) // -> T
+        .then_ignore(just(Token::Colon).or_not())
+        .then_ignore(just(Token::LeftBrace))
+        .then(body_parser.repeated()) // Get the body
+        .then_ignore(just(Token::RightBrace))
+        .try_map(|((((is_async, name), (params, vararg)), return_type), body), span| {
+            // A required parameter after a defaulted one could never be supplied.
+            let first_default = params.iter().position(|p| p.default.is_some());
+            if let Some(idx) = first_default {
+                if let Some(bad) = params.iter().skip(idx).find(|p| p.default.is_none()) {
+                    return Err(Simple::custom(
+                        span,
+                        format!(
+                            "parameter '{}' has no default but follows one that does",
+                            bad.name
+                        ),
+                    ));
+                }
+            }
+            Ok(FunctionDef {
+                name,
+                decorators: Vec::new(),
+                params,
+                vararg,
+                return_type,
+                body,
+                is_async: is_async.is_some(),
+            })
+        })
+        .boxed();
+
+    decorators.then(def).map(|(decorators, mut f)| {
+        f.decorators = decorators;
+        f
+    })
+}
+
+/// Top-level `def`, using a freshly built statement parser for the body.
+pub fn function_parser() -> impl Parser<Token, FunctionDef, Error = Simple<Token>> {
+    function_def_parser(statement_parser())
+}
+
+pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
+    just(Token::KwClass)
+        .ignore_then(select! { Token::Identifier(s) => s })
+        .then(
+            just(Token::KwExtends)
+                .ignore_then(
+                    select! { Token::Identifier(s) => s }
+                        .separated_by(just(Token::Comma))
+                        .at_least(1),
+                )
+                .or_not()
+                .map(|bases| bases.unwrap_or_default()),
+        )
+        .then_ignore(just(Token::Colon).or_not())
+        .then_ignore(just(Token::LeftBrace))
+        // Field declarations only. `def` must be rejected here so the methods
+        // parser below claims it; otherwise a method is swallowed as a nested
+        // function statement and never registered on the class.
+        .then(
+            statement_parser()
+                .try_map(|stmt, span| match stmt.node {
+                    StatementNode::NestedFunction(_) => {
+                        Err(Simple::custom(span, "methods are parsed separately"))
+                    }
+                    _ => Ok(stmt),
+                })
+                .repeated(),
+        )
+        .then(function_parser().repeated())
+        .then_ignore(just(Token::RightBrace))
+        .map(|(((name, extends), fields), methods)| ClassDef {
+            name,
+            extends,
+            fields,
+            methods,
+        })
+}
+
+pub enum TopLevel {
+    Class(ClassDef),
+    Func(FunctionDef),
+    Stmt(Statement),
+}
+
+pub fn program_parser() -> impl Parser<Token, Program, Error = Simple<Token>> {
+    let top_level = class_parser().map(TopLevel::Class)
+        .or(function_parser().map(TopLevel::Func))
+        .or(statement_parser().map(TopLevel::Stmt));
+
+    top_level.repeated().then_ignore(end()).map(|items| {
+        let mut program = Program {
+            classes: Vec::new(),
+            functions: Vec::new(),
+            statements: Vec::new(),
+        };
+        for item in items {
+            match item {
+                TopLevel::Class(c) => program.classes.push(c),
+                TopLevel::Func(f) => {
+                    // Top-level functions are hoisted, so a decorator cannot run
+                    // at the definition site. It becomes `f = dec(f)` emitted as
+                    // a statement in the position the `def` appeared, which keeps
+                    // it ordered against the surrounding code.
+                    if let Some(rebind) = decorator_rebind(&f) {
+                        program.statements.push(rebind);
+                    }
+                    program.functions.push(f);
+                }
+                TopLevel::Stmt(s) => program.statements.push(s),
+            }
+        }
+        program
+    })
+}
+
+
+/// `f = a(b(f))` for `@a @b def f`, or `None` when the function is undecorated.
+/// Applied innermost-first, as in Python.
+pub fn decorator_rebind(f: &FunctionDef) -> Option<Statement> {
+    if f.decorators.is_empty() {
+        return None;
+    }
+    let mut value = Expr::Variable(f.name.clone());
+    for decorator in f.decorators.iter().rev() {
+        value = Expr::Call {
+            callee: Box::new(decorator.clone()),
+            arguments: vec![value],
+            keywords: Vec::new(),
+        };
+    }
+    Some(Statement {
+        node: StatementNode::Assignment {
+            names: vec![f.name.clone()],
+            types: vec![None],
+            values: vec![value],
+        },
+        span: 0..0,
+    })
+}
+
+/// Type annotations. Recursive so container types nest: `list[dict[str, int]]`.
+pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + Clone {
+    recursive(|ty| {
+        let name = select! { Token::Identifier(s) => s };
+
+        // `list[T]`, `set[T]`, `dict[K, V]`, `tuple[A, B]`
+        let parameterized = name
+            .then(
+                ty.clone()
+                    .separated_by(just(Token::Comma))
+                    .at_least(1)
+                    .delimited_by(just(Token::LeftBracket), just(Token::RightBracket)),
+            )
+            .map(|(head, mut args)| match head.as_str() {
+                "list" => BlazeType::List(Box::new(args.remove(0))),
+                "set" => BlazeType::Set(Box::new(args.remove(0))),
+                "dict" if args.len() >= 2 => {
+                    let v = args.remove(1);
+                    let k = args.remove(0);
+                    BlazeType::Dict(Box::new(k), Box::new(v))
+                }
+                "tuple" => BlazeType::Tuple(args),
+                other => BlazeType::Custom(other.to_string()),
+            });
+
+        let simple = name.map(|s: String| match s.as_str() {
+            "int" => BlazeType::Int,
+            "float" => BlazeType::Float,
+            "str" | "string" => BlazeType::Str,
+            "bool" => BlazeType::Bool,
+            "nil" => BlazeType::Nil,
+            "any" => BlazeType::Any,
+            // Bare `list` and friends mean "of anything".
+            "list" => BlazeType::List(Box::new(BlazeType::Any)),
+            "set" => BlazeType::Set(Box::new(BlazeType::Any)),
+            "dict" => BlazeType::Dict(Box::new(BlazeType::Str), Box::new(BlazeType::Any)),
+            _ => BlazeType::Custom(s),
+        });
+
+        parameterized.or(simple).boxed()
+    })
+}

@@ -1,0 +1,132 @@
+# `async def`, `await`, and the `aio` event loop.
+#
+# Almost nothing new was needed underneath. A coroutine is a suspended frame --
+# the same `GenState` a generator uses -- and `await e` compiles to the same
+# `Yield`. What was missing was a *driver*: something to decide which suspended
+# frame to resume next, and with what. `aio` is that, and nothing more.
+#
+# Timing is deliberately kept out of the expected output: the sleeps below are
+# ordered so that *which* task finishes first is determined by the durations, not
+# by how fast the machine is.
+
+import aio
+
+# --- the smallest possible coroutine -----------------------------------------
+async def add(a, b) { return a + b }
+
+async def main() {
+    total = await add(1, 2)
+    print("awaited a coroutine:", total)
+    return total * 10
+}
+print("run returned:", aio.run(main()))
+
+# Calling an `async def` does not run it — it builds a coroutine, exactly as
+# calling a generator function builds a generator.
+c = main()
+print(type(c))
+
+# ...and an `async def` with no `await` in it is still a coroutine, as in Python.
+async def plain() { return "no awaits here" }
+print(type(plain()), aio.run(plain()))
+
+# --- concurrency --------------------------------------------------------------
+# `gather` runs all of them at once. They finish in *duration* order, and the
+# results come back in *argument* order — the same two rules asyncio has.
+async def work(name, secs) {
+    print("start", name)
+    await aio.sleep(secs)
+    print("finish", name)
+    return name + "!"
+}
+
+async def all_at_once() {
+    return await aio.gather(work("slow", 0.06), work("quick", 0.01), work("mid", 0.03))
+}
+print(aio.run(all_at_once()))
+
+# Sequential `await`s do *not* overlap: each one finishes before the next starts.
+async def one_at_a_time() {
+    a = await work("first", 0.01)
+    b = await work("second", 0.01)
+    return [a, b]
+}
+print(aio.run(one_at_a_time()))
+
+# --- spawn --------------------------------------------------------------------
+# `spawn` starts a task without waiting for it; awaiting the handle collects the
+# result. This is what lets a coroutine do something else in between.
+async def counter(n) {
+    total = 0
+    for i in range(n) {
+        total = total + i
+        await aio.sleep(0)
+    }
+    return total
+}
+
+async def spawner() {
+    a = aio.spawn(counter(5))
+    b = aio.spawn(counter(3))
+    print("both spawned; neither has run yet")
+    return [await a, await b]
+}
+print(aio.run(spawner()))
+
+# `aio.sleep(0)` is "let the others have a turn" — nothing waits, but the task
+# yields control. Two counters spawned together therefore interleave.
+async def noisy(name, n) {
+    for i in range(n) {
+        print(name, i)
+        await aio.sleep(0)
+    }
+}
+async def interleaved() {
+    await aio.gather(noisy("x", 3), noisy("y", 3))
+}
+aio.run(interleaved())
+
+# --- errors --------------------------------------------------------------------
+# A task's failure is raised at the `await` that was waiting for it, so a `try`
+# around an `await` behaves exactly as one around a call. If nobody was waiting,
+# the error comes out of `aio.run` rather than vanishing — a task whose failure
+# disappears is asyncio's most-reported footgun.
+async def fails() { throw "task blew up" }
+async def waits_on_it() { await fails()  print("never reached") }
+try { aio.run(waits_on_it()) } catch e { print("propagated:", e) }
+
+# A coroutine's own try/catch still runs first, as it would anywhere else.
+async def handles_it() {
+    try { await fails() } catch e { return "caught inside: " + e }
+}
+print(aio.run(handles_it()))
+
+# --- what is refused ----------------------------------------------------------
+# Any coroutine can be the root, not only one called `main`.
+print(aio.run(add(2, 3)))
+try { aio.run("not a coroutine") } catch e { print(e.message) }
+try { print(aio.spawn(plain())) } catch e { print(e.message) }
+async def awaits_junk() { await 42 }
+try { aio.run(awaits_junk()) } catch e { print(e.message) }
+async def nests() { return aio.run(plain()) }
+try { aio.run(nests()) } catch e { print(e.message) }
+
+# A coroutine is not iterable and a generator is not awaitable — they share every
+# mechanism underneath, and only the type keeps them from half-working as each
+# other.
+def gen() { yield 1 }
+try { for x in plain() { print(x) } } catch e { print("iterating a coroutine:", e.message) }
+async def awaits_a_generator() { await gen() }
+try { aio.run(awaits_a_generator()) } catch e { print(e.message) }
+
+# --- compile-time errors ------------------------------------------------------
+# Each is a hard error, so they live in comments rather than code:
+#
+#   def f() { await g() }        -> 'await' is only allowed inside an 'async def'
+#   async def f() { yield 1 }    -> 'yield' is not allowed inside an 'async def'
+#   x = await f()                -> ...and top level is not one either
+#
+# The first matters most: `await` compiles to the same `Yield` a generator uses,
+# so without the check the enclosing function would quietly become a *generator*
+# and calling it would hand one back instead of running it.
+print("async misuse is compile-time; see the comment above")

@@ -1,0 +1,83 @@
+# Tuple literals, ternary, f-strings, defaults, compound assignment.
+t = (1, 2, 3)
+print(t, len(t), t[0], t[-1])
+print((5,), ())
+print("grouping:", (2 + 3) * 4)
+print("nested:", ((1, 2), (3, 4)))
+
+n = 7
+print("big" if n > 5 else "small")
+print("a" if n > 10 else "b" if n > 5 else "c")
+z = 0
+print("safe" if z == 0 else 10 / z)
+
+name = "Blaze"
+print(f"Hello, {name}!")
+print(f"{n} + 1 = {n + 1}")
+print(f"upper: {upper(name)}")
+print(f"list {[1, 2]} len {len(name)}")
+print(f"ternary inside: {\"yes\" if n > 5 else \"no\"}")
+print(f"literal braces {{here}}")
+print(f"")
+
+def greet(who, greeting="Hello", punct="!") {
+    return f"{greeting}, {who}{punct}"
+}
+print(greet("world"))
+print(greet("world", "Hi"))
+print(greet("world", "Hey", "?"))
+
+def accumulate(item, into=[]) {
+    append(into, item)
+    return into
+}
+print(accumulate("a"), accumulate("b"))
+
+i = 7
+i //= 2
+i **= 2
+i -= 1
+i %= 5
+print("compound:", i)
+
+log = []
+data = [10, 20]
+def once(xs) {
+    append(log, "x")
+    return xs
+}
+once(data)[0] += 5
+print("single eval:", data, len(log))
+
+d = {"n": 1}
+d["n"] += 10
+print("dict compound:", d["n"])
+
+# Destructuring: one sequence spread across several targets
+xs = [1, 2]
+a, b = xs
+print("unpack list:", a, b)
+
+p, q, r = (10, 20, 30)
+print("unpack tuple:", p, q, r)
+
+c, e = "hi"
+print("unpack string:", c, e)
+
+i, j = range(2)
+print("unpack range:", i, j)
+
+def pair() { return [7, 8] }
+u, v = pair()
+print("unpack return:", u, v)
+
+# Swapping still works, through either form
+m, n = 1, 2
+m, n = n, m
+print("swap by values:", m, n)
+m, n = [n, m]
+print("swap by list:", m, n)
+
+# Arity is checked at runtime, since a sequence's length is not known earlier
+try { g, h = [1, 2, 3] } catch err { print("caught:", err) }
+try { g, h = 5 } catch err { print("caught:", err) }

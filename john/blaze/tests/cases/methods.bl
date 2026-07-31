@@ -1,0 +1,26 @@
+# Method-call syntax dispatches to the same builtins as the free functions.
+xs = [3, 1, 2]
+xs.append(4)
+print(xs, xs.len())
+print(xs.pop(), xs)
+print(xs.sorted(), xs.sum(), xs.min(), xs.max())
+
+s = "  Hello World  "
+print("[" + s.strip() + "]")
+print(s.strip().lower().replace("world", "blaze"))
+print(s.strip().split(" "))
+print("hello".upper(), "HELLO".lower(), "hello".len())
+print("hello".starts_with("he"), "hello".ends_with("lo"), "hello".find("ll"))
+
+d = {"b": 2, "a": 1}
+print(d.keys(), d.values(), d.len())
+print(d.has("a"), d.get("zz", "fallback"))
+for pair in d.items() { print(" ", pair[0], "=", pair[1]) }
+
+# Free-function form is identical
+print(upper("x") == "x".upper(), len(xs) == xs.len())
+
+# Dict keys shadow methods so data is never hidden
+print({"keys": "data"}.keys)
+
+try { xs.nonesuch() } catch e { print("caught:", e) }

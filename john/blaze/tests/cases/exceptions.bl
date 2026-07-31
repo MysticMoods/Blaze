@@ -1,0 +1,53 @@
+# throw any value
+try { throw "plain string" } catch e { print("caught:", e) }
+try { throw 42 } catch e { print("caught int:", e) }
+try { throw {"code": 404, "msg": "not found"} } catch e {
+    print("caught dict:", e["code"], e["msg"])
+}
+
+# Runtime errors are inspectable
+try { x = [1][9] } catch e { print(e.kind, "|", e.message) }
+try { y = 1 / 0 } catch e { print(e.kind, "|", e.message) }
+try { z = {}["nope"] } catch e { print(e.kind, "|", e.message) }
+try { w = 1 + "s" } catch e { print(e.kind, "|", e.message) }
+
+# ...and still print as their message, as before
+try { q = [1][9] } catch e { print("caught:", e) }
+
+# finally runs on the normal path
+def normal() {
+    log = []
+    try { log.append("try") } catch e { log.append("catch") } finally { log.append("finally") }
+    return log
+}
+print("normal:", normal())
+
+# finally runs after catch
+def caught() {
+    log = []
+    try { throw "x" } catch e { log.append("catch") } finally { log.append("finally") }
+    return log
+}
+print("caught:", caught())
+
+# try/finally with no catch: cleanup runs, error still propagates
+trace = []
+try {
+    try {
+        throw "boom"
+    } finally {
+        trace.append("cleanup ran")
+    }
+} catch e {
+    trace.append("outer saw: " + e)
+}
+print("rethrow:", trace)
+
+# Library-style typed errors
+def parse_port(s) {
+    n = int(s)
+    if not (0 < n < 65536) { throw {"kind": "ValueError", "message": "port out of range"} }
+    return n
+}
+try { parse_port("99999") } catch e { print(e["kind"] + ": " + e["message"]) }
+print("ok port:", parse_port("8080"))

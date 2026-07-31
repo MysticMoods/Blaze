@@ -1,0 +1,28 @@
+add: Vec(4, 6)
+sub: Vec(2, 2)
+mul: Vec(3, 6)
+eq: true false
+lt/gt: true false true
+len: 2
+index: 1 2
+contains: true false
+setitem/getitem: 5
+Dog: Rex says woof
+static: 21
+identity: true false true true
+I am base
+I am derived
+-4
+512
+0.5
+-0.25
+-5
+4
+17
+true
+false
+true
+false
+true
+true
+true

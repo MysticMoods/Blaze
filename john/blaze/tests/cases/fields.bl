@@ -1,0 +1,36 @@
+# Class-level fields initialize every instance.
+class Counter {
+    n = 0
+    label = "counter"
+    history = []
+    def bump(self) {
+        self.n += 1
+        self.history.append(self.n)
+        return self.n
+    }
+}
+a = new Counter()
+print(a.n, a.label, a.history)
+a.bump()
+a.bump()
+print(a.n, a.history)
+
+# Mutable fields are per-instance, not shared
+b = new Counter()
+print(b.n, b.history)
+
+class Fancy extends Counter {
+    label = "fancy"
+    extra = 99
+    def describe(self) { return f"{self.label}:{self.n}:{self.extra}" }
+}
+f = new Fancy()
+print(f.n, f.label, f.extra)
+f.bump()
+print(f.describe())
+
+class WithInit {
+    v = 1
+    def init(self, v) { self.v = v }
+}
+print((new WithInit(42)).v)

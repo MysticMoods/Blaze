@@ -1,0 +1,28 @@
+<generator>
+0
+1
+2
+[0, 1, 2, 3]
+10
+[2, 1, 0]
+8
+0 1 done
+0 1 2
+[0, 1, 2, 3, 4]
+1 kept
+0 10 30
+[0, 1, 2]
+[2, 4, 6]
+[0, 2, 4, 6, 8]
+cleanup ran
+["a", "b"]
+["x", "y"]
+["hi", "hi", "hi"]
+[1, 2] []
+1
+caught: boom
+[]
+generator is already running
+before gc
+3
+send() requires a generator, got int

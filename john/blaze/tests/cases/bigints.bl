@@ -1,0 +1,79 @@
+# Arbitrary-precision integers — the parts `bigint_cpython.bl` cannot cover.
+#
+# That corpus checks 94 expressions against CPython, which is where the numeric
+# answers are settled. This file covers what is Blaze's own: the invariant that
+# makes the representation work, the places that deliberately refuse a huge
+# integer, and the surfaces where one used to be silently lost.
+
+# --- one type, two representations -------------------------------------------
+# `Value::BigInt` holds anything past an i64 and *never* anything that fits. So a
+# value that grows and shrinks again is an ordinary int, indistinguishable from
+# one that never grew — which is what lets equality, hashing, and dict keys stay
+# simple: there are never two spellings of the same number.
+big = 2 ** 100
+small = (big + 1) - big
+print(small, type(small), small == 1)
+print(type(big), type(2 ** 62), type(9223372036854775807 + 1))
+
+# The same number reached two ways is one dict key, and one set element.
+d = {}
+d[2 ** 100] = "via power"
+d[1267650600228229401496703205376] = "via literal"
+print(len(d), d[2 ** 100])
+print(len({2 ** 100, 1267650600228229401496703205376}))
+
+# A promoted value that comes back into range is a key equal to the small one.
+print(len({(big + 1) - big: "a", 1: "b"}))
+
+# --- printing and interpolation ----------------------------------------------
+# No suffix, no separators: it is an int, and printing it differently would leak
+# the representation.
+print(2 ** 70)
+print(f"{2 ** 70}")
+print("concat: " + str(2 ** 70))
+print([2 ** 70], {"k": 2 ** 70}, (2 ** 70,))
+
+# --- JSON ---------------------------------------------------------------------
+# Used to write `null`, then to round through an f64. Both were silent.
+import json
+text = json.stringify({"n": 2 ** 100})
+print(text)
+print(json.parse(text)["n"] == 2 ** 100)
+
+# --- what is deliberately refused --------------------------------------------
+# `range` keeps i64 bounds, which is what makes `range(10_000_000)` allocate
+# nothing; an arbitrary-precision bound would mean giving that up.
+try { range(2 ** 100) } catch e { print("range:", e.message) }
+
+# `math` is float-only, so it rounds — until there is no float to round to.
+import math
+print(math.sqrt(2 ** 100))
+try { print(math.sqrt(2 ** 5000)) } catch e { print("math:", e.message) }
+
+# An index that large cannot address anything, and saying "must be integer"
+# would be wrong: it *is* an integer.
+try { print([1, 2, 3][2 ** 100]) } catch e { print("index:", e.kind, e.message) }
+
+# `**` with an enormous exponent would not be slow, it would exhaust memory.
+try { print(2 ** (2 ** 100)) } catch e { print("pow:", e.message) }
+
+# --- floats keep their own rules ---------------------------------------------
+# A huge integer converts to float by rounding, and past ~1.8e308 there is
+# nothing to round to. CPython raises there; Blaze saturates to infinity, which
+# is the same thing an over-large float literal does.
+print(float(2 ** 100))
+print(float(2 ** 5000))
+
+# Float rendering follows Python's thresholds: exponent notation once the decimal
+# exponent leaves -4..16. Rust's own formatter never switches, so `1e30` printed
+# as a thirty-one digit string.
+print(1e30, 1e-7, 1e15, 1e16, 1e-4, 1e-5, 3.0, 0.5)
+
+# --- compound assignment and comprehensions ----------------------------------
+n = 2 ** 100
+n += 1
+n //= 2
+n *= 3
+print(n)
+print([x * (2 ** 70) for x in [1, 2]])
+print(sum([2 ** 100 for _ in [1, 2, 3]]))

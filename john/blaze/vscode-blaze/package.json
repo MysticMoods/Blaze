@@ -1,0 +1,36 @@
+{
+  "name": "blaze-lang",
+  "displayName": "Blaze Language Support",
+  "description": "Syntax highlighting and snippets for the Blaze programming language",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.74.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "blaze",
+        "aliases": ["Blaze", "blaze"],
+        "extensions": [".bl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "blaze",
+        "scopeName": "source.blaze",
+        "path": "./syntaxes/blaze.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "blaze",
+        "path": "./snippets/blaze.json"
+      }
+    ]
+  }
+}

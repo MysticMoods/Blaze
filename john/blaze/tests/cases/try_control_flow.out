@@ -1,0 +1,36 @@
+returned
+caught cleanly: boom
+still cleanly: boom
+body 0
+fin 0
+fin 1
+done
+body 0
+fin 0
+fin 1
+body 2
+fin 2
+done
+inner
+outer
+done
+inner fin
+outer fin
+deep
+fin after rethrow
+propagated: second
+fin after return
+returned from catch
+caught 0
+fin 0
+fin 1
+done
+plain 0
+done
+w 1
+w fin 1
+w fin 2
+w 3
+w fin 3
+done
+finally, still cleanly: boom

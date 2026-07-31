@@ -1,0 +1,467 @@
+// src/ast.rs
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlazeType {
+    Int,
+    Float,
+    Str,
+    Bool,
+    Nil,
+    List(Box<BlazeType>),
+    /// Keys are always `Str` today, but carried so the shape does not have to
+    /// change when non-string keys land.
+    Dict(Box<BlazeType>, Box<BlazeType>),
+    Set(Box<BlazeType>),
+    Tuple(Vec<BlazeType>),
+    /// Parameter types and return type.
+    Func(Vec<BlazeType>, Box<BlazeType>),
+    Custom(String), // For class names
+    /// The gradual-typing dynamic type. Compatible with everything in both
+    /// directions, which is *not* subtyping — see `BlazeType::consistent_with`.
+    Any,
+}
+
+impl BlazeType {
+    /// Gradual typing's consistency relation, written `~` in the literature.
+    ///
+    /// It is deliberately not an ordering: `Any ~ Int` and `Int ~ Any` both
+    /// hold, but consistency is not transitive, so `Int ~ Any ~ Str` does not
+    /// make `Int ~ Str`. That is what lets unannotated code pass through
+    /// without silently unifying unrelated types.
+    pub fn consistent_with(&self, other: &BlazeType) -> bool {
+        use BlazeType::*;
+        match (self, other) {
+            (Any, _) | (_, Any) => true,
+            // An int is accepted where a float is wanted, matching the runtime's
+            // arithmetic promotion. Not the reverse.
+            (Int, Float) => true,
+            (List(a), List(b)) => a.consistent_with(b),
+            (Set(a), Set(b)) => a.consistent_with(b),
+            (Dict(ak, av), Dict(bk, bv)) => ak.consistent_with(bk) && av.consistent_with(bv),
+            (Tuple(a), Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.consistent_with(y))
+            }
+            (Func(ap, ar), Func(bp, br)) => {
+                ap.len() == bp.len()
+                    && ap.iter().zip(bp).all(|(x, y)| x.consistent_with(y))
+                    && ar.consistent_with(br)
+            }
+            (a, b) => a == b,
+        }
+    }
+
+    /// The most precise type describing both, used for a collection literal's
+    /// elements and for the two arms of a conditional. Falls back to `Any`
+    /// rather than inventing a union.
+    pub fn join(&self, other: &BlazeType) -> BlazeType {
+        use BlazeType::*;
+        if self == other {
+            return self.clone();
+        }
+        match (self, other) {
+            (Int, Float) | (Float, Int) => Float,
+            (List(a), List(b)) => List(Box::new(a.join(b))),
+            (Set(a), Set(b)) => Set(Box::new(a.join(b))),
+            (Dict(ak, av), Dict(bk, bv)) => Dict(Box::new(ak.join(bk)), Box::new(av.join(bv))),
+            _ => Any,
+        }
+    }
+
+    /// How the type is written in Blaze source, for diagnostics.
+    pub fn render(&self) -> String {
+        use BlazeType::*;
+        match self {
+            Int => "int".into(),
+            Float => "float".into(),
+            Str => "str".into(),
+            Bool => "bool".into(),
+            Nil => "nil".into(),
+            Any => "any".into(),
+            List(t) => format!("list[{}]", t.render()),
+            Set(t) => format!("set[{}]", t.render()),
+            Dict(k, v) => format!("dict[{}, {}]", k.render(), v.render()),
+            Tuple(ts) => format!(
+                "tuple[{}]",
+                ts.iter().map(|t| t.render()).collect::<Vec<_>>().join(", ")
+            ),
+            Func(ps, r) => format!(
+                "fn({}) -> {}",
+                ps.iter().map(|t| t.render()).collect::<Vec<_>>().join(", "),
+                r.render()
+            ),
+            Custom(n) => n.clone(),
+        }
+    }
+}
+
+// 1. Expressions (Things that result in a value)
+#[derive(Debug, Clone)]
+pub enum Expr {
+    Int(i64),
+    /// An integer literal too large for an `i64`, in decimal.
+    ///
+    /// Kept as text rather than a parsed value so the AST stays free of the
+    /// numeric representation; the compiler turns it into a `Value`.
+    BigInt(String),
+    Float(f64),
+    String(String),
+    Bool(bool),
+    /// The `nil` literal.
+    Nil,
+    /// `await e` — suspend this coroutine until `e` has a value.
+    ///
+    /// Compiles to the same `Yield` a generator uses: the coroutine hands the
+    /// awaited thing out to whatever is driving it, and the value sent back in is
+    /// the result. The event loop is that driver.
+    Await(Box<Expr>),
+    /// `yield v`, which suspends the enclosing function and hands `v` out.
+    ///
+    /// An expression rather than a statement, so it evaluates to whatever
+    /// `send(gen, x)` passes back in — nil for a plain `next`. The operand is
+    /// required: Blaze ignores newlines, so a bare `yield` would greedily swallow
+    /// whatever statement followed it. Write `yield nil`.
+    Yield(Box<Expr>),
+    /// `yield from xs` — hand out every value of `xs` in turn, then evaluate to
+    /// whatever it returned.
+    ///
+    /// Not sugar for `for v in xs { yield v }`, which is how delegation used to be
+    /// spelled: a loop has no way to route a `send` value into the inner generator,
+    /// and no way to see its return value at the end.
+    YieldFrom(Box<Expr>),
+    Variable(String),
+    List(Vec<Expr>),
+    Tuple(Vec<Expr>),
+    /// `{1, 2, 3}`. `{}` stays the empty dict, so a set literal needs an element.
+    Set(Vec<Expr>),
+    Dict(Vec<(Expr, Expr)>),
+    /// One or more comparisons in a row: `a < b <= c`. Chains short-circuit and
+    /// evaluate each operand exactly once, as in Python.
+    Compare {
+        first: Box<Expr>,
+        rest: Vec<(Operator, Expr)>,
+    },
+    /// `then_val if condition else else_val`
+    Conditional {
+        condition: Box<Expr>,
+        then_val: Box<Expr>,
+        else_val: Box<Expr>,
+    },
+    UnaryOp {
+        operator: Operator,
+        operand: Box<Expr>,
+    },
+    Index {
+        array: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// `[f(x) for x in xs if cond]`, and the set and dict forms.
+    ///
+    /// The loop variable is an ordinary local of the enclosing scope, not a
+    /// scope of its own as in Python 3 — so it stays visible after the loop.
+    Comprehension {
+        kind: CompKind,
+        /// The element, or the key for a dict comprehension.
+        element: Box<Expr>,
+        /// Present only for a dict comprehension.
+        value: Option<Box<Expr>>,
+        variable: String,
+        iterable: Box<Expr>,
+        condition: Option<Box<Expr>>,
+    },
+    /// `xs[start:end:step]` — every bound is optional, and an omitted one means
+    /// "as far as this end goes", exactly as in Python.
+    Slice {
+        array: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        step: Option<Box<Expr>>,
+    },
+
+    // For math: e.g., (x) + (5)
+    BinaryOp {
+        left: Box<Expr>,
+        operator: Operator,
+        right: Box<Expr>,
+    },
+    
+    // For things like: print("hello") or math.sqrt(4)
+    Call {
+        callee: Box<Expr>,
+        arguments: Vec<Expr>,
+        /// `f(x=1)`. Kept separate from `arguments` so the compiler can emit
+        /// the positional operands first and name only the trailing ones.
+        keywords: Vec<(String, Expr)>,
+    },
+    
+    // For module access: math.sqrt
+    PropertyAccess {
+        obj: Box<Expr>,
+        property: String,
+    },
+    
+    /// `super.method(...)` — the parent class's implementation, bound to self.
+    Super,
+
+    // new ClassName(args)
+    Instantiate {
+        class_name: String,
+        arguments: Vec<Expr>,
+        keywords: Vec<(String, Expr)>,
+    }
+}
+
+/// One `case` in a `match`: what to match, an optional guard, and a body.
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    /// `case p if cond { }`. Evaluated only once the pattern matched, so it can
+    /// use the names the pattern bound.
+    pub guard: Option<Expr>,
+    pub body: Vec<Statement>,
+}
+
+/// A structural pattern.
+///
+/// Deliberately a *closed* language rather than arbitrary expressions: a pattern
+/// is tested and destructured, not evaluated, and the two need different rules.
+/// `case x` binds — it does not compare against a variable called `x` — which is
+/// the single most confusing thing about pattern matching and is worth being
+/// consistent about. To compare against a value, name it through a class or use a
+/// guard.
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    /// `_` — matches anything, binds nothing.
+    Wildcard,
+    /// A bare name: matches anything and binds it.
+    Capture(String),
+    /// `1`, `"a"`, `true`, `nil`. Compared with `==`, so `1` matches `1.0` exactly
+    /// as it does elsewhere in the language.
+    Literal(Expr),
+    /// `[a, b]`, `[first, ...rest]`. Matches a list *or* a tuple, since both are
+    /// sequences and a pattern is about shape. At most one `...rest`, at any
+    /// position — the elements after it are reached by negative index.
+    Sequence {
+        before: Vec<Pattern>,
+        /// `Some(None)` is a bare `...` that matches without binding.
+        rest: Option<Option<String>>,
+        after: Vec<Pattern>,
+    },
+    /// `{"k": p, ...}`. Matches a dict that has *at least* these keys — a mapping
+    /// pattern is about the keys you named, as in Python. A trailing `...` is
+    /// therefore implicit and not written.
+    Mapping(Vec<(Expr, Pattern)>),
+    /// `Point(x=p, y=q)`, or `Point()` for a bare type test. Matches an instance of
+    /// the class or of anything extending it.
+    ///
+    /// Keyword-only, which diverges from Python: `Point(a, b)` there is positional
+    /// via `__match_args__`, and Blaze has no such protocol. Naming the field is
+    /// clearer anyway when the class did not declare an order.
+    Class {
+        name: String,
+        fields: Vec<(String, Pattern)>,
+    },
+    /// `p1 | p2`. Every alternative must bind the same names, or the body could
+    /// read one that was never set.
+    Or(Vec<Pattern>),
+    /// `p as name` — match `p`, and bind the whole value too.
+    As(Box<Pattern>, String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CompKind {
+    List,
+    Set,
+    Dict,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Operator {
+    Add, Sub, Mul, Div, FloorDiv, Mod, Pow, Eq, NotEq, Gt, Lt, LessEq, GreaterEq, And, Or, Not,
+    /// Unary negation (`-x`).
+    Neg,
+    In, NotIn,
+    /// Reference identity, not structural equality.
+    Is, IsNot,
+    /// Bitwise operations on integers.
+    BitAnd, BitOr, BitXor, Shl, Shr,
+    /// Bitwise complement (unary `~`).
+    BitNot,
+}
+
+// 2. Statements (Actions that do something)
+#[derive(Debug, Clone)]
+pub struct Statement {
+    pub node: StatementNode,
+    pub span: std::ops::Range<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub enum StatementNode {
+    // x (int) = 10 or f = open(...)
+    Assignment {
+        names: Vec<String>,
+        types: Vec<Option<BlazeType>>,
+        values: Vec<Expr>,
+        
+    },
+    // obj.prop = 5
+    SetProperty {
+        obj: Expr,
+        property: String,
+        value: Expr,
+    },
+    // dict["key"] = 5
+    SetIndex {
+        target: Expr,
+        index: Expr,
+        value: Expr,
+    },
+    // xs[1:3] = ys
+    SetSlice {
+        target: Expr,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        step: Option<Box<Expr>>,
+        value: Expr,
+    },
+    // x += 1, obj.p *= 2, d[k] -= 3.
+    // Kept as its own node rather than desugared, so the compiler can evaluate
+    // the target exactly once.
+    CompoundAssign {
+        target: Expr,
+        operator: Operator,
+        value: Expr,
+    },
+    // if x > 10:{ ... }
+    IfBlock {
+        condition: Expr,
+        body: Vec<Statement>, // Notice how it holds a list of more statements inside it!
+        else_body: Option<Vec<Statement>>,
+    },
+    
+    // while x < 10 { ... }
+    WhileBlock {
+        condition: Expr,
+        body: Vec<Statement>,
+    },
+
+    // for i in b: { ... }
+    ForBlock {
+        loop_variable: String,
+        iterable: Expr,
+        body: Vec<Statement>,
+    },
+
+    // return x, or a bare `return` which yields Nil
+    Return(Option<Expr>),
+
+    // A function call on its own line
+    ExprStatement(Expr), 
+
+    // import math
+    Import(String),
+
+    // `from math import sqrt, pi` — binds each name directly, without also
+    // binding the module. `*` is deliberately not supported.
+    ImportFrom { module: String, names: Vec<String> },
+
+    // break / continue, valid only inside a loop
+    Break,
+    Continue,
+
+    // `global x, y` — assignments to these names write to the global scope
+    // instead of the enclosing function's frame.
+    Global(Vec<String>),
+
+    // `nonlocal x` — assignments bind the enclosing function's variable rather
+    // than creating a new local, as in Python.
+    Nonlocal(Vec<String>),
+
+    // `throw <expr>` — raise any value as an error.
+    Throw(Expr),
+
+    // `assert <cond>` — raise if the condition is falsy. The optional second
+    // expression becomes the error message.
+    Assert(Expr, Option<Expr>),
+
+    // `del d["k"]` — remove a key from a dict or an element from a list.
+    Delete(Expr),
+
+    // `with expr as name { ... }` — binds `__enter__`'s result (or the value
+    // itself) and runs `__exit__` on the way out, however the block is left.
+    WithBlock {
+        value: Expr,
+        name: Option<String>,
+        body: Vec<Statement>,
+    },
+
+    /// `match subject { case p { ... } ... }` — the first arm whose pattern
+    /// matches and whose guard holds runs, and no other.
+    ///
+    /// A statement rather than an expression: Blaze's blocks are statement
+    /// blocks, so an arm body has no single value to be the result.
+    Match {
+        subject: Expr,
+        arms: Vec<MatchArm>,
+    },
+
+    // A nested `def`. Binds a closure to the function's name in the enclosing
+    // scope, capturing any variables it references from that scope.
+    NestedFunction(Box<FunctionDef>),
+
+    // try { ... } catch e { ... } finally { ... }
+    TryCatch {
+        try_body: Vec<Statement>,
+        /// Binding name and body. Absent for `try { } finally { }`, where the
+        /// error propagates after cleanup.
+        catch: Option<(String, Vec<Statement>)>,
+        /// Runs on both the normal and the exceptional path.
+        finally_body: Option<Vec<Statement>>,
+    },
+}
+
+// 3. High-Level Blocks
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub ty: BlazeType,
+    /// Default value. Must be a constant expression — it is evaluated once at
+    /// compile time, then deep-copied per call so a mutable default cannot leak
+    /// state between invocations.
+    pub default: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FunctionDef {
+    pub name: String,
+    /// `@dec` lines above the `def`, outermost first. Applied bottom-up, so
+    /// `@a @b def f` binds `f = a(b(f))`, as in Python.
+    pub decorators: Vec<Expr>,
+    pub params: Vec<Param>,
+    pub vararg: Option<(String, BlazeType)>,
+    pub return_type: Option<BlazeType>,
+    pub body: Vec<Statement>,
+    /// `async def`. Calling one builds a coroutine rather than running it —
+    /// exactly what a `yield` in the body does, which is why the two share
+    /// `GenState` and every suspension mechanism beneath it.
+    pub is_async: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassDef {
+    pub name: String,
+    /// Base classes, in declaration order. Method lookup follows a C3
+    /// linearization of these, as in Python.
+    pub extends: Vec<String>,
+    pub fields: Vec<Statement>,
+    pub methods: Vec<FunctionDef>,
+}
+
+// 4. The Root of the Tree
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub classes: Vec<ClassDef>,
+    pub functions: Vec<FunctionDef>,
+    pub statements: Vec<Statement>, // Global variables/logic
+}

@@ -1,0 +1,35 @@
+def math_test() {
+    print("Testing Modulo (%)")
+    mod_int = 10 % 3
+    print(mod_int)  # Expect 1
+
+    mod_float = 10.5 % 3.0
+    print(mod_float)  # Expect 1.5
+
+    print("Testing Floor Division (//)")
+    floor_int = 10 // 3
+    print(floor_int)  # Expect 3
+
+    floor_float = 10.5 // 3.0
+    print(floor_float)  # Expect 3.0
+
+    print("Testing Power (**)")
+    pow_int = 2 ** 3
+    print(pow_int)  # Expect 8
+
+    pow_float = 2.0 ** 3.0
+    print(pow_float)  # Expect 8.0
+
+    # Mixed power
+    pow_mixed1 = 2 ** 3.0
+    print(pow_mixed1)  # Expect 8.0
+
+    pow_mixed2 = 2.0 ** 3
+    print(pow_mixed2)  # Expect 8.0
+
+    # Chained
+    chained = 2 ** 3 ** 2
+    print(chained)  # In our foldl implementation, this is (2^3)^2 = 8^2 = 64
+}
+
+math_test()

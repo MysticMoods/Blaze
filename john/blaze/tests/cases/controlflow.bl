@@ -1,0 +1,33 @@
+# Branching, loops, break/continue, and short-circuit evaluation.
+for i in range(5) {
+    if i % 2 == 0 { print("even", i) } else { print("odd", i) }
+}
+for i in range(10) {
+    if i == 3 { break }
+    print("upto", i)
+}
+for i in range(6) {
+    if i % 2 == 0 { continue }
+    print("skipped-evens", i)
+}
+n = 0
+while true {
+    n += 1
+    if n >= 3 { break }
+}
+print("while broke at", n)
+for i in range(3) {
+    for j in range(3) {
+        if j == 1 { break }
+        print("nested", i, j)
+    }
+}
+def loud() {
+    print("SHOULD NOT RUN")
+    return true
+}
+print(false and loud())
+print(true or loud())
+z = 0
+if z != 0 and 10 / z > 1 { print("bad") } else { print("guard held") }
+print("" or "fallback", 0 or 42)

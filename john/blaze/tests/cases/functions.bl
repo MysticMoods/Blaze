@@ -1,0 +1,88 @@
+# Return values, fall-through, and stack discipline.
+def square(n) { return n * n }
+def no_return(tag) { print("side effect", tag) }
+def bare() { return }
+def typed(who (str)) { return "Hi, " + who }
+print(square(7))
+print(no_return("a"))
+print(bare())
+print(typed("world"))
+keep = 10
+no_return("b")
+print("caller stack intact:", keep)
+def fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+print(fib(10))
+def total(first, *rest) {
+    t = first
+    for r in rest { t += r }
+    return t
+}
+print(total(1, 2, 3, 4))
+a, b = 1, 2
+a, b = b, a
+print(a, b)
+
+# `from x import y` binds the names directly, without binding the module
+from math import sqrt, pi
+print(sqrt(16))
+print(pi > 3.14 and pi < 3.15)
+
+import math
+print(math.sqrt(9))
+
+# It binds locally inside a function, like any other assignment
+def local_import() {
+    from math import sin
+    return sin(0)
+}
+print(local_import())
+
+# A missing member reports as a failed import, not as a dict lookup
+try { from math import nope } catch e { print("caught:", e) }
+try { from nosuchmodule import thing } catch e { print("caught:", e) }
+
+# Decorators. Applied innermost-first, so `@a @b def f` binds `f = a(b(f))`.
+def shout(f) {
+    def wrapper(x) { return upper(f(x)) }
+    return wrapper
+}
+def exclaim(f) {
+    def wrapper(x) { return f(x) + "!" }
+    return wrapper
+}
+
+@shout
+def greet_dec(name) { return "hello " + name }
+print(greet_dec("bob"))
+
+@shout
+@exclaim
+def greet_two(name) { return "hi " + name }
+print(greet_two("ann"))
+
+# A nested `def` binds where it appears, so its decorators wrap in place
+def with_nested() {
+    @exclaim
+    def inner(x) { return "in:" + x }
+    return inner("v")
+}
+print(with_nested())
+
+# The decorator is a full expression, not just a name
+def make_suffix(suffix) {
+    def deco(f) {
+        def wrapper(x) { return f(x) + suffix }
+        return wrapper
+    }
+    return deco
+}
+@make_suffix("?")
+def ask(x) { return x }
+print(ask("what"))
+
+# Undecorated functions are unaffected
+def undecorated(x) { return x }
+print(undecorated("plain"))

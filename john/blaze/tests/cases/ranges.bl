@@ -1,0 +1,60 @@
+# `range` is a lazy sequence, not a list. It computes length and elements
+# arithmetically, so iterating one allocates nothing regardless of its size.
+
+for i in range(3) { print(i) }
+for i in range(2, 5) { print(i) }
+for i in range(10, 0, -3) { print(i) }
+
+# An empty range is not an error
+for i in range(0) { print("never") }
+for i in range(5, 0) { print("never") }
+
+# It prints as its bounds, not its contents
+print(range(5))
+print(range(0, 10, 2))
+print(range(10, 0, -1))
+
+# Length is computed, so this does not build a million values
+print(len(range(1000000)))
+print(len(range(0, 10, 3)))
+print(len(range(0, 10, -1)))
+
+# Materializes only where the result genuinely needs every element
+print(list(range(4)))
+print(list(range(5, 0, -1)))
+print(tuple(range(3)))
+print(set(range(3)))
+print(sum(range(101)))
+print(min(range(3, 9)), max(range(3, 9)))
+print(sorted(range(5, 0, -1)))
+
+# Indexing and slicing, including from the end
+print(range(10)[3])
+print(range(10)[-1])
+print(range(0, 20, 5)[2])
+print(range(10)[2:5])
+print(range(10)[::-2])
+
+# Membership is solved, not scanned
+print(3 in range(10))
+print(11 in range(10))
+print(3 in range(0, 10, 2))
+print(4 in range(0, 10, 2))
+print(-1 in range(10))
+print("x" in range(10))
+
+# Method syntax works, same implementations as the free functions
+r = range(5)
+print(r.len(), r.sum())
+print(r.list())
+
+# A range is reusable — iterating does not consume it
+for a in r {
+    for b in range(2) { print(a, b) }
+}
+
+# Bad arguments are reported rather than silently producing an empty range
+try { print(range(1, 2, 0)) } catch e { print("caught:", e) }
+try { print(range("x")) } catch e { print("caught:", e) }
+try { print(range(1.5)) } catch e { print("caught:", e) }
+try { print(range(10)[99]) } catch e { print("caught:", e) }

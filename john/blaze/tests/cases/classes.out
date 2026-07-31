@@ -1,0 +1,12 @@
+3 4 7 Point(3,4)
+2 7 14 Point(2,5)
+13 17
+arity: Missing argument y to Point.init
+B
+a-only
+c-only
+D2->B2->C2->A
+1 2 3
+derived
+s1
+<object Cy1>

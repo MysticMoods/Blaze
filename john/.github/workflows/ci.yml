@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Fail the build on warnings so the lint baseline cannot quietly grow.
+  RUSTFLAGS: -D warnings
+
+defaults:
+  run:
+    working-directory: blaze
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: blaze
+
+      - name: Build
+        run: cargo build --verbose
+
+      # Unit tests plus the golden-output suite. These are hermetic and must pass
+      # identically on every platform.
+      - name: Test
+        run: cargo test --verbose
+
+      # The .bl scripts under tests/ shell out to kernel32 and cmd.exe, so they
+      # only make sense on Windows.
+      - name: Interpreter scripts (Windows only)
+        if: runner.os == 'Windows'
+        run: cargo run -- test
+
+      # Proves the interpreter is usable without a C toolchain and without the
+      # optional native dependencies.
+      - name: Build with no optional features
+        run: cargo build --no-default-features
+
+      # The formatter, applied to the corpus it was written against. This is a
+      # real portability check as well as a style one: it reads every `.bl` file
+      # byte for byte, so a line-ending or BOM difference between checkouts shows
+      # up here rather than silently.
+      - name: Blaze sources are formatted
+        run: cargo run -- fmt --check tests
+
+  lint:
+    name: clippy + fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: blaze
+
+      # Not yet `-D warnings`: there is a pre-existing backlog (mostly
+      # `result_large_err` from chumsky's `select!` macro). Tighten once cleared.
+      - name: Clippy
+        run: cargo clippy --all-targets
+        env:
+          RUSTFLAGS: ""
