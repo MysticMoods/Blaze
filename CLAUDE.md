@@ -1,0 +1,947 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Blaze is a Python-flavored scripting language (`.bl` files) implemented as a single Rust crate. The crate ships one CLI binary (`blaze`) that contains everything: lexer, parser, typechecker, bytecode compiler, VM, standard library, a C transpiler, a package installer, and a native Win32 GUI editor ("IDLE").
+
+**Cross-platform, with a Windows-only GUI.** The interpreter builds on Windows, Linux, and macOS from a plain `cargo build` — no feature flags.
+
+Windows-only pieces are gated by `#[cfg(windows)]`, not by a Cargo feature, so nothing has to be passed on the command line:
+
+- `native-windows-gui` is declared under `[target.'cfg(windows)'.dependencies]`.
+- `idle.rs` (the editor) is `#[cfg(windows)] pub mod idle;` in main.rs; `run_idle_command()` has a `cfg(not(windows))` arm that prints a message and returns failure.
+- `stdlib.rs` gates the `tkinter` module, its `nwg` import, and the widget thread-locals.
+- `src/bin/blazew.rs` has a `cfg(not(windows))` `main` stub, because Cargo cannot skip a binary target per-platform.
+- `build.rs` guards the `winres` call on `CARGO_CFG_TARGET_OS` (the *target*), not `cfg(windows)` (which in a build script describes the *host*).
+
+Anything new that touches the GUI or `std::os::windows` must be gated the same way, or the Linux and macOS CI jobs will fail.
+
+Two optional, default-on features exist so the crate can build without a C toolchain: `sqlite` (bundled SQLite via `rusqlite`) and `http` (`ureq`, which pulls in `ring`). `stdlib::unavailable_reason` turns a missing module into an explanatory error instead of a confusing "module not found".
+
+## Directory layout
+
+The Cargo crate is **not** at the workspace root — it lives at `john/blaze/`. The git repo root is `john/`. Run all `cargo` commands from `john/blaze/`.
+
+## Commands
+
+```powershell
+cd john\blaze
+
+cargo build                      # debug
+cargo build --release            # release (what the installer packages)
+cargo run -- run tests\test_math.bl
+cargo run                        # no args -> interactive REPL
+cargo clippy --all-targets
+```
+
+The `blaze` CLI (see `print_usage` in [main.rs](john/blaze/src/main.rs)):
+
+| Command | Effect |
+| --- | --- |
+| `blaze run <file.bl>` | lex → parse → typecheck → compile → interpret |
+| `blaze compile <file.bl>` | transpile to `<file>.c` (does **not** invoke a C compiler) |
+| `blaze fmt [--check] <path>...` | reformat `.bl` files in place; `--check` only reports and exits 1 |
+| `blaze test` | run every `tests/test_*.bl`; exits 1 if any failed |
+| `blaze install <user/repo[/file]>` | fetch a `.bl` into `./blaze_packages/` |
+| `blaze idle` | Win32 GUI editor |
+| `blaze version` | version string |
+| `blaze <file.bl>` | legacy shorthand for `run` |
+
+All commands return a `bool` that `main` turns into an exit code, so failures exit 1.
+`default-run = "blaze"` in Cargo.toml keeps plain `cargo run` unambiguous despite the
+second `blazew` binary.
+
+### Testing
+
+Two layers, and they are not interchangeable:
+
+**`cargo test`** — the real suite. Prefer this.
+
+- `tests/cases/*.bl` each have a committed `.out`; [tests/golden.rs](john/blaze/tests/golden.rs) runs the script and diffs stdout byte-for-byte, so a wrong *answer* fails, not just a crash. Cases must be deterministic — no clock, network, or host OS.
+- Unit tests live beside the code in `src/lexer.rs` and `src/vm.rs` (bin crates support inline `#[cfg(test)]`; there is no lib target, which is why `golden.rs` drives the built binary via `env!("CARGO_BIN_EXE_blaze")` instead of importing).
+- After an intentional behaviour change: `BLESS=1 cargo test --test golden` rewrites every `.out`. **Read the diff** — blessing blindly enshrines bugs.
+- Four cases carry `# golden: cpython-derived` on the first line. Their `.out` files hold **CPython's** output, not Blaze's, so `BLESS=1` deliberately refuses to touch them and prints why; they are still compared, so a divergence fails the run instead of quietly updating a file. Regenerate them with the scripts in [tests/tools/](john/blaze/tests/tools/) — never by blessing.
+
+**`blaze test`** — runs `tests/test_*.bl`, which load a C library through the FFI and spawn a subprocess. Non-hermetic, so these live outside `tests/cases/`. All six pass on Windows *and* Linux: `test_ffi.bl` picks its library from `sys.platform` (msvcrt, libc.so.6, or libSystem) and calls `abs`, which every C runtime exports and whose answer can actually be checked. CI still gates this suite to Windows.
+
+```powershell
+cd john\blaze
+cargo test                              # unit + golden
+cargo run -- test                       # host-OS scripts; `tests` path is relative to cwd
+cargo run -- run tests\test_ffi.bl      # single script
+```
+
+### Checking portability from Windows
+
+CI ([.github/workflows/ci.yml](john/.github/workflows/ci.yml)) builds and tests on all
+three OSes and is the authoritative check — **and it has never run**, because the repo
+has no remote. Until it does, the checks below are what stands in for it.
+
+**A real Linux build and test run, from Windows, with no root.** This works and has
+been done; it found two bugs a Windows-only workflow cannot see. WSL Ubuntu is present
+but has no `cc` and no `sudo` password, so the C toolchain comes from Zig, which ships a
+complete one in a single tarball:
+
+```bash
+# One-off setup inside WSL. rustup needs no root; nor does Zig.
+curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+curl -sSL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -o /tmp/zig.tar.xz
+python3 -c "import lzma,shutil; shutil.copyfileobj(lzma.open('/tmp/zig.tar.xz'), open('/tmp/zig.tar','wb'))"
+mkdir -p ~/zig && tar -xf /tmp/zig.tar -C ~/zig --strip-components=1
+```
+
+Then a `~/zig/cc` shim of `exec "$HOME/zig/zig" cc "$@"` — which must rewrite
+`--target=x86_64-unknown-linux-gnu` to `x86_64-linux-gnu`, since `cc-rs` passes the Rust
+triple and Zig rejects the `unknown` vendor. With `CC`, `AR`, and
+`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` all pointing at it, both
+`cargo build --no-default-features` and the **full** build succeed — bundled SQLite and
+`ring`'s TLS assembly included — and all 106 tests pass.
+
+Copy the crate into WSL's own filesystem first (`~/blaze-repo`); building over `/mnt/c`
+is slow and hits the same OneDrive locking described above. Note that Git Bash mangles
+`/mnt/...` paths in arguments, so pass any script to WSL base64-encoded rather than
+inline.
+
+Two bugs this found, neither visible from Windows:
+
+- `use std::rc::Rc` in `stdlib.rs` became Windows-only when the tkinter widget tables
+  became its only users — an unused-import warning on every other platform.
+- `blaze run x.bl | head` **panicked**. Rust's runtime ignores `SIGPIPE`, so writing to
+  a closed pipe returns `EPIPE` and `println!` panics; `main` now restores `SIG_DFL`.
+
+A cheaper smoke test that needs nothing installed, though it cannot link and so cannot
+run the tests:
+
+```bash
+rustup target add x86_64-unknown-linux-gnu
+cargo check --no-default-features --target x86_64-unknown-linux-gnu
+```
+
+`--no-default-features` is required there: `rusqlite`, `ureq`'s TLS (`ring`), and
+`chumsky`'s `spill-stack` (`psm`) all compile C or assembly. **Do not "fix" that by
+disabling `chumsky`'s default features.** `spill-stack` is what lets the parser handle
+deep nesting; without it, 50 levels of parentheses overflow the stack and abort the
+process. With it, 2000 levels parse fine.
+
+When adding a language feature, add a case to `tests/cases/` — that is what stops the next change from silently regressing it.
+
+### Version bumps
+
+Bump `version` in [Cargo.toml](john/blaze/Cargo.toml) only. Everything else reads
+`env!("CARGO_PKG_VERSION")` — the `VERSION` const in [main.rs](john/blaze/src/main.rs)
+and the About dialog in [idle.rs](john/blaze/src/idle.rs).
+
+### Building under OneDrive
+
+This repo lives in a OneDrive-synced folder. OneDrive locks files in `target/`
+mid-build, producing spurious `failed to remove ... (os error 32)` errors that recur
+with different hashes each run. Set `CARGO_TARGET_DIR` to a path outside the synced
+folder:
+
+```bash
+export CARGO_TARGET_DIR=/c/Users/John/AppData/Local/Temp/blaze-target
+```
+
+## Architecture
+
+### The tree-walk-free pipeline
+
+`blaze run` is a five-stage pipeline, each stage a standalone module with no shared state:
+
+1. **[lexer.rs](john/blaze/src/lexer.rs)** — `logos` derive macro on `enum Token`. Whitespace and `#` comments are `logos::skip`ed, so **the language is whitespace-insensitive**; blocks are `{ }`, and `:` before a block is optional (`.or_not()` everywhere in the parser).
+2. **[parser.rs](john/blaze/src/parser.rs)** — `chumsky` combinators over the token stream, producing [ast.rs](john/blaze/src/ast.rs) types. `statement_parser()` is one big `recursive(...)`; precedence is the hand-rolled ladder `unary → power → mul_div → add_sub → comparison → and → or`. `program_parser()` sorts top-level items into `Program { classes, functions, statements }`.
+3. **[typechecker.rs](john/blaze/src/typechecker.rs)** — a real gradual checker (~750 lines). `check_program` raises the few *hard* errors (a class field initializer must be constant); `collect_warnings` does a two-pass inference — signatures, then bodies — and reports findings that `main` prints and then **ignores**. Type findings never stop a program running, by design. `BlazeType::consistent_with` is gradual typing's consistency relation: `Any ~ T` both ways, and deliberately not transitive, so unannotated code passes through without unifying unrelated types. Field types are still `Any` (`PropertyAccess` does not resolve), and there is no narrowing, no generics, and no unions.
+4. **[compiler.rs](john/blaze/src/compiler.rs)** — flattens the AST to a `Vec<Instruction>` (`CompiledProgram`).
+5. **[vm.rs](john/blaze/src/vm.rs)** — stack machine over that vector.
+
+`blaze compile` branches off after stage 2 into **[codegen.rs](john/blaze/src/codegen.rs)**, an entirely separate C transpiler that shares only the AST. It emits a `Value`-tagged-union C runtime (the `C_RUNTIME` string constant) plus transpiled functions.
+
+It handles a strict subset: assignment, `if`/`while`/`for`, `return`, `def`, the five arithmetic operators, the six comparisons, and `print`/`len`/`range`. **Everything else is rejected, not lowered.** `unsupported_constructs` walks the AST first and `blaze compile` refuses to write a file if it finds anything, reporting each with a line and column. That check is the backend's whole contract — before it existed, every unhandled arm fell through to `val_nil()`, so a program using classes or `break` produced C that compiled cleanly and did the wrong thing.
+
+Two rules follow:
+
+1. **Adding an arm to `transpile_expr`/`transpile_statement` means removing the matching rejection**, and vice versa. `SUPPORTED_OPS`, `SUPPORTED_COMPARISONS`, and `SUPPORTED_BUILTINS` are the shared lists.
+2. **Any comparison arrives as `Expr::Compare`, never `BinaryOp`** — the parser routes even an unchained `a < b` through the chain node. The `BinaryOp` comparison arms were dead for exactly this reason, which meant `if x < 3` emitted `val_nil().int_val` and read an uninitialized union.
+
+`tests/c_backend.rs` holds the two obligations: unsupported input is refused and leaves no `.c` behind, and supported input is transpiled, compiled with a real C compiler, run, and diffed against `blaze run`. The differential test skips itself when no C compiler is on PATH.
+
+Known remaining divergences from the interpreter, both narrow: floats needing exponent notation format differently, and the emitted C does not typecheck its operands (`"a" - 1` is nonsense in both, but the interpreter says so).
+
+### The formatter
+
+[fmt.rs](john/blaze/src/fmt.rs) is `blaze fmt`, and it works on the **token
+stream**, not the AST. Both reasons are properties of the language:
+
+1. The lexer `logos::skip`s comments and no AST node can hold one, so an
+   AST printer would delete every comment in the file.
+2. `program_parser` **sorts** top-level items into `Program { classes, functions,
+   statements }`, so printing the AST back would hoist every `def` above every
+   statement.
+
+Working on tokens buys the invariant the module is built around: **the output's
+token stream is identical to the input's.** Blaze is whitespace-insensitive, so
+the token stream *is* the program — reproducing it exactly is a proof that
+formatting cannot change behaviour. `token_stream_is_preserved` checks it over
+every `.bl` file in the repo, and `formatting_is_idempotent` and
+`comments_are_preserved` do the same for the other two obligations.
+
+**Line breaks are preserved, not chosen.** This is the design decision worth
+knowing. A newline means nothing to the parser, so it is pure authorial intent,
+and there is no statement terminator from which a formatter could re-derive one:
+`async def add(a, b) { return a + b }` stays on one line. What is normalized is
+indentation, inter-token spacing, blank lines (at most one, never against a
+delimiter), trailing whitespace, and the final newline. Idempotence follows —
+the output's line structure is the input's.
+
+For the same reason, **a gap of two or more spaces survives** at a normalized
+width of two. With no terminator, that gap is the only thing separating two
+statements on one line (`global n  n = n + 1`), and collapsing it would leave the
+reader nothing.
+
+Four token-level judgements have no syntactic marker and are decided by position;
+each has a test:
+
+- **`{` opens a block or a dict/set literal**, and they want opposite spacing
+  (`{ return 1 }` against `{1: 2}`). A literal appears where a value is expected,
+  a block where one has just finished (`while x {`) or after `else`/`try`/
+  `finally`. Wrong only for a dict as the else-arm of a ternary.
+- **`=` is an assignment or a keyword argument**, decided by whether the innermost
+  open delimiter is a paren: `f(key=neg)` and `def f(n=1)` against `x = 1`.
+  Python's rule, and the reason the delimiter stack exists.
+- **`:` separates a key or bounds a slice**, likewise from the innermost
+  delimiter: `{1: 2}` against `xs[1:2]`.
+- **`who (str)` is an annotation, not a call.** Nothing distinguishes it from
+  `print (1)`, so a `(` whose contents are type-shaped keeps whatever spacing the
+  author gave it and every other `(` is closed up.
+
+It **refuses** rather than guessing: input it cannot lex, and — checked in
+`main::run_fmt`, and only for a file that would actually change — input that does
+not parse.
+
+Two things it has to handle that the rest of the pipeline never noticed, because
+every other caller filters lexer errors out before parsing: a **UTF-8 BOM** (two
+files in `tests/` carry one) and **`\r`**, which was missing from the lexer's
+whitespace class entirely. CRLF sources therefore produced an error token per
+line, invisibly. The line ending written back is whichever the file mostly used,
+so a CRLF checkout does not come back as an LF diff.
+
+`blaze fmt --check tests` runs in CI. A generated corpus must therefore be
+generated already-formatted — see `tests/tools/gen_callbacks.py`.
+
+### `match` and patterns
+
+`match subject { case p { .. } ... }`. Both words are **hard keywords**, not
+Python's soft ones — deciding between a keyword and an identifier from context is
+expensive under chumsky's backtracking — so `match` and `case` are no longer
+available as variable names.
+
+`ast::Pattern` is a **closed grammar**, deliberately not a reuse of `Expr`. A
+pattern is tested and destructured, not evaluated, so `case x` *binds* rather than
+comparing against a variable called `x`; sharing the expression parser would have
+made that distinction invisible. Supported: literals, capture, `_`, sequence
+(with one `...rest` at any position), mapping, class, `|`, `as`, and a guard.
+
+Compilation is jump-threading, not a new control structure. The subject goes into
+a temp slot — evaluated **once**, so a side effect cannot happen per-`case` — and
+`compile_pattern` emits test-and-bind code, pushing each placeholder jump onto a
+`fails` list that the arm patches to the next `case`.
+
+`Instruction::MatchTest(MatchOp)` is the one addition: five checks behind a small
+operand rather than five instructions, pushing a bool so the existing
+`JumpIfFalse` branches and `optimize_bytecode` needs no new arm. Every test is
+**non-raising** — a pattern that does not apply must fall through, which is why
+`Len` and `GetProperty` cannot be used for them.
+
+Four rules:
+
+1. **Bindings are written as they match, not staged.** That is what lets a guard
+   read them, and it means a half-matched arm can leave a name bound although its
+   body never ran. Python behaves the same way.
+2. **A trailing comma is what separates `(p)` from `(p,)`**, exactly as for tuple
+   *expressions*. Collapsing them turned `(a,)` into a bare capture, which matched
+   everything.
+3. **`...rest` always binds a list**, even from a tuple — `Instruction::ToList`
+   after the slice, because a slice preserves the container type and CPython's
+   `*rest` does not.
+4. **`true`, `false`, and `nil` match by identity**, via `MatchOp::Singleton`.
+   Python's rule for those three literals, and it matters now that `1 == true`:
+   `case true` must still not match `1`.
+
+Divergences from Python, both deliberate: class patterns are **keyword-only**
+(there is no `__match_args__`, so `Point(a, b)` has no field order to bind
+positionally), and there is no exhaustiveness or unreachability checking — a
+`match` with no matching arm simply does nothing, as Python's does.
+
+The typechecker raises **hard** errors for a non-constant mapping key, `|`
+alternatives that bind different names, and a name bound twice. Same reasoning as
+the decorator rejections: the program says something the compiler cannot honour,
+and quietly doing something else is the failure worth an error.
+
+`tests/cases/match_cpython.bl` is generated by `tests/tools/gen_match.py`, which
+applies **every** pattern to **every** subject — 1394 pairs — and records
+CPython's answer. That is what found the bool/number bug below, and three of the
+four rules above.
+
+### async/await and the `aio` event loop
+
+`async def` and `await` needed almost nothing new from the interpreter. **A
+coroutine is a suspended frame** — the same `GenState` a generator uses — and
+`await e` compiles to the same `Instruction::Yield`. What was missing was only a
+*driver*, and [aio.rs](john/blaze/src/aio.rs) is that and nothing more.
+
+The protocol is small: a coroutine yields a **request**, and the loop sends back
+an answer. A coroutine → run it as a child task, send its result. An
+`aio.sleep(s)` marker → block until then, send nil. A task handle from
+`aio.spawn` → wait for it. An `aio.gather` marker → wait for all, send a list.
+The markers are ordinary objects, so no `Value` variant was needed for them.
+
+**Named `aio`, not `async`**: `async` is a keyword now, so `import async` would
+not parse.
+
+Four things worth knowing:
+
+1. **`Value::Coroutine` exists only to keep the two apart.** It wraps the same
+   `Rc<RefCell<GenState>>` a generator does. Without the distinct type a
+   coroutine would be iterable and a generator awaitable, and both would silently
+   half-work.
+2. **`await` outside an `async def` is a hard error**, and so is `yield` inside
+   one. Not pedantry: `await` emits the same `Yield`, so an unchecked one would
+   quietly make its function a *generator* — calling it would hand back a
+   generator instead of running it. The scanner in typechecker.rs is
+   **exhaustive on purpose, with no `_` arm**, so a new `Expr` variant fails to
+   compile until someone decides what it does. There are no async generators.
+3. **`is_async` is read off the declaration, not the emitted code** — the
+   opposite of `is_generator`. An `async def` with no `await` is still a
+   coroutine, and `await` and `yield` emit the same instruction, so the
+   instructions cannot tell them apart.
+4. **A task's failure is raised at the `await` waiting for it**, so a `try`
+   around an `await` behaves like one around a call. If nobody was waiting it
+   comes out of `aio.run`. `pending_error` is cleared before each resume, because
+   it carries a thrown value only for a `throw` — a leftover from an earlier task
+   would otherwise be re-raised as if this one had thrown it. An internal failure
+   becomes the same structured `Error` it would anywhere else, so `e.kind` works.
+
+Concurrency is cooperative and single-threaded, like asyncio's: a task runs until
+it awaits, nothing preempts it, and a task that never awaits starves the others.
+`thread.spawn` remains the way to use another core.
+
+### Arbitrary-precision integers
+
+An `i64` that overflows **promotes** rather than raising. `Value::BigInt(Rc<BigInt>)`
+holds the result, from `num-bigint` — pure Rust, so the `--no-default-features`
+build still needs no C toolchain.
+
+**The invariant everything rests on: a `BigInt` never holds a value that fits in
+an `i64`.** `Value::integer` is the only constructor and demotes whenever it can.
+Two spellings of the same number would make `==` answer differently depending on
+how each side was computed, and would strand a dict entry under a key no lookup
+could find. Three unit tests pin it; keep them.
+
+Consequences worth knowing:
+
+- **The `i64` fast path is untouched.** `numeric_binop`'s `int_op` returns
+  `Ok(None)` for "overflowed, redo this wide" — `Err` stays for a real failure
+  like division by zero — so the cost is one predictable branch on a `checked_*`
+  that almost never trips. Measured against the previous commit: fib(25) 232 ms
+  both ways, a 3M-iteration arithmetic loop 2294 vs 2299 ms.
+- **`numeric_pair` is the only place the numeric types meet**, so equality,
+  ordering, and arithmetic cannot disagree.
+- **A `Big` key can equal an integral `Float`**, and then must hash alike. The
+  comparison is exact (`float_eq_bigint`), because rounding the integer to `f64`
+  first would call `2^64` and `2^64 + 1` the same number.
+- **`type()` says `"int"` for both.** The promotion is an implementation detail.
+- The **lexer keeps a literal's text** and the parser decides its precision;
+  it used to reject an over-large literal outright.
+
+Deliberately refused, each with an error that says why: `range` bounds (a `Range`
+is three `i64`s, which is what makes `range(10_000_000)` allocate nothing), a
+`**` exponent past `u32` (the result would exhaust memory, not merely be slow),
+and an index (it *is* an integer, so "must be integer" would be the wrong
+complaint). `math` rounds to `f64` and errors only past ~1.8e308.
+
+`json` now round-trips a huge integer exactly, via serde_json's
+`arbitrary_precision` feature. It wrote `null` before this, then — once it had a
+number to write — rounded it through an `f64`. Both were silent.
+
+`tests/tools/gen_bigints.py` generates 94 CPython-checked expressions, most of
+them sitting exactly on the promotion boundary.
+
+### Float formatting follows Python's thresholds
+
+`format_float` switches to exponent notation once the decimal exponent leaves
+`-4..16`, and writes it Python's way (`1e+30`, `1e-07`). Rust's `Display` never
+switches, so `1e30` printed as a thirty-one digit string and `1e-5` as
+`0.00001`. This was a real divergence, not only a C-backend one.
+
+### A bool is a number
+
+`true` is the integer 1 and `false` is 0, throughout: equality, ordering, and
+arithmetic. `numeric_pair` in vm.rs is the single place the three numeric types
+meet, so the three cannot drift apart again.
+
+This was **already true of `Key`** and only of `Key` — `1`, `1.0`, and `true` have
+always been one dict key. Everywhere else a bool was unrelated to a number, so
+`{1: "a", true: "b"}` was a single entry while `1 == true` was false, and
+`1 in {true}` disagreed with `1 in [true]` (a set goes through `Key`, a list
+through `PartialEq`). `key_tests::value_equality_agrees_with_key_equality` pins
+the two together; keep it.
+
+`is` is deliberately **not** affected: identity implies the same type, so
+`1 is true` is false. `is_identical` says so explicitly rather than falling
+through to `==`, because that fallthrough is what would make the two operators
+mean the same thing.
+
+### Dict keys: `instructions::Key`
+
+`Value::Dict` is `HashMap<Key, Value>`, not `HashMap<String, Value>`. `Value` cannot
+be a key itself — it holds an `f64` (neither `Eq` nor `Hash`) and `Rc<RefCell<..>>`
+containers, whose contents can change after insertion and would strand an entry under
+a hash that no longer matches. `Key` is the closed set of immutable hashable shapes:
+`Nil`, `Int`, `Bool`, `Float(u64 bits)`, `Str`, and `Tuple(Vec<Key>)`. Anything else
+is rejected, as Python rejects it — `Key::of` returns `unhashable type: list`.
+
+**Object fields are `Key::Str`.** Objects and dicts share one representation, so they
+also share one GC registry (`ALLOCATED_DICTS`). Splitting them would mean a second
+registry, and a missed root in `gc_collect` is a silent bug.
+
+Three rules, each of which a test enforces:
+
+1. **`PartialEq` and `Hash` are hand-written and must agree.** `Int`, `Bool`, and an
+   integral `Float` all compare equal and must therefore hash identically — Python
+   makes `1`, `1.0`, and `true` one key. Breaking the agreement does not fail loudly;
+   it strands an entry where no lookup will find it. `instructions::key_tests` checks
+   the pairing exhaustively.
+2. **An integral float keeps the `Float` variant** rather than folding into `Int`. It
+   has to: a `HashMap` retains the *first* key inserted and replaces only the value,
+   so `{1.0: "a", 1: "b"}` must still print `{1.0: "b"}`, as CPython does. Unification
+   belongs in `Eq`/`Hash`, not in the projection.
+3. **NaN compares equal to itself when the bits match.** Numeric equality would say
+   `NaN != NaN`, breaking the reflexivity a `HashMap` relies on, and the entry could
+   never be read back.
+
+`Key::from_owned` is the moving constructor. Every dict instruction pops its index off
+the stack and therefore owns it; using `Key::of` there instead costs a heap allocation
+per lookup, measured at 7% on a tight `d["k"]` loop. `dict_from_strings` goes the other
+way, for the places that are string-keyed by construction — stdlib module namespaces,
+JSON objects, a module's globals.
+
+`Ord` exists only so dict output is deterministic (a `HashMap` has no order and golden
+tests need one). It groups by type — nil, numbers, strings, tuples — and compares
+numbers numerically rather than by bit pattern.
+
+Measured cost of all this versus the string-keyed version: **+3.9%** on a tight
+string-keyed dict loop, **+1.6%** on property access. Worth it to have the feature at
+all, but do not add per-lookup work casually.
+
+### Sets
+
+`Value::Set` is `Rc<RefCell<HashSet<Key>>>` — reference semantics and in-place
+mutation like Python's, and membership is a hash lookup rather than the linear scan
+over a `Vec<Value>` it used to be.
+
+Storing `Key` rather than `Value` has a second consequence worth knowing: a `Key`
+can only contain other `Key`s, so **a set can never hold a reference back to a
+container.** Sets therefore cannot form a cycle, need no entry in
+`ALLOCATED_DICTS`/`ALLOCATED_LISTS`, and are deliberately absent from
+`gc_collect`'s `mark`. They are also the one container `format_value` needs no
+cycle guard for.
+
+Three places commit to an order Python leaves unspecified — display, iteration
+(`sequence_items`), and `pop`, which takes the smallest element. All sorted, for the
+same reason dict keys are: a language with golden tests cannot have output that
+varies between runs.
+
+`|`, `&`, `-`, and `^` are the set algebra when *either* operand is a set, and
+`<=`/`<`/`>=`/`>` are subset and superset. Those comparisons cannot go through
+`compare_values`: sets are only partially ordered, so `{1}` and `{2}` are neither
+equal nor is one less than the other, and an `Ordering` has no way to say so —
+`set_relation` handles them instead. The methods accept any iterable
+(`a.union([1, 2])`), the operators require two sets, matching Python.
+
+### Value representation
+
+`Value::Str` holds the **cooked** string — no surrounding quotes. `cook_string` in
+[lexer.rs](john/blaze/src/lexer.rs) is the single place delimiters are stripped and
+escapes (`\n`, `\t`, `\r`, `\0`, `\\`, `\"`) are resolved; an unrecognized escape keeps
+its backslash, as in Python. Do not re-add `trim_matches('"')` anywhere — an earlier
+design stored the quotes inline and required ~44 such calls.
+
+`Value::List` is `Rc<RefCell<Vec<Value>>>`, giving lists **reference semantics** like
+Python: `b = a` aliases, and in-place mutation through `append`/`pop`/`xs[i] = v` is
+visible through every binding. Build them with `Value::new_list`. `Tuple` and `Set` are
+still plain `Vec<Value>` (immutable by construction).
+
+`Value::Nil` is the unit value. Every function returns something — the compiler appends
+`Push(Nil); Return` to each function and method body — so a caller can always pop
+exactly one value.
+
+`format_value` guards against cycles with a thread-local set of the container
+addresses currently being rendered, so a structure containing itself prints
+`[...]` or `{...}` as CPython does. Without it, `d["self"] = d; print(d)` recursed
+until the stack overflowed and **aborted the process** — not a catchable error.
+`RenderGuard` pops on `Drop`, because a leaked entry would make a later,
+unrelated print elide a container that is not recursive at all.
+
+Use `format_value(v, nested)` in [instructions.rs](john/blaze/src/instructions.rs) for
+any user-facing rendering; it is what `print` and `str()` both call. Dict keys are
+sorted there so output is deterministic.
+
+### Bytecode layout and the `spans` parallel array
+
+`compile_to_bytecode` lays instructions out as: global statements → `Halt` → each function body → `Return` → each class method body → `Return`. Functions and methods are recorded as *start indices* into the same flat vector (`functions: HashMap<String, usize>`); methods are keyed `"ClassName.methodName"`.
+
+`instructions` and `instruction_spans` are **parallel arrays** — every `program.push(...)` must be matched by a `spans.push(...)`, because the VM's traceback builder indexes spans by `pc`. `optimize_bytecode` (a peephole pass that deletes `Push;Pop` and `Load;Pop` pairs) rebuilds both arrays and then rewrites every `Jump`/`JumpIfFalse`/`JumpIfTrue`/`SetupTry` target, plus all function and method start indices, through an `index_map`.
+
+Two rules when touching that pass:
+
+1. Any new jump-carrying instruction must be added to the rewrite `match`, or its target will dangle.
+2. The pass first collects every jump target into a `HashSet` and refuses to delete a pair that contains one. Without this, removing a `Push;Pop` that a jump lands on silently relocates the landing site — which leaks the operand of a short-circuited `and`/`or`.
+
+### Names, scoping, and calls
+
+[resolver.rs](john/blaze/src/resolver.rs) runs before codegen and assigns every
+function-local a **slot index**. The rule matches Python: a name assigned anywhere in a
+function body is local to it unless it appears in a `global` declaration.
+
+Two storage classes, and the compiler picks between them via `compiler::Scope`:
+
+- **Function locals** → `Frame::slots: Vec<Value>`, reached by `LoadLocal(u16)` /
+  `StoreLocal(u16)`. Parameters occupy slots `0..params.len()` (then the vararg), so
+  `bind_arguments` fills them positionally.
+- **Module-level bindings** → `VM::globals`, reached by `LoadGlobal(name)` /
+  `StoreGlobal(name)`. Module level stays name-keyed on purpose: `import` enumerates a
+  module's globals by name, and the REPL adds bindings one statement at a time.
+
+Compiler temporaries (the `for` counter, the saved middle operand of `a < b < c`) come
+from `Scope::temp`, which allocates an *unnamed* slot inside a function — so it can
+never collide with user code — and falls back to a reserved name at module level.
+
+`global x` is resolved entirely at compile time: the resolver simply withholds a slot,
+so assignments emit `StoreGlobal`. `Instruction::DeclareGlobal` is now a runtime no-op.
+
+**If you add a new root for values, add it to `gc_collect`.** Moving globals out of
+`frames[0]` briefly made every global dict collectable, because the mark phase still
+only walked frames and the stack. A unit test caught it; keep that test.
+
+A user function loads as
+`Value::Str(name)`, and `CallDynamic` dispatches on the callee's variant:
+`NativeFunction` (Rust fn pointer), `NativeVm` (a builtin that needs the VM),
+`BoundNative` (a builtin with its receiver bound), `BoundMethod` (injects the
+receiver into the first parameter — `self` is positional), `Closure`, or
+`Value::Function` (a name looked up in `self.functions`). Anything else reports
+`'<type>' object is not callable`.
+
+### Properties and method decorators
+
+Classes are built **entirely at compile time** — `program.classes` holds finished
+`Value::Class`es — so there is no runtime step in which a decorator could run. That
+single fact decides what is possible: only *declarative* decorators, the ones that
+change how a method is *reached* rather than wrapping it.
+
+Four are supported: `@property`, `@<name>.setter`, `@staticmethod`, `@classmethod`.
+`classify_method_decorator` in compiler.rs is the one place their shapes are
+spelled out, so the typechecker's rejection and the compiler's marking cannot
+drift. Anything else is a **hard typechecker error**, not a silent no-op: a dropped
+decorator changes what the program means with no diagnostic, which is the failure
+mode the C backend had before it learned to refuse what it could not lower.
+
+`@memoize` is the instructive case. Applying it lazily on each attribute access
+*would* run, but the memoizer would get a fresh cache every time — so it is refused
+rather than done subtly wrongly.
+
+Mechanics:
+
+- `CompiledProgram::method_kinds` maps a **mangled** name to its `MethodKind`, so
+  `find_method`'s result can be classified after the MRO walk. Inheritance therefore
+  works for free.
+- A setter is registered as `Class.area#setter`. `#` starts a comment in Blaze, so no
+  source identifier can contain it — that is what stops the setter colliding with the
+  getter it shares a name with.
+- **`SetProperty` must check for a property before storing a field.** `GetProperty`
+  looks at fields *first*, so writing a field named like a property would shadow the
+  getter permanently. A property with no setter therefore raises rather than
+  silently becoming a field.
+- `@classmethod` binds through `Value::BoundClassMethod(class, mangled)`, carrying
+  the *receiver's actual* class so a subclass's classmethod constructs the subclass.
+  The class value is looked up in globals when called, where classes live for the
+  whole run.
+- **A `Value::Class` is callable**, so `Rect(3, 4)` works alongside `new Rect(3, 4)`.
+  That is not sugar for its own sake: `cls(...)` is the entire reason to have a
+  classmethod, and a class reached as a value has no `new` keyword to attach.
+  `new_instance` holds the field-seeding both paths share — a missed base class means
+  a field quietly absent, and a missed `deep_copy` means instances sharing a mutable
+  default.
+
+Absent: a decorator that wraps a method, and `@property` on anything but a method.
+
+### Iteration
+
+`for` compiles to two instructions and nothing else:
+
+```
+<iterable>; GetIter; StoreLocal iter
+start:  LoadLocal iter; ForIter(end); StoreLocal loop_var
+        <body>
+        Jump start
+end:
+```
+
+`GetIter` is Python's `iter()`; `ForIter` either pushes the next value or jumps to
+the loop exit. The iterator carries its own position, which has three consequences
+worth knowing:
+
+1. **It is 2× faster than what it replaced.** The old `for` was an index loop that
+   re-ran `Len`, `Lt`, `JumpIfFalse`, two loads, `Index`, and a four-instruction
+   counter bump every step — about fourteen instructions of overhead against
+   `ForIter`'s one. Measured: a 2M-iteration `for` went 1772 ms → 820 ms, a 10M
+   range 8384 ms → 3532 ms.
+2. **`continue` jumps to the loop head.** There is no counter to bump, so the
+   hazard the old loop had — patching `continue` to the head skipped the increment
+   and hung — cannot recur.
+3. **A partly-consumed iterator resumes.** `next(it)` then `for x in it` picks up
+   where it stopped, and `iter(it)` is `it`, as in Python.
+
+The iterator is parked in a slot rather than left on the stack, so `break` cannot
+walk out of the loop leaving an orphan operand.
+
+`VM::make_iterator` decides the protocol, and the order is the protocol:
+`__iter__` (called **once** — the usual `return self` means re-deriving an iterator
+from its result never terminates), then `__next__`, then the `__len__`/`__getitem__`
+pair Blaze required before this existed. Old classes keep working; new ones can use
+Python's. Exhaustion travels as an exception: `throw StopIteration`, where
+`StopIteration` is a pre-made error value in globals, because Blaze has no exception
+hierarchy to subclass.
+
+Two rules:
+
+- **`Value::Iterator` is a GC root.** A live loop holds its sequence only through
+  the iterator, so a missing arm in `mark` clears the list mid-iteration — a silent
+  wrong answer, not a crash. There is a unit test; keep it.
+- **Never hold the iterator's `RefCell` borrow across a callback.** `__next__` is
+  arbitrary Blaze code and may touch the same iterator. `advance_iterator` decides
+  what kind of step to take while borrowed and performs it after releasing.
+
+### Generators
+
+A function whose body contains `yield` does not run when called: it builds a
+`Value::Generator` holding the frame. `is_generator` is read off the *emitted code*
+(`instructions[body_start..].iter().any(|i| matches!(i, Instruction::Yield))`) rather
+than by walking the AST — a nested `def` is compiled out-of-line through `pending`,
+so its `yield` lands outside the range and cannot make the enclosing function a
+generator by mistake.
+
+Suspending is cheap because frames were already heap-allocated: `Instruction::Yield`
+**pops its own frame** and stashes it in `VM::suspended`, alongside the yielded value
+in `VM::yielded`. That choice is deliberate — popping the frame means the dispatch
+loop's existing "have we unwound to `base_depth`?" check ends the run, so no
+per-instruction flag is needed. The first attempt used one and cost 7%.
+
+`GenState` holds the frame **and its own slice of the operand stack**, because a
+`yield` can suspend part-way through an expression (`total + (yield total) * 10`) and
+those operands must come back. `resume_generator` splices that slice onto
+`self.stack`, pushes the frame, runs to the next `Yield` or `Return`, and takes back
+everything above the base.
+
+`yield` is an expression, so `x = yield v` binds whatever `send(gen, x)` passes in;
+plain iteration sends nil. The operand is **required** — Blaze ignores newlines, so a
+bare `yield` would swallow the next statement. Write `yield nil`.
+
+Four rules:
+
+1. **A suspended generator is a GC root of its own kind.** Its frame is not on the
+   frame stack, which is all the collector walks, so `mark_generator` walks the
+   frame's slots, cells, captures, pending return, and saved operands. Without it,
+   every local of every suspended generator is collectable — a silent wrong answer.
+   The `seen` insert on the `GenState` pointer is the cycle guard: a generator can
+   reach itself through one of its own locals.
+2. **`running` guards re-entry.** `def g() { yield next(me) }` where `me` is `g`'s own
+   generator would otherwise resume a frame already on the frame stack and corrupt
+   its slots.
+3. **Every AST-walking pass needs the `Yield` arm, including the resolver's.** A
+   variable referenced *only* inside a `yield` was invisible to
+   `collect_expr_names`, so capture analysis called it a global and a generator
+   closure lost it. The failure surfaced far from the cause.
+4. **A finished generator is inert, not an error.** Iterating one twice yields nothing
+   the second time, as in Python. A body that raises is finished too.
+
+The protocol is complete: `gen.send(v)`, `gen.throw(e)`, `gen.close()`, and
+`yield from`. They resolve through `callbacks::method_for`, which maps a receiver
+type plus a name to a def — the same route `xs.sort` takes — because Blaze cannot
+attach methods to a built-in type. `send(gen, v)` also exists as a free function;
+**`throw` cannot**, since it is a statement keyword, which is why the parser now
+accepts a keyword after a `.`.
+
+`gen.throw` and `gen.close` share `resume_with`, which takes a `Resume::Send` or a
+`Resume::Throw`. A throw resumes into a *raise* rather than into the body's code:
+`VM::throwing` holds the message, and the dispatch loop's first act is to take it
+and return `Err`. That reuses the existing unwinding — find a handler, respect
+`base_depth`, build the traceback — rather than growing a second copy of it that
+would drift. `close()` is `throw(GeneratorExit)` plus the rule that a body which
+catches it and yields again is an error.
+
+**A suspended generator's `try` handlers travel with it.** `try_handlers` is a
+stack on the VM, so a generator suspended inside a `try` used to leave its entry
+on top — where the next error *anywhere in the program* found it and unwound into
+a `catch` belonging to a frame that was not running, executing that clause against
+the caller's slots. `GenState.handlers` holds them instead, with frame and stack
+depths stored **relative** to the generator's base, since a later resume happens at
+a different depth.
+
+`yield from` is not sugar for `for v in inner { yield v }`, which is how delegation
+used to be spelled: a loop has nowhere to route a sent value through to the inner
+generator, and no way to see what it *returned*. It compiles to a loop around
+`SendIter` + `Yield`, and `GenState.returned` is where a finished body's return
+value is kept so `x = yield from g()` can bind it.
+
+### Builtins that call back into the VM
+
+`sorted(xs, key=f)`, `map`, `filter`, `reduce`, and `min`/`max` with a `key` live in
+**[callbacks.rs](john/blaze/src/callbacks.rs)**, separately from the other builtins,
+because they need something the ordinary shape cannot give them. A
+`Value::NativeFunction` is `fn(Vec<Value>) -> Result<Value, String>` — a flat vector of
+values and no handle on the interpreter — so a builtin holding a Blaze function has no
+way to *invoke* it. The older workaround for the same wall does not generalise:
+`dispatch_dunder` returns a jump target, which works only when the callback's value
+is the entire answer.
+
+`print` and `str` are here too, for the same reason — rendering a user class means
+running its `__str__`. They used to be `NativeFunction`s that the *compiler*
+special-cased, wrapping each argument in a dedicated `Instruction::Str`. That
+reached only a value at the top level (never one nested in a list) and only a call
+spelled literally (never `map(str, xs)`). Both are gone, and so is the
+instruction — which also made printing **11% faster**, since each argument no
+longer allocates a `Value::Str` before `print` sees it.
+
+`Value::NativeVm(&'static NativeVmDef, Option<Rc<Value>>)` is the shape that does work.
+It receives `&mut VM` and reaches Blaze code through `VM::call_value`; the `Option` is
+the receiver when it was reached as a method, mirroring `BoundNative`. The def carries
+**parameter names**, which is what makes `key=` and `reverse=` bind — a nameless builtin
+still refuses keywords.
+
+Five rules, each of which cost something to learn:
+
+1. **`return Ok(())` inside the dispatch closure does not leave the loop.** Every arm of
+   `run_until`'s `match` runs inside a closure, so returning from it means "done with
+   this instruction". `Return` and `Halt` need to leave the *loop*, and the depth check
+   after the closure is what lets them — both shrink the frame stack to `base_depth`,
+   and error unwinding never truncates below it. Getting this wrong is silent: execution
+   falls through to the trailing `Push(Nil); Return` the compiler appends to every body,
+   so a callback's real value comes back as `nil` with no error anywhere.
+2. **The interpreter runs on its own 64 MB stack** (`on_big_stack` in main.rs). Windows
+   gives `main` 1 MB and `run_until`'s frame is ~145 KB, so **seven** nested re-entries
+   exhausted it and aborted the process — which no `catch` can intercept. `thread.spawn`
+   sets the same size, since a Blaze thread runs a whole VM.
+3. **`MAX_NATIVE_DEPTH` is the inner guard**, turning runaway nesting into a catchable
+   error. Measured with it lifted, the 64 MB stack carries 400–600 levels, so the limit
+   of 64 leaves roughly an eightfold margin. The two numbers are coupled: raising the
+   limit without raising the stack trades an error for an abort.
+4. **Never hold a `RefCell` borrow across `call_value`.** The callback is arbitrary Blaze
+   code and may touch the same container, which panics on the second `borrow_mut` rather
+   than raising. `sort` snapshots the list and releases the borrow first.
+5. **A handler below `base_depth` belongs to the calling run.** Unwinding to it from a
+   nested run would truncate frames that run is still executing, so the error propagates
+   out through the builtin as an ordinary `Err` instead and the outer loop finds the
+   handler itself. `pending_error` is a field, so a thrown value survives the trip.
+
+`sort` follows CPython exactly on all three of its awkward paths, which is worth keeping:
+the list is emptied for the duration, a key function that fails leaves it as it was
+found, and mutating it during the sort installs the sorted result and *then* reports
+`list modified during sort`.
+
+Omitted arguments arrive as `Nil`, so a body reads them positionally — which means an
+explicit `nil` is indistinguishable from an omitted argument. True of every default here
+(`key=nil` means "no key"), but check it before adding a parameter where it matters.
+
+`map`, `filter`, `enumerate`, and `zip` are lazy, and derived `IterState` variants are
+how: each holds its source as a `Value::Iterator` and pulls one element per step.
+`Filtered` is the only one that may pull several. **Each link is a GC root** — a chain
+reaches its ultimate source only through them. `map` and `zip` take several iterables,
+which needed `NativeVmDef` to grow a variadic parameter: a trailing `*name` collects
+the rest, and the fixed parameters ahead of it still bind by keyword. The pack is a
+**tuple, not a list** — a list registers itself with the collector on creation, so
+packing one per call cost 17% on a print loop. `reduce` is a global because there is
+no `functools` to put it in.
+
+### Imports
+
+`Instruction::Import` resolves in order: built-in stdlib module → `./<name>.bl` → `./blaze_packages/<name>.bl` → `./blaze_packages/<name>/<name>.bl` → each entry of the `BLAZE_PATH` env var (`;`-separated on Windows). A `.bl` module is compiled, run in a **throwaway child VM** to collect its globals, and then its instruction vector is appended to the host VM's with all function indices offset and re-registered under `"<module>.<fn>"`. The module's globals become a `Value::Dict` bound to the module name.
+
+### Garbage collection
+
+`Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks from the stack, globals, every frame's slots, and the module cache, then calls `.clear()` on unreachable containers registered in the thread-local `ALLOCATED_DICTS` and `ALLOCATED_LISTS` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.
+
+All dict/object/list allocation must go through `Value::new_dict` / `Value::new_object` / `Value::new_list` — the registries are the collector's only view of the heap.
+
+**Collection is triggered by allocation, not by step count.** Every 1024 steps the VM compares the registered container count (`VM::heap_size`, dicts plus lists) against `self.next_gc`, and only collects when it is exceeded; the threshold is then reset to twice the surviving count (floor `GC_MIN_THRESHOLD`). Two rules follow:
+
+1. **Never mark by cloning.** Marking walks `&Value` and inserts pointers into a `HashSet`; the set doubles as the cycle guard, so a self-referential list terminates.
+2. **Never trigger collection on step count alone.** The original code did both — cloning every root each pass *and* collecting every 1000 steps — which made building an `n`-element list O(n²). A 200k-element list took 88 seconds; it now takes 0.5. There are golden (`tests/cases/gc.bl`) and unit tests covering both the cycle-clearing behaviour and the self-referential-list guard.
+
+### Standard library
+
+Every module in [stdlib.rs](john/blaze/src/stdlib.rs) is a `Value::Dict` of `Value::NativeFunction`s (or `NativeVm`s, where the VM is needed) built by a `load_*()` fn and wired up in `load_module`. Available: `sys`, `math` (complete — all 61 CPython names, verified to <1e-13 relative error; `gamma`/`lgamma`/`erf`/`erfc`/`fsum` are hand-rolled since Rust std lacks them), `fs`, `time`, `random`, `json`, `net`, `thread`, `crypto`, `sqlite`, `ffi`, `process`, `tkinter`, and `aio` (the event loop, in its own [aio.rs](john/blaze/src/aio.rs) rather than stdlib.rs, since it needs the VM).
+
+**The modules are very unevenly built, and that is the main thing to know about the stdlib.** `math` has 61 names; `fs`, `time`, and `random` were brought up to roughly 20, 7, and 8. The rest still have between one and four: `crypto` is `sha256` alone, `process` is `run` alone, `json` is `parse`/`stringify`, `net` is four functions. There is no regex, no csv, no argparse, no logging, and no `collections`.
+
+Three notes on the ones that were filled in:
+
+- `fs` gathers what Python spreads across `os`, `os.path`, `shutil`, and `pathlib`, because Blaze has no submodules. `read_dir` and `walk` sort their results — a directory's order is filesystem-dependent, and a script whose output changes between machines is not reproducible. The path functions (`join`, `basename`, `dirname`, `extension`, `stem`, `absolute`) never touch the disk, so they work on paths that do not exist.
+- `time` is UTC only and has no `strftime`. `time.utc(ts)` returns a dict of fields and `time.iso(ts)` gives ISO 8601; both use Hinnant's civil-date algorithm and are verified against CPython's `datetime` at 15 timestamps including pre-epoch, leap days, and year boundaries. Pre-epoch stamps are negative, so the time of day needs `div_euclid`/`rem_euclid` — plain `%` yields a negative hour.
+- `random` draws everything from one thread-local `StdRng`, so `random.seed(n)` makes a whole run reproducible. That is what lets `tests/cases/time_random.bl` be a golden case at all. Note rand 0.10 renamed the convenience trait to `RngExt`, and it must be imported at *module* scope — a `use` inside `load_random` does not reach the items `entry!` expands into.
+
+The **methods on the primitive types** are separate, in [builtins.rs](john/blaze/src/builtins.rs), and are likewise complete against CPython: 46 of `str`'s 47 (`encode` needs a bytes type), and all 11 each on `list` and `dict`. The module doc lists the handful of deliberate divergences (`maketrans` maps strings not ordinals, `format` is positional-only, `popitem` has no insertion order to honour).
+
+The **cross-type builtins** are split by whether they need the VM. `len`, `sum`, `abs`,
+the conversions are plain `NativeFunction`s registered in `VM::new`; `sorted`, `min`,
+`max`, `map`, `filter`, `reduce`, `any`, `all`, `enumerate`, `zip`, `iter`, `next`,
+`send`, `print`, and `str` are `NativeVm` defs in
+[callbacks.rs](john/blaze/src/callbacks.rs) — the first three take a `key`, the next
+group takes a function outright, and the last two need the VM to run a `__str__`.
+
+Both were verified the same way, and it is the way to verify the next one: generate a corpus, run it under CPython, and diff. `tests/cases/methods_str.out` and `methods_collections.out` **are CPython's output**, not merely what Blaze printed — so `BLESS=1` on those two is only ever correct if the generator was re-run too.
+
+`sys.argv` comes from `stdlib::SCRIPT_ARGS`, a `OnceLock` that `main` fills with everything from the script path onward — so `blaze run x.bl --flag` gives the script `["x.bl", "--flag"]`. It must be set before the VM starts, and both the `run` subcommand and the bare `blaze x.bl` shorthand set it.
+
+Resources that can't be represented as a `Value` (files, sockets, sqlite connections, loaded libraries, GUI widgets) are kept in **thread-local `RefCell<HashMap<i64, T>>` tables with an incrementing counter, and Blaze code holds an opaque `Value::Int` handle**. This pattern recurs in `vm.rs` (`FILES`), `stdlib.rs` (`SOCKETS`, `SQLITE_DBS`, `WINDOWS`/`BUTTONS`/`LABELS`/`TEXT_INPUTS`), and `ffi.rs` (`LIBRARIES`).
+
+Because the tables are thread-*local*, `thread.spawn` cannot share them: it re-lexes and re-compiles `GLOBAL_CODE` from scratch in the new thread and runs the named function in a fresh VM.
+
+[ffi.rs](john/blaze/src/ffi.rs) dispatches by `std::mem::transmute`ing the symbol to a fixed `fn(usize, usize, usize, usize)` (or all-`f64`) signature, padding missing args with zeros. Supported arg/return types are exactly `"int"`, `"float"`, `"string"`; mixing int and float args in one call is not expressible.
+
+### Adding things
+
+- **A new instruction**: `enum Instruction` in [instructions.rs](john/blaze/src/instructions.rs) → emit it in `compiler.rs` (with a matching `spans.push`) → handle it in the `vm.rs` dispatch `match` → if it carries a jump target, add it to `optimize_bytecode`'s rewrite arm → optionally mirror in `codegen.rs`.
+- **A new stdlib function**: add a `dict.insert(name, Value::NativeFunction(|args| ...))` inside the relevant `load_*()`. Remember the quote convention on strings.
+- **A builtin that takes a function, or keyword arguments**: add a `static NativeVmDef`
+  to [callbacks.rs](john/blaze/src/callbacks.rs) with its parameter names, list it in
+  `install`, and — if it is also a method — in `method_for`. Call the callback with
+  `vm.call_value(f, args)`, holding no `RefCell` borrow while you do. A plain
+  `NativeFunction` can do neither.
+- **A newly iterable type**: one arm in `sequence_items`, which every builtin consults;
+  add the matching arm to `VM::make_iterator` if it has no positional access.
+- **New syntax**: token in `lexer.rs` → combinator in `parser.rs` (mind the `.or(...)` ordering in the final `import_stmt.or(try_catch_block).or(assignment).or(...)` chain — `assignment` must precede `set_assignment` and `expr_stmt`) → AST node → compile → execute. **Then teach [fmt.rs](john/blaze/src/fmt.rs) how to space it**: a new token defaults to a space on both sides, which is right for an operator and wrong for a delimiter or a prefix. `ends_value` also needs the arm if the token can end one, or a following `(` will not read as a call.
+
+## Known rough edges
+
+Treat these as pre-existing, not as things you broke:
+
+- The typechecker reports, never blocks: every finding is a warning, so a gap in inference cannot break a working script. It does not know field types — `PropertyAccess` infers `Any` — and has no narrowing, generics, or unions.
+- `@property`, `@<name>.setter`, `@staticmethod`, and `@classmethod` work on methods;
+  a *wrapping* decorator is a hard error there (see above). Decorators on plain and
+  nested functions work as before. You cannot add a method to an existing type. Multiple inheritance works via a C3 MRO (`VM::mro`); a cyclic or inconsistent `extends` degrades to a best-effort order instead of erroring as CPython does. `__str__` **nests**: `print([obj])` runs it, because `format_value` takes a callback for objects (`format_with`) and the VM supplies one that re-enters. `__repr__` is preferred when nested and `__str__` at the top level, each falling back to the other — CPython's nested fallback is the default `<object ...>`, but with one dunder for both positions, falling back is the more useful rule.
+- A bare function name loads as `Value::Function(name)` — its own type, so `type(f)`
+  is `"function"`, a string is not callable however its text reads, and a
+  function is hashable via `Key::Func` (a *different* key from the string of its
+  name; `key_tests` enforces that they cannot collide). Closures work — a nested `def` capturing an enclosing local becomes `Value::Closure`, with shared `Rc<RefCell<Value>>` cells so `nonlocal` mutation is visible to siblings.
+- Keyword arguments work for Blaze-defined functions, methods, and constructors, and
+  for the `NativeVm` builtins in [callbacks.rs](john/blaze/src/callbacks.rs) — but not
+  for a plain `NativeFunction`, which is a bare `fn(Vec<Value>)` with no parameter
+  names to match against. `bind_arguments` binds names to slots for Blaze functions;
+  `NativeVmDef::bind` does the same job for the builtins that carry names.
+- `for` compiles to `GetIter` + `ForIter`, a real iterator protocol. A user class
+  supplies `__iter__`/`__next__` (ending with `throw StopIteration`) or the older
+  `__len__`/`__getitem__` pair, which still works. `Value::Range` stays lazy —
+  stepping one is O(1) arithmetic, so `for i in range(10_000_000)` peaks at 9 MB.
+  **`sequence_items` is the no-VM definition of "iterable"** (lists, tuples, sets,
+  ranges, strings as characters, dicts as keys) and `VM::iterable_to_vec` is the
+  full one, which also drains an iterator or a user object. Builtins needing every
+  element must use the latter, or `sorted(iter(xs))` reports "not iterable".
+- Generators are complete: `yield` (an expression, so `send` works), `yield from`,
+  `gen.send`/`gen.throw`/`gen.close`, lazy and infinite sequences, generator methods
+  and closures.
+- Coroutines are the same machinery with a different driver: `async def` builds a
+  `Value::Coroutine` over the same `GenState`, and the `aio` loop resumes it.
+  `await` outside an `async def` and `yield` inside one are hard errors, so the two
+  cannot be confused; there are no async generators, `async for`, or `async with`.
+- `map`/`filter`/`enumerate`/`zip` are **lazy**, as CPython's are — each is an
+  `IterState` pulling one element from its source, so they chain and they terminate
+  over an infinite generator. They were lists until generators arrived, at which
+  point eagerness became a real defect rather than a simplification. Cost: +12% on
+  `sum(map(f, range(300k)))`, which is the price of laziness working at all.
+  Two consequences: `print(map(...))` shows `<iterator>`, and a lazy iterator
+  raises when *consumed*, not when built.
+- `with expr as name { }` runs `__enter__`/`__exit__`, and closes a file handle (an opaque `Value::Int`) when the value has no protocol. It compiles to the same `SetupTry`/`EndFinally` shape as `try`/`finally`, with `NO_CATCH`.
+- `Instruction::Call` is an `unreachable!()` variant — `CallDynamic` does all the work. (`MakeTuple` and `MakeSet` are *not* dead any more; tuple and set literals emit them.)
+- `blaze compile` writes C but never invokes a C compiler. It covers only a subset of the language — but that subset is now enforced, and verified against the interpreter by a differential test, rather than silently miscompiled. Every construct added since (`match`, `await`, a bignum literal) is named in its rejection list; the C runtime's `Value` holds an `int64_t`, so an arbitrary-precision literal has nowhere to go.
+- Sets and dicts have no positional access, so `make_iterator` flattens them to a
+  list *once* — a dict to its sorted keys. Doing it per step would make iterating an
+  n-element container O(n²). **`for k in d` and `sorted(d)` must agree**, and before
+  both were taught about dicts, iterating one raised `Key not found: 0`.
+- Collection helpers exist in both spellings — `append(xs, v)` and `xs.append(v)` are the same function (see `builtins::install`).
+
+Recently fixed — do not "re-fix" or re-document these as broken:
+
+- `DEBUG: STORE/LOAD` `println!`s in the VM are gone.
+- `a, b = 1, 2` binds every target and swaps correctly. `a, b = xs` destructures a sequence via `Instruction::Unpack`; its arity is checked at *runtime*, since a sequence's length is not known at compile time. Any other arity mismatch is still a parse error.
+- Indexing is bounds-checked via `resolve_index`, supports negative indices, and raises a catchable error instead of panicking.
+- The CLI propagates failure into a non-zero exit code; parse errors print `file:line:col` with a source line via `report_parse_errors`.
+- Constructors run: `Instantiate(class, argc)` pops its args, calls `init` through `find_method` (walking `extends`), and uses `Frame::discard_return` so the object rather than `init`'s return value is the result.
+- Arithmetic and comparison promote int→float via `numeric_pair`/`numeric_binop`; integer arithmetic promotes to arbitrary precision rather than overflowing; `//` and `%` follow Python's sign rules; strings compare lexicographically.
+- `and`/`or` short-circuit via `Dup` + `JumpIfFalse`/`JumpIfTrue` emitted by the compiler; the `And`/`Or` instructions are now dead.
+- Imports are memoized per VM by canonical path, and cycles are reported instead of recursing forever.
+- `print` renders collection contents; floats always show a decimal point via `format_float`.
+- Unary minus, `+=`/`-=`/`*=`/`/=`/`//=`/`%=`/`**=`, `break`/`continue`, and `in`/`not in` all exist.
+- `break`/`continue` are compiled through `LoopCtx` in [compiler.rs](john/blaze/src/compiler.rs): each emits a placeholder `Jump(0)` that the enclosing loop patches. **A `for` loop must patch `continue` to the increment, not the condition** — patching it to the loop head skips the counter bump and hangs.
+- **Leaving a `try` other than by falling out of the bottom** works for all four
+  routes — `return`, `break`, `continue`, and a second `throw` — and each of them
+  was broken in a different way. Two rules hold it together, and
+  `tests/cases/try_control_flow.bl` (CPython-derived) pins every case:
+  1. **A handler is only live while the block that installed it is.** `ClearTry`
+     covers the fallthrough; `perform_return` drops what the frame still owned;
+     and `Loops::handlers_to_clear` counts the blocks a `break` is jumping out of
+     so the compiler can emit one `ExitTry` each. A leaked handler is not a leak
+     in the usual sense — the *next* `throw` anywhere in the program unwinds into
+     a `catch` whose frame is not running, and executes it against whatever frame
+     is. That surfaced as wrong answers, repeated output, and
+     `Local slot 0 out of range` blamed on an unrelated function.
+  2. **Reaching a `catch` does not discharge the `finally`.** The VM pushes a
+     finally-only handler (`NO_CATCH`) back before jumping to the clause, so a
+     `return`/`break`/`throw` from inside it still cleans up; the compiler emits
+     the matching `ClearTry` for the fallthrough path. Before this, the `finally`
+     ran *only* when the clause fell out of its own bottom.
+
+  `Instruction::ExitTry` is what `break`/`continue` emit instead of `ClearTry`. It
+  pops the handler *and* runs the `finally`, resuming at the following
+  instruction — which is the next `ExitTry` or the jump itself, so nested blocks
+  chain inner-first with no target for the compiler to patch.
+- Negative indices work on lists, tuples, and strings, all via `resolve_index`.
+- Tuple literals (`(1, 2)`, `(5,)`, `()`) emit the formerly-dead `MakeTuple`; `(a)` stays plain grouping, distinguished by the trailing comma.
+- Ternary `a if c else b` sits at the lowest expression precedence. Statements starting with `if` are matched by `if_block` earlier in the chain, so there is no ambiguity.
+- Parameter defaults are `const_value`-evaluated at compile time into `FunctionSignature.defaults`, then `deep_copy`'d per call by `bind_arguments` — which is the single place all three call sites (function, method, constructor) bind arguments.
+- Compound assignment is its own AST node, not parser sugar. The compiler uses `Dup`/`Dup2` so `f()[k()] += 1` evaluates `f()` and `k()` exactly once.
+- f-strings lex to `FStringVal` and are expanded by `build_interpolation`, which re-lexes each `{...}` hole and parses it with the standalone `expression_parser()`. That extraction exists *because* of f-strings — `expression_parser` does not depend on `statement_parser`.
+- Method syntax on builtins (`xs.append(1)`, `s.upper()`) resolves in three stages in `GetProperty`. `callbacks::method_for` goes first, so `xs.sort(key=f)` finds the re-entrant version rather than a nameless one that would reject the keyword. **[builtins.rs](john/blaze/src/builtins.rs)** owns every method of `str`, `list`, and `dict` and `builtins::method_for` maps a receiver type plus a name **straight to a fn pointer**, consulted first. Only the cross-type helpers (`len`, `sorted`, `sum`/`min`/`max`, the conversions) fall through to `vm::builtin_method_for`, which still looks the name up among the globals. Either way the result is wrapped as `Value::BoundNative` and `CallDynamic` prepends the receiver, so `xs.append(1)` and `append(xs, 1)` execute identical code — `builtins::install` registers each implementation as a free function too. Dict keys deliberately win over methods.
+
+  **A user's `def` beats a builtin of the same name.** `VM::new` drops any builtin
+  global that a top-level user function shadows, because `LoadGlobal` consults
+  `globals` before the function table. Without it a script defining `add` got the
+  *set* `add` — which is exactly how this was found, in `tests/cases/closures.bl`.
+  A module-level *assignment* still wins over both, since it just writes to
+  `globals`.
+
+  **Do not move the type methods back onto global lookup.** The names now include `count`, `index`, `copy`, and `format`; when dispatch went through the globals, `count = 0` in user code broke every `xs.count(...)` in the program.
+- `Value::Class` carries a fourth field: constant class-level initializers. `Instantiate` seeds each object with `inherited_fields` (base-first) then the class's own, all `deep_copy`'d so instances never share a mutable field. `typechecker::check_class_fields` rejects non-constant initializers — one of the few things the typechecker actually enforces.
+- `global x` compiles to `DeclareGlobal`, which adds the name to `Frame::global_names`; `Store` then redirects to `frames[0]`. Frames at global scope skip the check entirely.
+
+### Parser construction can overflow the stack
+
+The precedence ladder is `.boxed()` at every level. This is not cosmetic: chumsky 0.9
+combinators deep-clone, and without boxing the cloned tree grew large enough that
+*building* the parser overflowed the stack — every program crashed, including
+`print(1)`. If you add a level or another `.clone()` of a ladder rung, keep it boxed.
+
+## Distribution (Windows)
+
+- `src/bin/blazew.rs` is a second binary with `#![windows_subsystem = "windows"]` whose whole job is to re-exec `blaze.exe idle` with `CREATE_NO_WINDOW`, so the GUI launches without a console.
+- `installer/build_installer.ps1` copies `target/release/{blaze,blazew}.exe` + `blaze.ico` next to itself, writes `installer.sed`, and drives `iexpress.exe` to produce `Blaze_Installer.exe`. Run it from `john/blaze/installer/`.
+- `installer/install.ps1` installs to `%LOCALAPPDATA%\Blaze`, appends to the user `PATH`, creates a Start Menu shortcut to `blazew.exe`, and registers the `.bl` file association under `HKCU:\Software\Classes`.
+- `idle.rs` runs the editor buffer by writing `.blaze_idle_temp.bl` to the cwd and shelling out to `current_exe() run <temp>` — the GUI does not embed the VM.
+
+## VS Code extension
+
+`vscode-blaze/` is the single TextMate grammar extension (a near-duplicate
+`vscode-extension/` was merged into it and deleted). It is unpublished. Note the
+language configuration deliberately declares **no** `blockComment` — Blaze only has
+`#` line comments, so offering `/* */` would emit code that fails to lex.
