@@ -934,6 +934,27 @@ fn is_setwise(l: &BlazeType, r: &BlazeType) -> bool {
     (matches!(l, T::Set(_)) || matches!(r, T::Set(_))) && setlike(l) && setlike(r)
 }
 
+/// `sequence * count`, in either order. A bare `Any` on the sequence side is not
+/// enough on its own -- `x * 2` where `x` is unknown should still be read as
+/// arithmetic, so that a genuine mistake is still reported.
+fn is_repetition(l: &BlazeType, r: &BlazeType) -> bool {
+    use BlazeType as T;
+    let sequence = |t: &T| matches!(t, T::Str | T::List(_) | T::Tuple(_));
+    let count = |t: &T| matches!(t, T::Int | T::Bool | T::Any);
+    (sequence(l) && count(r)) || (sequence(r) && count(l))
+}
+
+/// Repetition yields the sequence's own type.
+fn repeated(l: &BlazeType, r: &BlazeType) -> BlazeType {
+    use BlazeType as T;
+    let sequence = |t: &BlazeType| matches!(t, T::Str | T::List(_) | T::Tuple(_));
+    if sequence(l) {
+        l.clone()
+    } else {
+        r.clone()
+    }
+}
+
 /// The element type of a set operation's result, keeping whichever side is
 /// concrete.
 fn set_result(l: &BlazeType, r: &BlazeType) -> BlazeType {
@@ -997,6 +1018,9 @@ fn binary_result(
         // `Any` on either side has to be tolerated: `{1} - set()` is fine, and
         // the return type of a builtin call is not yet inferred.
         Sub if is_setwise(l, r) => set_result(l, r),
+        // `*` is also repetition: `"-" * width`, `[0] * n`. Either order, as in
+        // Python, and the sequence type is what comes back.
+        Mul if is_repetition(l, r) => repeated(l, r),
         Sub | Mul | Div | FloorDiv | Mod | Pow => numeric(out),
         // `|`, `&`, and `^` are the set algebra when either side is a set. The
         // shifts are integer-only whatever the operands.

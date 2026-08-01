@@ -3,9 +3,10 @@
 A scripting language with Python's syntax, implemented in Rust.
 
 Blaze compiles to bytecode and runs on a stack VM, with a second backend that
-transpiles to C. It ships with a batteries-included standard library — filesystem,
-JSON, HTTP, sockets, SQLite, crypto, subprocesses, and C FFI — plus a small GUI
-editor.
+transpiles to C. It ships with a twenty-eight module standard library —
+regex, collections, itertools, datetime, csv, argparse, logging, filesystem,
+JSON, HTTP, sockets, SQLite, crypto, threads, and C FFI — plus a small GUI
+editor. Half of those modules are written in Blaze itself.
 
 > **Status: early alpha.** Blaze is usable for small scripts, but the language has
 > significant gaps — see [Known limitations](#known-limitations). Semantics may
@@ -69,7 +70,7 @@ TCP sockets stay available either way — only HTTP needs `ureq`.
 | `blaze fmt [--check] <path>...` | Format `.bl` files in place; `--check` only reports |
 | `blaze compile [target] <file>` | Build. Default target is C source — see below |
 | `blaze install <user/repo>` | Fetch a `.bl` file into `./blaze_packages/` |
-| `blaze idle` | Launch the GUI editor (Windows only) |
+| `blaze idle [file]` | Launch the GUI editor, optionally on a file (Windows only) |
 | `blaze version` | Print the version |
 
 All commands exit non-zero on failure.
@@ -494,25 +495,39 @@ Free functions: `print`, `input`, `len`, `range`, `str`, `int`, `float`, `bool`,
 
 ### Standard library
 
-`sys`, `math`, `fs`, `time`, `random`, `json`, `net`, `thread`, `crypto`,
-`sqlite`, `ffi`, `process`, and `tkinter` (Windows GUI).
+Twenty-eight modules, in two kinds. **Native** ones are Rust, for anything that
+touches the OS; **embedded** ones are written in Blaze and compiled into the
+binary, for anything that is pure logic. Both are imported the same way and you
+cannot tell them apart from a script.
 
-They are **unevenly built**, and it is worth knowing which is which before you
-plan around them:
-
-| Module | State |
+| Module | What it gives you |
 | --- | --- |
 | `math` | complete — all 61 CPython names |
-| `fs` | files, directories, and paths — read/write/append, copy/move, walk, join/basename/dirname/extension/stem/absolute |
-| `sys` | argv, env, platform, cwd, exit, eprint |
-| `random` | seedable: random, randint, randrange, uniform, choice, shuffle, sample |
-| `time` | time, time_ns, monotonic, sleep, and UTC date fields + ISO 8601 |
-| `json` | parse and stringify |
-| `net`, `sqlite`, `ffi`, `thread` | 2–4 functions each |
-| `crypto`, `process` | one function each |
+| `regex` | test, find, find_all, captures, replace, split, count, escape, named groups |
+| `fs` | read/write/append, bytes, copy/move/rename/touch, walk, **glob**, temp paths, path arithmetic |
+| `collections` | Deque, Counter, DefaultDict, OrderedDict, namedtuple, group_by |
+| `itertools` | count, cycle, chain, islice, takewhile, accumulate, product, permutations, combinations, groupby, batched |
+| `functools` | partial, cache, lru_cache, compose, pipe, complement, fixpoint |
+| `datetime` | calendar arithmetic, month/year addition, strftime subset, ISO parsing, durations |
+| `statistics` | mean, median, mode, variance, stdev, quantiles, correlation, linear_regression |
+| `csv` | RFC 4180 parsing and writing, including quoted newlines; dict rows |
+| `urllib` | quote/unquote, urlencode, parse_qs, urlparse, urljoin |
+| `textwrap` | wrap, fill, shorten, indent, dedent, aligned tables |
+| `argparse` | flags, options, positionals, types, choices, generated `--help` |
+| `logging` | levels to stderr or a file, capture for tests |
+| `crypto` | sha1/224/256/384/512, md5, HMAC, base64, hex, uuid4, random tokens |
+| `thread` | spawn with arguments, join, locks, queues |
+| `net` | HTTP with methods/headers/status, TCP client **and server** |
+| `enum`, `io`, `copy` | named constants and bit flags; StringIO; deepcopy |
+| `sys`, `time`, `random`, `json` | argv/env/exit; UTC clock; seedable RNG; parse/stringify |
+| `sqlite`, `ffi`, `process`, `aio`, `tkinter` | database, C calls, subprocesses, event loop, Windows GUI |
 
-Not present at all: regex, csv, argparse, logging, and a `collections`
-equivalent. `time` is UTC-only and has no `strftime`.
+Still missing: a **bytes type** (so `str.encode`, `struct`, and binary protocols
+are out of reach), an exception hierarchy, `dataclasses`, and TLS for raw
+sockets. `time` and `datetime` are UTC-only.
+
+Modules written in Blaze live in [blaze/src/bl/](blaze/src/bl/) and are worth
+reading if you want to see what the language looks like in anger.
 
 Scripts receive their own arguments, so command-line tools are writable:
 
@@ -658,6 +673,17 @@ with no matching arm does nothing; there is no exhaustiveness checking.
 
 Blaze is early and these are real. They are being worked on in roughly this order:
 
+- **No bytes type.** Every byte-oriented thing is therefore out of reach or
+  works around it: `str.encode` is the one missing `str` method, `crypto` speaks
+  hex and base64 instead of digests, and `fs.read_bytes` hands back a list of
+  integers. This is the largest remaining hole.
+- **No call-site spread.** `f(*args)` does not parse — a call's argument count is
+  fixed at compile time. Use `apply(f, args)`, which takes the list. (`def
+  f(*rest)` in a parameter list does work.)
+- **A thread sees none of the caller's state.** `thread.spawn` re-compiles the
+  program in the new thread and skips the top-level statements, so pass what it
+  needs as arguments. Those and queued values travel as JSON, so the receiver
+  gets a copy, and a function or object cannot be sent at all.
 - **No way to add a method to an existing type.** You can overload operators on your
   own classes, but not on builtins.
 - **A decorator that *wraps* a method is refused.** `@property`,
@@ -773,6 +799,25 @@ has no basis to overrule.
 `vscode-blaze/` contains a VS Code extension with syntax highlighting and snippets.
 It is not published; install it by copying the directory into your VS Code extensions
 folder.
+
+### IDLE
+
+`blaze idle [file]` opens the bundled editor (Windows only). It is deliberately
+small, but it shares the front of the pipeline rather than approximating it:
+highlighting runs the interpreter's own lexer, and **Format Document** runs
+`blaze fmt`, so neither can disagree with the language.
+
+| | |
+| --- | --- |
+| Run / Stop | `F5` / `Shift+F5`. The script runs on a worker thread, so the editor stays responsive and an infinite loop can be stopped |
+| Format Document | `Shift+Alt+F` |
+| Check Syntax | `Ctrl+Shift+F` — parses without running and puts the caret on the first error |
+| Files | `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`; unsaved changes are confirmed before being discarded |
+| View | Dark and light themes, `Ctrl+=` / `Ctrl+-` / `Ctrl+0` to zoom, `Ctrl+L` to clear output |
+
+Output is coloured by stream — stderr stands out — and each run ends with its exit
+code and elapsed time. Enter carries the previous line's indentation, adding a
+level after `{`.
 
 ## License
 

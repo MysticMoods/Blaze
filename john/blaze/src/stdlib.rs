@@ -7,6 +7,10 @@ use crate::instructions::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::Duration;
 // Only the tkinter widget tables hold `Rc`, and they are Windows-only. Without
 // the gate this is an unused import everywhere else — which is invisible from a
 // Windows box and shows up as a warning in the Linux and macOS CI jobs.
@@ -41,6 +45,128 @@ pub fn unavailable_reason(name: &str) -> Option<&'static str> {
 /// with the script path first. Set by `main` before the VM starts.
 pub static SCRIPT_ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
+/// Standard-library modules written **in Blaze**, compiled into the binary.
+///
+/// The modules below are pure logic — no OS, no FFI — and expressing them in
+/// Blaze rather than Rust costs about a fifth of the code and makes the language
+/// exercise itself: `collections` is where classes, `itertools` where generators,
+/// and `argparse` where dicts and strings all get used the way a user would.
+///
+/// They load through exactly the same path a user's `.bl` module does
+/// (`VM::build_module`), so there is no second module system to keep in step.
+/// Resolution puts them *before* the working directory, so a stray `csv.bl` next
+/// to a script cannot silently replace the real one.
+pub fn embedded_source(name: &str) -> Option<&'static str> {
+    let source = match name {
+        "collections" => include_str!("bl/collections.bl"),
+        "itertools" => include_str!("bl/itertools.bl"),
+        "functools" => include_str!("bl/functools.bl"),
+        "statistics" => include_str!("bl/statistics.bl"),
+        "textwrap" => include_str!("bl/textwrap.bl"),
+        "csv" => include_str!("bl/csv.bl"),
+        "argparse" => include_str!("bl/argparse.bl"),
+        "logging" => include_str!("bl/logging.bl"),
+        "urllib" => include_str!("bl/urllib.bl"),
+        "io" => include_str!("bl/io.bl"),
+        "enum" => include_str!("bl/enum.bl"),
+        "copy" => include_str!("bl/copy.bl"),
+        "datetime" => include_str!("bl/datetime.bl"),
+        _ => return None,
+    };
+    Some(source)
+}
+
+/// Every module name this build can `import`, for diagnostics and for the tests
+/// that check the two lists have not drifted apart.
+pub const NATIVE_MODULES: &[&str] = &[
+    "sys", "math", "time", "random", "fs", "json", "net", "thread", "crypto", "sqlite", "ffi",
+    "process", "aio", "regex", "tkinter",
+];
+
+/// The error for an `import` that resolved to nothing.
+///
+/// It names the standard library rather than only reporting the miss, because
+/// the usual cause is a module that exists under another name -- `aio` for
+/// `async`, `fs` for `os`, `regex` for `re` -- and a bare "not found" leaves the
+/// reader to guess. A near-miss is called out first.
+pub fn module_not_found(name: &str) -> String {
+    let mut available: Vec<&str> = NATIVE_MODULES
+        .iter()
+        .chain(EMBEDDED_MODULES.iter())
+        .copied()
+        .filter(|m| unavailable_reason(m).is_none())
+        .collect();
+    available.sort_unstable();
+
+    // A single edit apart, which catches a typo and the common Python spelling.
+    let close: Vec<&str> = available
+        .iter()
+        .copied()
+        .filter(|m| within_one_edit(m, name))
+        .collect();
+
+    if !close.is_empty() {
+        return format!(
+            "Module not found: {}. Did you mean {}?",
+            name,
+            close.join(" or ")
+        );
+    }
+    // Deliberately *not* the whole list: it is thirty names long and would bury
+    // the one line that matters. The near-miss above is what actually helps.
+    format!(
+        "Module not found: {}. No standard-library module by that name, and no '{}.bl' beside the script or on BLAZE_PATH.",
+        name, name
+    )
+}
+
+/// True when one insertion, deletion, or substitution turns `a` into `b`.
+fn within_one_edit(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+
+    let mut i = 0;
+    let mut j = 0;
+    let mut budget = 1;
+    while i < short.len() && j < long.len() {
+        if short[i] == long[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        if budget == 0 {
+            return false;
+        }
+        budget -= 1;
+        // Same length means a substitution; otherwise the longer one has the
+        // extra character.
+        if short.len() == long.len() {
+            i += 1;
+        }
+        j += 1;
+    }
+    true
+}
+
+pub const EMBEDDED_MODULES: &[&str] = &[
+    "collections",
+    "itertools",
+    "functools",
+    "statistics",
+    "textwrap",
+    "csv",
+    "argparse",
+    "logging",
+    "urllib",
+    "io",
+    "enum",
+    "copy",
+    "datetime",
+];
+
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "sys" => Some(load_sys()),
@@ -58,6 +184,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         "sqlite" => Some(load_sqlite()),
         "ffi" => Some(load_ffi()),
         "process" => Some(load_process()),
+        "regex" => Some(load_regex()),
         // Named `aio` because `async` is a keyword: `import async` would not parse.
         "aio" => Some(crate::aio::load()),
         _ => None,
@@ -1395,6 +1522,125 @@ fn load_fs() -> Value {
         ))
     });
 
+    // Shell-style matching against a *path*, with `*` stopping at a separator
+    // and `**` crossing them. `?` is one character, and a character class works.
+    entry!("glob", |args| {
+        let pattern = match args.first() {
+            Some(Value::Str(p)) => p.clone(),
+            _ => return Err("fs.glob expects (pattern: string)".to_string()),
+        };
+        // The literal prefix decides where to start walking, so `logs/**/*.txt`
+        // does not read the whole disk.
+        let cut = pattern
+            .char_indices()
+            .find(|(_, c)| matches!(c, '*' | '?' | '['))
+            .map(|(i, _)| i)
+            .unwrap_or(pattern.len());
+        let root = match pattern[..cut].rfind(['/', '\\']) {
+            Some(i) => pattern[..i].to_string(),
+            None => ".".to_string(),
+        };
+
+        let mut found = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(if root.is_empty() { "." } else { &root })];
+        while let Some(directory) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let text = path.to_string_lossy().replace('\\', "/");
+                let trimmed = text.strip_prefix("./").unwrap_or(&text).to_string();
+                if path.is_dir() {
+                    stack.push(path);
+                }
+                if glob_matches(&pattern.replace('\\', "/"), &trimmed) {
+                    found.push(Value::Str(trimmed));
+                }
+            }
+        }
+        // Sorted, for the same reason `read_dir` is: a directory's order is
+        // filesystem-dependent, and a script whose output varies by machine is
+        // not reproducible.
+        found.sort_by(|a, b| match (a, b) {
+            (Value::Str(x), Value::Str(y)) => x.cmp(y),
+            _ => std::cmp::Ordering::Equal,
+        });
+        Ok(Value::new_list(found))
+    });
+
+    entry!("rename", |args| {
+        let (Some(Value::Str(from)), Some(Value::Str(to))) = (args.first(), args.get(1)) else {
+            return Err("fs.rename expects (from: string, to: string)".to_string());
+        };
+        std::fs::rename(from, to).map_err(|e| format!("fs.rename: {}", e))?;
+        Ok(Value::Nil)
+    });
+
+    // Create the file if it is missing, leaving an existing one untouched.
+    entry!("touch", |args| {
+        let Some(Value::Str(path)) = args.first() else {
+            return Err("fs.touch expects (path: string)".to_string());
+        };
+        if !std::path::Path::new(path).exists() {
+            std::fs::write(path, "").map_err(|e| format!("fs.touch: {}", e))?;
+            return Ok(Value::Bool(true));
+        }
+        Ok(Value::Bool(false))
+    });
+
+    entry!("temp_dir", |_args| {
+        Ok(Value::Str(std::env::temp_dir().to_string_lossy().into_owned()))
+    });
+
+    // A path in the temp directory that does not exist yet. It is not created,
+    // so this is a name to use rather than a reservation -- two processes racing
+    // could pick the same one, which is why the random part is 16 hex digits.
+    entry!("temp_path", |args| {
+        let suffix = match args.first() {
+            Some(Value::Str(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let mut bytes = [0u8; 8];
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
+        let name = format!("blaze_{}{}", hex_encode(&bytes), suffix);
+        Ok(Value::Str(
+            std::env::temp_dir().join(name).to_string_lossy().into_owned(),
+        ))
+    });
+
+    // Bytes as a list of integers, for the files that are not text. Blaze has no
+    // bytes type; a list of 0..255 is the honest stand-in.
+    entry!("read_bytes", |args| {
+        let Some(Value::Str(path)) = args.first() else {
+            return Err("fs.read_bytes expects (path: string)".to_string());
+        };
+        let bytes = std::fs::read(path).map_err(|e| format!("fs.read_bytes: {}", e))?;
+        Ok(Value::new_list(
+            bytes.into_iter().map(|b| Value::Int(b as i64)).collect(),
+        ))
+    });
+
+    entry!("write_bytes", |args| {
+        let (Some(Value::Str(path)), Some(Value::List(items))) = (args.first(), args.get(1)) else {
+            return Err("fs.write_bytes expects (path: string, bytes: list)".to_string());
+        };
+        let mut out = Vec::with_capacity(items.borrow().len());
+        for value in items.borrow().iter() {
+            match value {
+                Value::Int(n) if (0..=255).contains(n) => out.push(*n as u8),
+                other => {
+                    return Err(format!(
+                        "fs.write_bytes: every element must be 0..255, got {}",
+                        crate::instructions::format_value(other, true)
+                    ))
+                }
+            }
+        }
+        std::fs::write(path, out).map_err(|e| format!("fs.write_bytes: {}", e))?;
+        Ok(Value::Nil)
+    });
+
     entry!("absolute", |args| {
         let path = path_arg(&args, 0, "absolute")?;
         // Lexical only, like `os.path.abspath`: it does not resolve symlinks and
@@ -1658,6 +1904,9 @@ use std::io::{Read as TcpRead, Write as TcpWrite};
 
 thread_local! {
     static SOCKETS: RefCell<HashMap<i64, TcpStream>> = RefCell::new(HashMap::new());
+    /// Listening sockets, kept apart from connected ones: they share the handle
+    /// counter but accept rather than read.
+    static LISTENERS: RefCell<HashMap<i64, std::net::TcpListener>> = RefCell::new(HashMap::new());
     static SOCKET_ID_COUNTER: RefCell<i64> = const { RefCell::new(0) };
 }
 
@@ -1747,6 +1996,222 @@ fn load_net() -> Value {
         }
     }));
 
+    // A full request, and the only shape that can send a body or set a header.
+    // `http_get` stays as the one-liner for the common case.
+    //
+    // Returns `{status, ok, body, headers}` rather than raising on 404 or 500:
+    // a status code is an answer, not a failure, and only a transport error --
+    // no route to host, TLS refused -- raises.
+    #[cfg(feature = "http")]
+    dict.insert("http".to_string(), Value::NativeFunction(|args| {
+        let method = match args.first() {
+            Some(Value::Str(m)) => m.to_uppercase(),
+            _ => return Err("net.http expects (method, url, [body], [headers])".to_string()),
+        };
+        let Some(Value::Str(url)) = args.get(1) else {
+            return Err("net.http expects a url as its second argument".to_string());
+        };
+
+        let mut request = ureq::http::Request::builder().method(method.as_str()).uri(url.as_str());
+        if let Some(Value::Dict(headers)) = args.get(3) {
+            for (key, value) in headers.borrow().iter() {
+                let crate::instructions::Key::Str(name) = key else {
+                    return Err("net.http: header names must be strings".to_string());
+                };
+                request = request.header(
+                    name.as_str(),
+                    crate::instructions::format_value(value, true),
+                );
+            }
+        }
+
+        let body = match args.get(2) {
+            None | Some(Value::Nil) => String::new(),
+            Some(Value::Str(text)) => text.clone(),
+            Some(other) => crate::instructions::format_value(other, true),
+        };
+
+        let built = request
+            .body(body)
+            .map_err(|e| format!("net.http: could not build the request: {}", e))?;
+        let response = ureq::run(built).map_err(|e| format!("net.http: {}", e))?;
+
+        let status = response.status().as_u16() as i64;
+        let mut headers = HashMap::new();
+        for (name, value) in response.headers().iter() {
+            headers.insert(
+                name.as_str().to_string(),
+                Value::Str(value.to_str().unwrap_or("").to_string()),
+            );
+        }
+        let text = response
+            .into_body()
+            .read_to_string()
+            .map_err(|e| format!("net.http: could not read the body: {}", e))?;
+
+        let mut out = HashMap::new();
+        out.insert("status".to_string(), Value::Int(status));
+        out.insert("ok".to_string(), Value::Bool((200..300).contains(&status)));
+        out.insert("body".to_string(), Value::Str(text));
+        out.insert("headers".to_string(), crate::instructions::dict_from_strings(headers));
+        Ok(crate::instructions::dict_from_strings(out))
+    }));
+
+    // -- Listening --
+    //
+    // `tcp_listen` returns a listener handle; `tcp_accept` blocks for the next
+    // client and hands back an ordinary socket handle, so everything below reads
+    // and writes with `tcp_read`/`tcp_write`.
+
+    dict.insert("tcp_listen".to_string(), Value::NativeFunction(|args| {
+        let port = match args.first() {
+            Some(Value::Int(p)) => *p,
+            _ => return Err("net.tcp_listen expects (port: int, [host: string])".to_string()),
+        };
+        let host = match args.get(1) {
+            Some(Value::Str(h)) => h.clone(),
+            // Loopback by default: a server that is reachable from the network
+            // should have to say so.
+            _ => "127.0.0.1".to_string(),
+        };
+        let listener = std::net::TcpListener::bind(format!("{}:{}", host, port))
+            .map_err(|e| format!("net.tcp_listen on {}:{}: {}", host, port, e))?;
+        let id = SOCKET_ID_COUNTER.with(|counter| {
+            let mut c = counter.borrow_mut();
+            *c += 1;
+            *c
+        });
+        LISTENERS.with(|table| table.borrow_mut().insert(id, listener));
+        Ok(Value::Int(id))
+    }));
+
+    dict.insert("tcp_accept".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(id)) = args.first() else {
+            return Err("net.tcp_accept expects a handle from net.tcp_listen".to_string());
+        };
+        let stream = LISTENERS.with(|table| match table.borrow().get(id) {
+            Some(listener) => listener
+                .accept()
+                .map(|(stream, _)| stream)
+                .map_err(|e| format!("net.tcp_accept: {}", e)),
+            None => Err(format!("no such listener: {}", id)),
+        })?;
+        let client = SOCKET_ID_COUNTER.with(|counter| {
+            let mut c = counter.borrow_mut();
+            *c += 1;
+            *c
+        });
+        SOCKETS.with(|sockets| sockets.borrow_mut().insert(client, stream));
+        Ok(Value::Int(client))
+    }));
+
+    dict.insert("tcp_close".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(id)) = args.first() else {
+            return Err("net.tcp_close expects a handle".to_string());
+        };
+        let closed = SOCKETS.with(|s| s.borrow_mut().remove(id).is_some())
+            || LISTENERS.with(|l| l.borrow_mut().remove(id).is_some());
+        Ok(Value::Bool(closed))
+    }));
+
+    // Read until the peer closes, rather than a fixed number of bytes.
+    dict.insert("tcp_read_all".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(id)) = args.first() else {
+            return Err("net.tcp_read_all expects a socket handle".to_string());
+        };
+        SOCKETS.with(|sockets| match sockets.borrow().get(id) {
+            Some(stream) => {
+                let mut buffer = Vec::new();
+                let mut handle = stream;
+                handle
+                    .read_to_end(&mut buffer)
+                    .map_err(|e| format!("net.tcp_read_all: {}", e))?;
+                Ok(Value::Str(String::from_utf8_lossy(&buffer).into_owned()))
+            }
+            None => Err(format!("Socket {} not found", id)),
+        })
+    }));
+
+    // Read one CRLF- or LF-terminated line. What a text protocol needs, and
+    // what `tcp_read(n)` cannot do without over-reading into the next message.
+    dict.insert("tcp_read_line".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(id)) = args.first() else {
+            return Err("net.tcp_read_line expects a socket handle".to_string());
+        };
+        SOCKETS.with(|sockets| match sockets.borrow().get(id) {
+            Some(stream) => {
+                let mut line = Vec::new();
+                let mut byte = [0u8; 1];
+                let mut handle = stream;
+                loop {
+                    match handle.read(&mut byte) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if byte[0] == b'\n' {
+                                break;
+                            }
+                            line.push(byte[0]);
+                        }
+                        Err(e) => return Err(format!("net.tcp_read_line: {}", e)),
+                    }
+                }
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                Ok(Value::Str(String::from_utf8_lossy(&line).into_owned()))
+            }
+            None => Err(format!("Socket {} not found", id)),
+        })
+    }));
+
+    dict.insert("set_timeout".to_string(), Value::NativeFunction(|args| {
+        let (Some(Value::Int(id)), Some(Value::Int(ms))) = (args.first(), args.get(1)) else {
+            return Err("net.set_timeout expects (socket_id: int, ms: int)".to_string());
+        };
+        // Zero means "wait for ever", which is what a fresh socket does.
+        let limit = if *ms <= 0 {
+            None
+        } else {
+            Some(Duration::from_millis(*ms as u64))
+        };
+        SOCKETS.with(|sockets| match sockets.borrow().get(id) {
+            Some(stream) => {
+                stream
+                    .set_read_timeout(limit)
+                    .and_then(|_| stream.set_write_timeout(limit))
+                    .map_err(|e| format!("net.set_timeout: {}", e))?;
+                Ok(Value::Nil)
+            }
+            None => Err(format!("Socket {} not found", id)),
+        })
+    }));
+
+    dict.insert("local_address".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(id)) = args.first() else {
+            return Err("net.local_address expects a handle".to_string());
+        };
+        let from_listener = LISTENERS.with(|table| {
+            table
+                .borrow()
+                .get(id)
+                .and_then(|l| l.local_addr().ok())
+                .map(|a| a.to_string())
+        });
+        let address = from_listener.or_else(|| {
+            SOCKETS.with(|table| {
+                table
+                    .borrow()
+                    .get(id)
+                    .and_then(|s| s.local_addr().ok())
+                    .map(|a| a.to_string())
+            })
+        });
+        match address {
+            Some(text) => Ok(Value::Str(text)),
+            None => Err(format!("no such socket or listener: {}", id)),
+        }
+    }));
+
     crate::instructions::dict_from_strings(dict)
 }
 
@@ -1769,6 +2234,18 @@ fn load_thread() -> Value {
             _ => None,
         };
         if let Some(func_name) = named {
+            // Arguments cross the boundary as JSON, for the same reason a queued
+            // value does: a `Value` holds `Rc`s and is not `Send`. This is the
+            // *only* way to hand a thread anything, since it re-compiles the
+            // program and so starts with none of the caller's module state --
+            // pass it the queue and lock handles it needs.
+            let encoded_args = match args.get(1) {
+                None | Some(Value::Nil) => String::from("[]"),
+                Some(list) => serde_json::to_string(&value_to_json(list)).map_err(|e| {
+                    format!("thread.spawn: these arguments cannot be sent to a thread: {}", e)
+                })?,
+            };
+
             let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK_BYTES)
                 .spawn(move || {
@@ -1785,23 +2262,26 @@ fn load_thread() -> Value {
                         Ok(ast_tree) => {
                             let bytecode = crate::compiler::compile_to_bytecode(ast_tree, 0);
                             let mut thread_vm = crate::vm::VM::new(&bytecode);
-                            if let Some(&start_pc) = bytecode.functions.get(&func_name) {
-                                thread_vm.frames[0].pc = bytecode.instructions.len();
-                                thread_vm.frames.push(crate::vm::Frame {
-                                    pc: start_pc,
-                                    slots: Vec::new(),
-                                    cells: std::collections::HashMap::new(),
-                                    captured: Vec::new(),
-                                    func_name: Some(func_name.clone()),
-                                    discard_return: false,
-                                pending_return: None,
-                            pending_jump: None,
-                                });
-                                if let Err(e) = thread_vm.run() {
-                                    eprintln!("Thread VM runtime error: {}", e);
+                            // Skip the module's top-level statements: re-running
+                            // them would repeat every side effect the program has
+                            // already had, once per thread.
+                            thread_vm.frames[0].pc = bytecode.instructions.len();
+
+                            let arguments = match serde_json::from_str::<serde_json::Value>(&encoded_args)
+                            {
+                                Ok(serde_json::Value::Array(items)) => {
+                                    items.iter().map(json_to_value).collect()
                                 }
-                            } else {
-                                eprintln!("Thread VM error: function {} not found", func_name);
+                                _ => Vec::new(),
+                            };
+
+                            // Through `call_value`, so the callee's parameters
+                            // and locals get their slots. Pushing a bare frame
+                            // left `slots` empty, and any function with a local
+                            // died on `Local slot 0 out of range`.
+                            let callee = Value::Function(func_name.clone());
+                            if let Err(e) = thread_vm.call_value(&callee, arguments) {
+                                eprintln!("Thread VM runtime error: {}", e);
                             }
                         }
                         Err(e) => {
@@ -1810,17 +2290,21 @@ fn load_thread() -> Value {
                     }
                 }
             });
-            spawned.map_err(|e| format!("thread.spawn: {}", e))?;
-            Ok(Value::Int(0))
+            let handle = spawned.map_err(|e| format!("thread.spawn: {}", e))?;
+            let id = next_handle();
+            THREADS.lock().unwrap().insert(id, handle);
+            Ok(Value::Int(id))
         } else if let Some(Value::NativeFunction(func)) = args.first() {
             let func_clone = *func;
-            std::thread::Builder::new()
+            let handle = std::thread::Builder::new()
                 .stack_size(THREAD_STACK_BYTES)
                 .spawn(move || {
                     let _ = func_clone(Vec::new());
                 })
                 .map_err(|e| format!("thread.spawn: {}", e))?;
-            Ok(Value::Int(0))
+            let id = next_handle();
+            THREADS.lock().unwrap().insert(id, handle);
+            Ok(Value::Int(id))
         } else {
             Err("thread.spawn expects a function name (string) or native function".to_string())
         }
@@ -1835,7 +2319,227 @@ fn load_thread() -> Value {
         }
     }));
 
+    dict.insert("join".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(id)) = args.first() else {
+            return Err("thread.join expects a handle from thread.spawn".to_string());
+        };
+        let handle = THREADS
+            .lock()
+            .unwrap()
+            .remove(id)
+            .ok_or_else(|| format!("no such thread, or it was already joined: {}", id))?;
+        handle
+            .join()
+            .map_err(|_| format!("thread {} panicked", id))?;
+        Ok(Value::Nil)
+    }));
+
+    dict.insert("join_all".to_string(), Value::NativeFunction(|_args| {
+        // Drained first, so a thread spawned by one of these is not waited on
+        // while the table is locked.
+        let handles: Vec<_> = THREADS.lock().unwrap().drain().collect();
+        let mut failed = Vec::new();
+        for (id, handle) in handles {
+            if handle.join().is_err() {
+                failed.push(id.to_string());
+            }
+        }
+        if failed.is_empty() {
+            Ok(Value::Nil)
+        } else {
+            Err(format!("these threads panicked: {}", failed.join(", ")))
+        }
+    }));
+
+    dict.insert("is_running".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(id)) = args.first() else {
+            return Err("thread.is_running expects a handle".to_string());
+        };
+        Ok(Value::Bool(
+            THREADS
+                .lock()
+                .unwrap()
+                .get(id)
+                .map(|h| !h.is_finished())
+                .unwrap_or(false),
+        ))
+    }));
+
+    dict.insert("cpu_count".to_string(), Value::NativeFunction(|_args| {
+        Ok(Value::Int(
+            std::thread::available_parallelism()
+                .map(|n| n.get() as i64)
+                .unwrap_or(1),
+        ))
+    }));
+
+    // -- Locks --
+
+    dict.insert("lock".to_string(), Value::NativeFunction(|_args| {
+        let id = next_handle();
+        LOCKS
+            .lock()
+            .unwrap()
+            .insert(id, Arc::new((Mutex::new(false), Condvar::new())));
+        Ok(Value::Int(id))
+    }));
+
+    dict.insert("acquire".to_string(), Value::NativeFunction(|args| {
+        let lock = lock_named(args.first(), "thread.acquire")?;
+        let (held, signal) = &*lock;
+        let mut taken = held.lock().unwrap();
+        while *taken {
+            taken = signal.wait(taken).unwrap();
+        }
+        *taken = true;
+        Ok(Value::Bool(true))
+    }));
+
+    dict.insert("try_acquire".to_string(), Value::NativeFunction(|args| {
+        let lock = lock_named(args.first(), "thread.try_acquire")?;
+        let (held, _) = &*lock;
+        let mut taken = held.lock().unwrap();
+        if *taken {
+            return Ok(Value::Bool(false));
+        }
+        *taken = true;
+        Ok(Value::Bool(true))
+    }));
+
+    dict.insert("release".to_string(), Value::NativeFunction(|args| {
+        let lock = lock_named(args.first(), "thread.release")?;
+        let (held, signal) = &*lock;
+        let mut taken = held.lock().unwrap();
+        if !*taken {
+            return Err("thread.release: that lock is not held".to_string());
+        }
+        *taken = false;
+        signal.notify_one();
+        Ok(Value::Nil)
+    }));
+
+    // -- Queues --
+
+    dict.insert("queue".to_string(), Value::NativeFunction(|_args| {
+        let id = next_handle();
+        QUEUES
+            .lock()
+            .unwrap()
+            .insert(id, Arc::new((Mutex::new(VecDeque::new()), Condvar::new())));
+        Ok(Value::Int(id))
+    }));
+
+    dict.insert("put".to_string(), Value::NativeFunction(|args| {
+        let queue = queue_named(args.first(), "thread.put")?;
+        let value = args.get(1).ok_or("thread.put expects (queue, value)")?;
+        // A `Value` holds `Rc`s and cannot cross a thread boundary, so what
+        // travels is its JSON. The receiver therefore gets a *copy*, and a value
+        // JSON cannot express (a function, an object) is refused here rather
+        // than arriving as something else.
+        let encoded = serde_json::to_string(&value_to_json(value))
+            .map_err(|e| format!("thread.put: this value cannot be sent between threads: {}", e))?;
+        let (items, signal) = &*queue;
+        items.lock().unwrap().push_back(encoded);
+        signal.notify_one();
+        Ok(Value::Nil)
+    }));
+
+    dict.insert("get".to_string(), Value::NativeFunction(|args| {
+        let queue = queue_named(args.first(), "thread.get")?;
+        let timeout = match args.get(1) {
+            None | Some(Value::Nil) => None,
+            Some(Value::Int(ms)) if *ms >= 0 => Some(Duration::from_millis(*ms as u64)),
+            _ => return Err("thread.get: timeout must be milliseconds, or nil to wait".to_string()),
+        };
+        let (items, signal) = &*queue;
+        let mut queued = items.lock().unwrap();
+        loop {
+            if let Some(encoded) = queued.pop_front() {
+                return decode_queued(&encoded);
+            }
+            match timeout {
+                // Nil on timeout, so a worker loop can poll without an error path.
+                Some(limit) => {
+                    let (next, outcome) = signal.wait_timeout(queued, limit).unwrap();
+                    queued = next;
+                    if outcome.timed_out() && queued.is_empty() {
+                        return Ok(Value::Nil);
+                    }
+                }
+                None => queued = signal.wait(queued).unwrap(),
+            }
+        }
+    }));
+
+    dict.insert("try_get".to_string(), Value::NativeFunction(|args| {
+        let queue = queue_named(args.first(), "thread.try_get")?;
+        let (items, _) = &*queue;
+        let taken = items.lock().unwrap().pop_front();
+        match taken {
+            Some(encoded) => decode_queued(&encoded),
+            None => Ok(Value::Nil),
+        }
+    }));
+
+    dict.insert("queue_size".to_string(), Value::NativeFunction(|args| {
+        let queue = queue_named(args.first(), "thread.queue_size")?;
+        let (items, _) = &*queue;
+        let size = items.lock().unwrap().len();
+        Ok(Value::Int(size as i64))
+    }));
+
     crate::instructions::dict_from_strings(dict)
+}
+
+/// Handles for the cross-thread tables. Global rather than thread-local, unlike
+/// the file and socket tables, because the whole point is that another thread
+/// can reach them.
+static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
+static THREADS: LazyLock<Mutex<HashMap<i64, std::thread::JoinHandle<()>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[allow(clippy::type_complexity)]
+static LOCKS: LazyLock<Mutex<HashMap<i64, Arc<(Mutex<bool>, Condvar)>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[allow(clippy::type_complexity)]
+static QUEUES: LazyLock<Mutex<HashMap<i64, Arc<(Mutex<VecDeque<String>>, Condvar)>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn next_handle() -> i64 {
+    NEXT_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+fn lock_named(arg: Option<&Value>, who: &str) -> Result<Arc<(Mutex<bool>, Condvar)>, String> {
+    let Some(Value::Int(id)) = arg else {
+        return Err(format!("{} expects a handle from thread.lock()", who));
+    };
+    LOCKS
+        .lock()
+        .unwrap()
+        .get(id)
+        .cloned()
+        .ok_or_else(|| format!("{}: no such lock: {}", who, id))
+}
+
+#[allow(clippy::type_complexity)]
+fn queue_named(
+    arg: Option<&Value>,
+    who: &str,
+) -> Result<Arc<(Mutex<VecDeque<String>>, Condvar)>, String> {
+    let Some(Value::Int(id)) = arg else {
+        return Err(format!("{} expects a handle from thread.queue()", who));
+    };
+    QUEUES
+        .lock()
+        .unwrap()
+        .get(id)
+        .cloned()
+        .ok_or_else(|| format!("{}: no such queue: {}", who, id))
+}
+
+fn decode_queued(encoded: &str) -> Result<Value, String> {
+    serde_json::from_str::<serde_json::Value>(encoded)
+        .map(|json| json_to_value(&json))
+        .map_err(|e| format!("thread.get: could not decode the queued value: {}", e))
 }
 
 #[cfg(feature = "sqlite")]
@@ -1844,20 +2548,258 @@ thread_local! {
     static SQLITE_ID_COUNTER: RefCell<i64> = const { RefCell::new(0) };
 }
 
-fn load_crypto() -> Value {
-    use sha2::{Sha256, Digest};
-    let mut dict = HashMap::new();
-    dict.insert("sha256".to_string(), Value::NativeFunction(|args| {
-        if let Some(Value::Str(s)) = args.first() {
-            let mut hasher = Sha256::new();
-            hasher.update(s.as_str().as_bytes());
-            let result = hasher.finalize();
-            let hex = format!("{:x}", result);
-            Ok(Value::Str(hex))
-        } else {
-            Err("crypto.sha256 expects a string".to_string())
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let packed = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        for i in 0..4 {
+            // Positions past the end of a short chunk are padding, not zeroes.
+            if i <= chunk.len() {
+                out.push(BASE64_ALPHABET[((packed >> (18 - 6 * i)) & 0x3F) as usize] as char);
+            } else {
+                out.push('=');
+            }
         }
+    }
+    out
+}
+
+fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+    let mut accumulated = 0u32;
+    let mut bits = 0u32;
+    let mut out = Vec::new();
+    for c in text.chars().filter(|c| !c.is_whitespace() && *c != '=') {
+        let index = BASE64_ALPHABET
+            .iter()
+            .position(|b| *b as char == c)
+            .ok_or_else(|| format!("not valid base64: '{}'", c))?;
+        accumulated = (accumulated << 6) | index as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((accumulated >> bits) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Shell glob matching, over path text.
+///
+/// `*` stops at a separator and `**` crosses them — the distinction every build
+/// tool relies on, and the reason this is not a plain wildcard match.
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    fn walk(p: &[char], t: &[char]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        match p[0] {
+            '*' => {
+                // `**` matches across separators; a single `*` stops at one.
+                let (rest, crosses) = if p.get(1) == Some(&'*') {
+                    // A trailing `/` after `**` is optional, so `a/**/b` also
+                    // matches `a/b`.
+                    let after = if p.get(2) == Some(&'/') { &p[3..] } else { &p[2..] };
+                    (after, true)
+                } else {
+                    (&p[1..], false)
+                };
+                for split in 0..=t.len() {
+                    if !crosses && t[..split].contains(&'/') {
+                        break;
+                    }
+                    if walk(rest, &t[split..]) {
+                        return true;
+                    }
+                }
+                // `a/**/b` against `a/b`: the `**` consumed nothing and the `/`
+                // was dropped above, which the loop at split 0 already covered.
+                false
+            }
+            '?' => !t.is_empty() && t[0] != '/' && walk(&p[1..], &t[1..]),
+            '[' => {
+                let Some(close) = p.iter().position(|c| *c == ']') else {
+                    return !t.is_empty() && t[0] == '[' && walk(&p[1..], &t[1..]);
+                };
+                if t.is_empty() {
+                    return false;
+                }
+                let (negated, set) = match p[1] {
+                    '!' | '^' => (true, &p[2..close]),
+                    _ => (false, &p[1..close]),
+                };
+                let mut hit = set.contains(&t[0]);
+                // A `a-z` range inside the class.
+                for window in set.windows(3) {
+                    if window[1] == '-' && t[0] >= window[0] && t[0] <= window[2] {
+                        hit = true;
+                    }
+                }
+                hit != negated && walk(&p[close + 1..], &t[1..])
+            }
+            literal => !t.is_empty() && t[0] == literal && walk(&p[1..], &t[1..]),
+        }
+    }
+
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    walk(&p, &t)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) {
+        return Err("hex string must have an even number of digits".to_string());
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&text[i..i + 2], 16)
+                .map_err(|_| format!("not valid hex: '{}'", &text[i..i + 2]))
+        })
+        .collect()
+}
+
+/// Hashing, encoding, and random tokens.
+///
+/// Blaze has no bytes type, so every function here speaks **text in, hex or
+/// base64 out**. A digest is the hex of the UTF-8 of its input, which is what a
+/// command-line `sha256sum` of the same text prints.
+fn load_crypto() -> Value {
+    use sha2::Digest;
+    let mut dict = HashMap::new();
+
+    macro_rules! digest {
+        ($name:literal, $algorithm:ty) => {
+            dict.insert($name.to_string(), Value::NativeFunction(|args| {
+                let Some(Value::Str(text)) = args.first() else {
+                    return Err(concat!("crypto.", $name, " expects a string").to_string());
+                };
+                let mut hasher = <$algorithm>::new();
+                hasher.update(text.as_bytes());
+                Ok(Value::Str(hex_encode(&hasher.finalize())))
+            }));
+        };
+    }
+
+    digest!("sha256", sha2::Sha256);
+    digest!("sha512", sha2::Sha512);
+    digest!("sha384", sha2::Sha384);
+    digest!("sha224", sha2::Sha224);
+    digest!("sha1", sha1::Sha1);
+    digest!("md5", md5::Md5);
+
+    // HMAC, for signing a message with a shared key. SHA-256 and SHA-512 are the
+    // two worth having; MD5 and SHA-1 are deliberately absent here even though
+    // their plain digests are offered for reading old data.
+    macro_rules! mac {
+        ($name:literal, $algorithm:ty) => {
+            dict.insert($name.to_string(), Value::NativeFunction(|args| {
+                use hmac::Mac;
+                let (Some(Value::Str(key)), Some(Value::Str(message))) =
+                    (args.first(), args.get(1))
+                else {
+                    return Err(
+                        concat!("crypto.", $name, " expects (key: string, message: string)")
+                            .to_string(),
+                    );
+                };
+                let mut mac = <hmac::Hmac<$algorithm>>::new_from_slice(key.as_bytes())
+                    .map_err(|e| format!("crypto.{}: {}", $name, e))?;
+                mac.update(message.as_bytes());
+                Ok(Value::Str(hex_encode(&mac.finalize().into_bytes())))
+            }));
+        };
+    }
+
+    mac!("hmac_sha256", sha2::Sha256);
+    mac!("hmac_sha512", sha2::Sha512);
+
+    dict.insert("base64_encode".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Str(text)) = args.first() else {
+            return Err("crypto.base64_encode expects a string".to_string());
+        };
+        Ok(Value::Str(base64_encode(text.as_bytes())))
     }));
+
+    dict.insert("base64_decode".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Str(text)) = args.first() else {
+            return Err("crypto.base64_decode expects a string".to_string());
+        };
+        let bytes = base64_decode(text)?;
+        String::from_utf8(bytes)
+            .map(Value::Str)
+            .map_err(|_| "base64 decoded to bytes that are not valid UTF-8".to_string())
+    }));
+
+    dict.insert("hex_encode".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Str(text)) = args.first() else {
+            return Err("crypto.hex_encode expects a string".to_string());
+        };
+        Ok(Value::Str(hex_encode(text.as_bytes())))
+    }));
+
+    dict.insert("hex_decode".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Str(text)) = args.first() else {
+            return Err("crypto.hex_decode expects a string".to_string());
+        };
+        let bytes = hex_decode(text)?;
+        String::from_utf8(bytes)
+            .map(Value::Str)
+            .map_err(|_| "hex decoded to bytes that are not valid UTF-8".to_string())
+    }));
+
+    // Random bytes as hex. Drawn from the OS, **not** from the `random` module's
+    // seeded generator: `random.seed` makes a run reproducible, which is exactly
+    // what a token must never be.
+    dict.insert("random_hex".to_string(), Value::NativeFunction(|args| {
+        let count = match args.first() {
+            None | Some(Value::Nil) => 32usize,
+            Some(Value::Int(n)) if *n > 0 && *n <= 1024 => *n as usize,
+            _ => return Err("crypto.random_hex expects a byte count between 1 and 1024".to_string()),
+        };
+        let mut bytes = vec![0u8; count];
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
+        Ok(Value::Str(hex_encode(&bytes)))
+    }));
+
+    dict.insert("uuid4".to_string(), Value::NativeFunction(|_args| {
+        let mut bytes = [0u8; 16];
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
+        // Version 4, variant 1, as RFC 4122 requires.
+        bytes[6] = (bytes[6] & 0x0F) | 0x40;
+        bytes[8] = (bytes[8] & 0x3F) | 0x80;
+        let hex = hex_encode(&bytes);
+        Ok(Value::Str(format!(
+            "{}-{}-{}-{}-{}",
+            &hex[0..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..32]
+        )))
+    }));
+
+    // Compare two secrets without leaking, through timing, how much of the
+    // prefix matched. Always reads both strings to the end.
+    dict.insert("constant_time_equals".to_string(), Value::NativeFunction(|args| {
+        let (Some(Value::Str(a)), Some(Value::Str(b))) = (args.first(), args.get(1)) else {
+            return Err("crypto.constant_time_equals expects two strings".to_string());
+        };
+        let (left, right) = (a.as_bytes(), b.as_bytes());
+        let mut difference = (left.len() ^ right.len()) as u8;
+        for i in 0..left.len().max(right.len()) {
+            difference |= left.get(i).copied().unwrap_or(0) ^ right.get(i).copied().unwrap_or(0);
+        }
+        Ok(Value::Bool(difference == 0))
+    }));
+
     crate::instructions::dict_from_strings(dict)
 }
 
@@ -1985,6 +2927,240 @@ fn load_ffi() -> Value {
         let ffi_args = args[4..].to_vec();
 
         crate::ffi::call_ffi(lib_id, &func_name, arg_types, &ret_type, ffi_args)
+    }));
+
+    crate::instructions::dict_from_strings(dict)
+}
+
+thread_local! {
+    /// Compiled patterns, keyed by their source text.
+    ///
+    /// Compiling a regex costs far more than running one, and Blaze code
+    /// naturally puts the pattern inside the loop (`regex.find_all(p, line)`).
+    /// Caching means the second call through a pattern is free, which is what
+    /// lets every function here take a plain string instead of forcing users to
+    /// carry a handle around.
+    static PATTERNS: RefCell<HashMap<String, regex::Regex>> = RefCell::new(HashMap::new());
+}
+
+/// Compile `pattern`, or hand back the cached copy.
+fn compiled<T>(pattern: &str, body: impl FnOnce(&regex::Regex) -> T) -> Result<T, String> {
+    PATTERNS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(pattern) {
+            let compiled = regex::Regex::new(pattern)
+                .map_err(|e| format!("bad regular expression '{}': {}", pattern, first_line(&e)))?;
+            cache.insert(pattern.to_string(), compiled);
+        }
+        Ok(body(&cache[pattern]))
+    })
+}
+
+/// `regex::Error` renders as a multi-line diagram; a Blaze error is one line.
+fn first_line(error: &regex::Error) -> String {
+    let text = error.to_string();
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let first = lines.next().unwrap_or("invalid pattern").trim().to_string();
+    match lines.next_back() {
+        Some(last) if last.trim() != first => format!("{} ({})", first, last.trim()),
+        _ => first,
+    }
+}
+
+fn str_arg(args: &[Value], index: usize, who: &str) -> Result<String, String> {
+    match args.get(index) {
+        Some(Value::Str(s)) => Ok(s.clone()),
+        _ => Err(format!("{} expects a string as argument {}", who, index + 1)),
+    }
+}
+
+/// One match, as `{start, end, text, groups, named}`.
+///
+/// `start` and `end` are **character** offsets, not byte offsets: Blaze strings
+/// are indexed by character everywhere else, and handing back byte offsets would
+/// make `text[m["start"]:m["end"]]` silently wrong for any non-ASCII input.
+fn match_value(haystack: &str, captures: &regex::Captures) -> Value {
+    let whole = captures.get(0).expect("group 0 always participates");
+    let char_index = |byte: usize| haystack[..byte].chars().count() as i64;
+
+    let groups: Vec<Value> = captures
+        .iter()
+        .skip(1)
+        .map(|group| match group {
+            Some(m) => Value::Str(m.as_str().to_string()),
+            // A group that did not participate is nil, not "".
+            None => Value::Nil,
+        })
+        .collect();
+
+    let mut out = HashMap::new();
+    out.insert("text".to_string(), Value::Str(whole.as_str().to_string()));
+    out.insert("start".to_string(), Value::Int(char_index(whole.start())));
+    out.insert("end".to_string(), Value::Int(char_index(whole.end())));
+    out.insert("groups".to_string(), Value::new_list(groups));
+    // Filled in by `match_value_named`, which knows the pattern's group names.
+    out.insert(
+        "named".to_string(),
+        crate::instructions::dict_from_strings(HashMap::new()),
+    );
+    crate::instructions::dict_from_strings(out)
+}
+
+/// The same, plus the named groups this pattern declares.
+fn match_value_named(haystack: &str, re: &regex::Regex, captures: &regex::Captures) -> Value {
+    let base = match_value(haystack, captures);
+    let mut named = HashMap::new();
+    for name in re.capture_names().flatten() {
+        named.insert(
+            name.to_string(),
+            match captures.name(name) {
+                Some(m) => Value::Str(m.as_str().to_string()),
+                None => Value::Nil,
+            },
+        );
+    }
+    if let Value::Dict(map) = &base {
+        map.borrow_mut().insert(
+            crate::instructions::Key::from("named"),
+            crate::instructions::dict_from_strings(named),
+        );
+    }
+    base
+}
+
+/// Regular expressions, over Rust's `regex` crate.
+///
+/// Two deliberate absences, both because the engine guarantees linear time and
+/// cannot express them: **no backreferences** and **no lookaround**. Both are
+/// reported as a pattern error rather than silently matching something else,
+/// which is the trade for a pattern that can never take exponential time on a
+/// crafted input.
+fn load_regex() -> Value {
+    let mut dict = HashMap::new();
+
+    // Named `test`, not `match`: `match` is a hard keyword, so `regex.match(...)`
+    // would not parse.
+    dict.insert("test".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.test")?;
+        let text = str_arg(&args, 1, "regex.test")?;
+        compiled(&pattern, |re| Value::Bool(re.is_match(&text)))
+    }));
+
+    dict.insert("find".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.find")?;
+        let text = str_arg(&args, 1, "regex.find")?;
+        compiled(&pattern, |re| match re.captures(&text) {
+            Some(caps) => match_value_named(&text, re, &caps),
+            None => Value::Nil,
+        })
+    }));
+
+    dict.insert("find_all".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.find_all")?;
+        let text = str_arg(&args, 1, "regex.find_all")?;
+        compiled(&pattern, |re| {
+            Value::new_list(
+                re.captures_iter(&text)
+                    .map(|caps| match_value_named(&text, re, &caps))
+                    .collect(),
+            )
+        })
+    }));
+
+    // Just the matched text, which is what most uses actually want.
+    dict.insert("find_texts".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.find_texts")?;
+        let text = str_arg(&args, 1, "regex.find_texts")?;
+        compiled(&pattern, |re| {
+            Value::new_list(
+                re.find_iter(&text)
+                    .map(|m| Value::Str(m.as_str().to_string()))
+                    .collect(),
+            )
+        })
+    }));
+
+    dict.insert("captures".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.captures")?;
+        let text = str_arg(&args, 1, "regex.captures")?;
+        compiled(&pattern, |re| match re.captures(&text) {
+            Some(caps) => Value::new_list(
+                caps.iter()
+                    .skip(1)
+                    .map(|g| match g {
+                        Some(m) => Value::Str(m.as_str().to_string()),
+                        None => Value::Nil,
+                    })
+                    .collect(),
+            ),
+            None => Value::Nil,
+        })
+    }));
+
+    // `$1` and `$name` in the replacement, as the regex crate spells them.
+    // A third argument limits how many are replaced; 0 means all.
+    dict.insert("replace".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.replace")?;
+        let text = str_arg(&args, 1, "regex.replace")?;
+        let replacement = str_arg(&args, 2, "regex.replace")?;
+        let limit = match args.get(3) {
+            None | Some(Value::Nil) => 0usize,
+            Some(Value::Int(n)) if *n >= 0 => *n as usize,
+            _ => return Err("regex.replace: count must be a non-negative integer".to_string()),
+        };
+        compiled(&pattern, |re| {
+            Value::Str(if limit == 0 {
+                re.replace_all(&text, replacement.as_str()).into_owned()
+            } else {
+                re.replacen(&text, limit, replacement.as_str()).into_owned()
+            })
+        })
+    }));
+
+    dict.insert("split".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.split")?;
+        let text = str_arg(&args, 1, "regex.split")?;
+        compiled(&pattern, |re| {
+            Value::new_list(
+                re.split(&text)
+                    .map(|piece| Value::Str(piece.to_string()))
+                    .collect(),
+            )
+        })
+    }));
+
+    dict.insert("count".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.count")?;
+        let text = str_arg(&args, 1, "regex.count")?;
+        compiled(&pattern, |re| Value::Int(re.find_iter(&text).count() as i64))
+    }));
+
+    // Quote every metacharacter, so user input can be matched literally.
+    dict.insert("escape".to_string(), Value::NativeFunction(|args| {
+        let text = str_arg(&args, 0, "regex.escape")?;
+        Ok(Value::Str(regex::escape(&text)))
+    }));
+
+    // Check a pattern without running it, for validating user-supplied input.
+    dict.insert("is_valid".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.is_valid")?;
+        Ok(Value::Bool(regex::Regex::new(&pattern).is_ok()))
+    }));
+
+    // The names this pattern's groups declare, in order.
+    dict.insert("group_names".to_string(), Value::NativeFunction(|args| {
+        let pattern = str_arg(&args, 0, "regex.group_names")?;
+        compiled(&pattern, |re| {
+            Value::new_list(
+                re.capture_names()
+                    .skip(1)
+                    .map(|n| match n {
+                        Some(name) => Value::Str(name.to_string()),
+                        None => Value::Nil,
+                    })
+                    .collect(),
+            )
+        })
     }));
 
     crate::instructions::dict_from_strings(dict)
@@ -2134,5 +3310,54 @@ mod math_tests {
         let huge = num_bigint::BigInt::from(1u64) << 70;
         let err = factorial_checked(huge).unwrap_err();
         assert!(err.contains("too large"), "{}", err);
+    }
+}
+
+#[cfg(test)]
+mod module_listing_tests {
+    use super::*;
+
+    /// The two published lists exist so a caller can say what this build can
+    /// import. They drift the moment someone adds a module and forgets one, so
+    /// each name is checked against the loader that actually answers for it.
+    #[test]
+    fn every_listed_native_module_loads() {
+        for name in NATIVE_MODULES {
+            // Two are conditional: `sqlite` behind a feature, `tkinter` behind
+            // the platform. Both report *why* they are missing, which is the
+            // thing worth asserting.
+            let available = load_module(name).is_some();
+            let explained = unavailable_reason(name).is_some();
+            assert!(
+                available || explained,
+                "'{}' is listed but neither loads nor explains itself",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn every_listed_embedded_module_has_source() {
+        for name in EMBEDDED_MODULES {
+            assert!(
+                embedded_source(name).is_some(),
+                "'{}' is listed but has no embedded source",
+                name
+            );
+        }
+    }
+
+    /// A native module must not also be embedded: `load_module` runs first, so
+    /// the Blaze source would never be reached and the duplicate would be a
+    /// silent dead file.
+    #[test]
+    fn the_two_kinds_do_not_overlap() {
+        for name in EMBEDDED_MODULES {
+            assert!(
+                !NATIVE_MODULES.contains(name),
+                "'{}' is both native and embedded; the embedded copy is unreachable",
+                name
+            );
+        }
     }
 }

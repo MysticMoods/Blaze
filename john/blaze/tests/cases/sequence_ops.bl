@@ -1,0 +1,27 @@
+# The language additions the standard library needed: concatenation, repetition,
+# code points, radix rendering, and calling with an argument list.
+
+print([1, 2] + [3], (1, 2) + (3,), "ab" + "c")
+xs = [1, 2]
+print(xs + xs, xs)
+print([] + [1], [1] + [])
+
+print("-" * 5, "ab" * 3, 3 * "x", "x" * 0, "x" * -2)
+print([0] * 3, 2 * [1, 2], (7,) * 2, [1] * 0)
+# A list repeated shares its elements, as in Python.
+rows = [[0]] * 2
+rows[0].append(1)
+print(rows)
+
+print(ord("A"), ord("é"), chr(66), chr(233))
+print(hex(255), hex(0), hex(-255))
+print(bin(5), oct(9), bin(0))
+print(hex(2 ** 70))
+
+def add(a, b) { return a + b }
+def joined(*parts) { return "|".join([str(p) for p in parts]) }
+print(apply(add, [2, 3]), apply(joined, [1, 2, 3]), apply(joined, []))
+print(apply(add, (4, 5)))
+
+# `type()` of the results, since repetition and concatenation must preserve it.
+print(type("a" * 2), type([1] * 2), type((1,) * 2), type([1] + [2]))

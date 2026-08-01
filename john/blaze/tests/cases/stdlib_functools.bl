@@ -1,0 +1,35 @@
+# functools: everything here returns a closure, so `apply` is doing the work.
+import functools
+
+def add(a, b) { return a + b }
+def three(a, b, c) { return f"{a}-{b}-{c}" }
+
+add5 = functools.partial(add, 5)
+print(add5(3), add5(0))
+print(functools.partial(three, 1, 2)(3))
+print(functools.partial_right(three, 3)(1, 2))
+
+calls = []
+def counted(n) {
+    calls.append(n)
+    return n * n
+}
+cached = functools.cache(counted)
+print(cached(4), cached(4), cached(5), calls)
+
+limited = functools.lru_cache(counted, 2)
+print(limited(1), limited(2), limited(3), limited(1))
+
+def inc(n) { return n + 1 }
+def dbl(n) { return n * 2 }
+print(functools.compose(inc, dbl)(5), functools.pipe(inc, dbl)(5))
+print(functools.identity(7), functools.constant(9)(1, 2))
+
+def big(n) { return n > 3 }
+print(functools.complement(big)(2), functools.complement(big)(9))
+
+def halve(n) { return n // 2 }
+print(functools.fixpoint(halve, 40))
+
+def by_length(a, b) { return len(a) - len(b) }
+print(functools.sort_by_cmp(["ccc", "a", "bb"], by_length))

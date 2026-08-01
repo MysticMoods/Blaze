@@ -208,6 +208,71 @@ fn the_experimental_targets_report_what_they_would_need() {
     }
 }
 
+/// A `.bl` module has to export things that actually work when *called*, which
+/// means its own globals travel with it: a module function calling a sibling, or
+/// reading a module-level constant, resolves against the host VM once its code is
+/// spliced in.
+#[test]
+fn a_module_exports_working_functions_classes_and_data() {
+    let sandbox = Sandbox::new("module_exports");
+    sandbox.write(
+        "lib.bl",
+        "GREETING = \"hi\"\n\
+         def helper(n) { return n * 2 }\n\
+         def uses_helper(n) { return helper(n) + 1 }\n\
+         def uses_global() { return GREETING }\n\
+         class Box {\n\
+         \x20   tag = \"box\"\n\
+         \x20   def init(self, w) { self.w = w }\n\
+         \x20   def area(self) { return self.w * self.w }\n\
+         \x20   @property\n\
+         \x20   def double(self) { return self.w * 2 }\n\
+         }\n\
+         class Cube extends Box {\n\
+         \x20   def volume(self) { return self.w * self.w * self.w }\n\
+         }\n\
+         def make(w) { return Box(w) }\n",
+    );
+    sandbox.write(
+        "main.bl",
+        "import lib\n\
+         print(lib.GREETING)\n\
+         print(lib.uses_helper(5))\n\
+         print(lib.uses_global())\n\
+         b = lib.make(3)\n\
+         print(b.area(), b.double, b.tag)\n\
+         c = lib.Cube(2)\n\
+         print(c.volume(), c.area())\n",
+    );
+
+    let output = sandbox.run(&["run", "main"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hi\n11\nhi\n9 6 box\n8 4\n");
+}
+
+/// Names are namespaced per module, so two modules may each define `Node` without
+/// one's methods answering for the other's instances.
+#[test]
+fn two_modules_may_share_a_class_name() {
+    let sandbox = Sandbox::new("module_collision");
+    sandbox.write(
+        "alpha.bl",
+        "class Node { def name(self) { return \"alpha\" } }\ndef build() { return Node() }\n",
+    );
+    sandbox.write(
+        "beta.bl",
+        "class Node { def name(self) { return \"beta\" } }\ndef build() { return Node() }\n",
+    );
+    sandbox.write(
+        "main.bl",
+        "import alpha\nimport beta\nprint(alpha.build().name(), beta.build().name())\n",
+    );
+
+    let output = sandbox.run(&["run", "main"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "alpha beta\n");
+}
+
 /// The native targets need a C compiler, so they skip when there is none —
 /// exactly as the differential test in `c_backend.rs` does.
 fn have_c_compiler() -> bool {

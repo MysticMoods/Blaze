@@ -1,0 +1,95 @@
+# logging -- levelled messages to stderr or a file.
+#
+# Messages go to **stderr** by default, not stdout, so a script's output stays
+# pipeable while its diagnostics stay visible. That is CPython's default too, and
+# it is the single most useful thing this module does.
+
+import sys
+import time
+import fs
+
+DEBUG = 10
+INFO = 20
+WARNING = 30
+ERROR = 40
+CRITICAL = 50
+
+LEVEL_NAMES = {10: "DEBUG", 20: "INFO", 30: "WARNING", 40: "ERROR", 50: "CRITICAL"}
+
+def level_name(level) {
+    if level in LEVEL_NAMES { return LEVEL_NAMES[level] }
+    return f"LEVEL{level}"
+}
+
+def level_from_name(name) {
+    wanted = name.upper()
+    for value in sorted(LEVEL_NAMES.keys()) {
+        if LEVEL_NAMES[value] == wanted { return value }
+    }
+    throw f"no such log level: {name}"
+}
+
+class Logger {
+    # `path` writes to a file instead of stderr. `stamp` prefixes each line with
+    # a UTC timestamp.
+    def init(self, name="blaze", level=20, path=nil, stamp=true) {
+        self.name = name
+        self.level = level
+        self.path = path
+        self.stamp = stamp
+        self.records = []
+        self.keep = false
+    }
+
+    def set_level(self, level) { self.level = level }
+
+    # Keep every emitted line in memory as well, which is what makes a logger
+    # testable without a file.
+    def capture(self, on=true) { self.keep = on }
+    def captured(self) { return self.records.copy() }
+
+    def format(self, level, message) {
+        parts = []
+        if self.stamp { parts.append(time.iso(time.time())) }
+        parts.append(level_name(level))
+        parts.append(self.name)
+        return " ".join(parts) + ": " + str(message)
+    }
+
+    def log(self, level, message) {
+        if level < self.level { return nil }
+        line = self.format(level, message)
+        if self.keep { self.records.append(line) }
+        if self.path == nil {
+            sys.eprint(line)
+        } else {
+            fs_append(self.path, line + "\n")
+        }
+        return nil
+    }
+
+    def debug(self, message) { self.log(DEBUG, message) }
+    def info(self, message) { self.log(INFO, message) }
+    def warning(self, message) { self.log(WARNING, message) }
+    def error(self, message) { self.log(ERROR, message) }
+    def critical(self, message) { self.log(CRITICAL, message) }
+
+    # Log the message, then re-raise, so a `catch` can report without swallowing.
+    def exception(self, message, error) {
+        self.error(f"{message}: {error}")
+        throw error
+    }
+}
+
+ROOT = Logger("blaze")
+
+def get_logger(name="blaze", level=20, path=nil, stamp=true) {
+    return Logger(name, level, path, stamp)
+}
+
+def set_level(level) { ROOT.set_level(level) }
+def debug(message) { ROOT.debug(message) }
+def info(message) { ROOT.info(message) }
+def warning(message) { ROOT.warning(message) }
+def error(message) { ROOT.error(message) }
+def critical(message) { ROOT.critical(message) }

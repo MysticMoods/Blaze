@@ -59,6 +59,28 @@ fn report_parse_errors(code: &str, file: &str, errors: &[chumsky::error::Simple<
     }
 }
 
+/// Parse-check a program and return the first error's line, column, and byte
+/// offset, or `None` if it parses.
+///
+/// Separate from `parse_program` because IDLE has to *place* the error — it puts
+/// the caret on it — rather than print it, and printing is all a CLI needs.
+#[cfg(windows)]
+pub fn parse_errors(code: &str) -> Option<(usize, usize, usize)> {
+    let iter = Token::lexer(code).spanned().filter_map(|(t, s)| match t {
+        Ok(token) => Some((token, s)),
+        Err(_) => None,
+    });
+    let stream = Stream::from_iter(code.len()..code.len(), iter);
+    match parser::program_parser().parse(stream) {
+        Ok(_) => None,
+        Err(errors) => errors.first().map(|e| {
+            let offset = e.span().start;
+            let (line, column, _) = line_col(code, offset);
+            (line, column, offset)
+        }),
+    }
+}
+
 /// Lex and parse a whole program, reporting errors against `file`.
 ///
 /// The lex-then-`Stream`-then-parse dance was written out at five call sites and
@@ -110,14 +132,26 @@ fn report_unsupported(code: &str, file: &str, items: &[codegen::Unsupported]) {
     eprintln!("   The C backend covers a subset of Blaze. Use `blaze run` instead.");
 }
 
+/// `blaze idle [file]`. A file argument is resolved the same way `run` resolves
+/// one, so `blaze idle app` opens `app.bl`.
 #[cfg(windows)]
-fn run_idle_command() -> bool {
-    idle::run_idle();
+fn run_idle_command(args: &[String]) -> bool {
+    let path = match args.first() {
+        None => None,
+        Some(name) => match targets::resolve_blaze_file(name) {
+            Ok(path) => Some(path),
+            Err(message) => {
+                eprintln!("{}", message);
+                return false;
+            }
+        },
+    };
+    idle::run_idle(path);
     true
 }
 
 #[cfg(not(windows))]
-fn run_idle_command() -> bool {
+fn run_idle_command(_args: &[String]) -> bool {
     eprintln!("blaze idle is only available on Windows.");
     false
 }
@@ -132,7 +166,7 @@ fn print_usage() {
     println!("  blaze fmt <path>...       Format .bl files in place (--check to only report)");
     println!("  blaze install <package>   Install a package from GitHub or direct URL");
     println!("  blaze test                Run all test_*.bl files in the tests/ directory");
-    println!("  blaze idle                Start the GUI code editor (IDLE, Windows only)");
+    println!("  blaze idle [file]         Start the GUI code editor (IDLE, Windows only)");
     println!("  blaze version             Print Blaze version");
     println!("  blaze                     Start the interactive REPL");
 }
@@ -246,7 +280,7 @@ fn main() {
         "test" => on_big_stack(run_tests),
         // Not on the interpreter thread: the editor owns the GUI message loop,
         // and it embeds no VM -- it shells out to `blaze run`, which gets its own.
-        "idle" => run_idle_command(),
+        "idle" => run_idle_command(&args[2..]),
         "-v" | "--version" => {
             println!("Blaze Version {}", VERSION);
             true

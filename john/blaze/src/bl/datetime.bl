@@ -1,0 +1,265 @@
+# datetime -- calendar arithmetic and formatting over `time`.
+#
+# UTC only, like the `time` module it is built on. There are no timezones here,
+# and saying so plainly is better than implying otherwise: a `DateTime` is a
+# number of seconds since the epoch, rendered through the proleptic Gregorian
+# calendar.
+
+import time
+
+DAY = 86400
+HOUR = 3600
+MINUTE = 60
+
+MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+DAY_NAMES = [
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+]
+
+def is_leap(year) {
+    if year % 400 == 0 { return true }
+    if year % 100 == 0 { return false }
+    return year % 4 == 0
+}
+
+def days_in_month(year, month) {
+    lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if month == 2 and is_leap(year) { return 29 }
+    return lengths[month - 1]
+}
+
+# Days from the epoch to a civil date, by Howard Hinnant's algorithm -- the same
+# one `time.utc` inverts. Correct for the proleptic Gregorian calendar, so leap
+# years need no special case.
+def days_from_civil(year, month, day) {
+    y = year
+    if month <= 2 { y -= 1 }
+    era = y // 400
+    yoe = y - era * 400
+    doy = (153 * (month + (-3 if month > 2 else 9)) + 2) // 5 + day - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+def timestamp_of(year, month, day, hour=0, minute=0, second=0) {
+    return days_from_civil(year, month, day) * DAY + hour * HOUR + minute * MINUTE + second
+}
+
+class DateTime {
+    def init(self, stamp=nil) {
+        self.stamp = stamp
+        if self.stamp == nil { self.stamp = int(time.time()) }
+        self._load()
+    }
+
+    def _load(self) {
+        parts = time.utc(self.stamp)
+        self.year = parts["year"]
+        self.month = parts["month"]
+        self.day = parts["day"]
+        self.hour = parts["hour"]
+        self.minute = parts["minute"]
+        self.second = parts["second"]
+        self.weekday = parts["weekday"]
+        self.yearday = parts["yearday"]
+    }
+
+    def timestamp(self) { return self.stamp }
+    def date(self) { return (self.year, self.month, self.day) }
+    def clock(self) { return (self.hour, self.minute, self.second) }
+    def month_name(self) { return MONTH_NAMES[self.month - 1] }
+    def day_name(self) { return DAY_NAMES[self.weekday] }
+    def is_leap_year(self) { return is_leap(self.year) }
+
+    def iso(self) { return time.iso(self.stamp) }
+    def iso_date(self) { return f"{_pad(self.year, 4)}-{_pad(self.month, 2)}-{_pad(self.day, 2)}" }
+    def iso_time(self) { return f"{_pad(self.hour, 2)}:{_pad(self.minute, 2)}:{_pad(self.second, 2)}" }
+
+    # A subset of strftime: %Y %m %d %H %M %S %j %B %b %A %a %p %I %%.
+    def format(self, pattern) {
+        out = ""
+        i = 0
+        while i < len(pattern) {
+            char = pattern[i]
+            if char != "%" or i + 1 >= len(pattern) {
+                out = out + char
+                i += 1
+                continue
+            }
+            code = pattern[i + 1]
+            out = out + self._code(code)
+            i += 2
+        }
+        return out
+    }
+
+    def _code(self, code) {
+        if code == "Y" { return _pad(self.year, 4) }
+        if code == "m" { return _pad(self.month, 2) }
+        if code == "d" { return _pad(self.day, 2) }
+        if code == "H" { return _pad(self.hour, 2) }
+        if code == "M" { return _pad(self.minute, 2) }
+        if code == "S" { return _pad(self.second, 2) }
+        if code == "j" { return _pad(self.yearday, 3) }
+        if code == "B" { return self.month_name() }
+        if code == "b" { return self.month_name()[0:3] }
+        if code == "A" { return self.day_name() }
+        if code == "a" { return self.day_name()[0:3] }
+        if code == "p" { return "AM" if self.hour < 12 else "PM" }
+        if code == "I" {
+            twelve = self.hour % 12
+            if twelve == 0 { twelve = 12 }
+            return _pad(twelve, 2)
+        }
+        if code == "%" { return "%" }
+        return "%" + code
+    }
+
+    # Arithmetic returns a new value; a DateTime never changes underneath you.
+    def add(self, days=0, hours=0, minutes=0, seconds=0) {
+        return DateTime(self.stamp + days * DAY + hours * HOUR + minutes * MINUTE + seconds)
+    }
+
+    def subtract(self, days=0, hours=0, minutes=0, seconds=0) {
+        return self.add(0 - days, 0 - hours, 0 - minutes, 0 - seconds)
+    }
+
+    # Calendar months, not 30 days: the day is clamped to the target month's
+    # length, so 31 January plus one month is 28 or 29 February.
+    def add_months(self, count) {
+        total = (self.year * 12 + self.month - 1) + count
+        year = total // 12
+        month = total % 12 + 1
+        day = self.day
+        limit = days_in_month(year, month)
+        if day > limit { day = limit }
+        return DateTime(timestamp_of(year, month, day, self.hour, self.minute, self.second))
+    }
+
+    def add_years(self, count) { return self.add_months(count * 12) }
+
+    # Seconds between two instants, positive when `self` is later.
+    def diff(self, other) { return self.stamp - other.stamp }
+    def days_until(self, other) { return (other.stamp - self.stamp) // DAY }
+
+    def start_of_day(self) {
+        return DateTime(timestamp_of(self.year, self.month, self.day))
+    }
+
+    def end_of_day(self) {
+        return DateTime(timestamp_of(self.year, self.month, self.day, 23, 59, 59))
+    }
+
+    def start_of_month(self) {
+        return DateTime(timestamp_of(self.year, self.month, 1))
+    }
+
+    def end_of_month(self) {
+        last = days_in_month(self.year, self.month)
+        return DateTime(timestamp_of(self.year, self.month, last, 23, 59, 59))
+    }
+
+    def replace(self, year=nil, month=nil, day=nil, hour=nil, minute=nil, second=nil) {
+        y = year
+        mo = month
+        d = day
+        h = hour
+        mi = minute
+        s = second
+        if y == nil { y = self.year }
+        if mo == nil { mo = self.month }
+        if d == nil { d = self.day }
+        if h == nil { h = self.hour }
+        if mi == nil { mi = self.minute }
+        if s == nil { s = self.second }
+        return DateTime(timestamp_of(y, mo, d, h, mi, s))
+    }
+
+    def __eq__(self, other) { return self.stamp == other.stamp }
+    def __lt__(self, other) { return self.stamp < other.stamp }
+    def __le__(self, other) { return self.stamp <= other.stamp }
+    def __str__(self) { return self.iso() }
+}
+
+def _pad(value, width) {
+    text = str(value)
+    negative = text.startswith("-")
+    if negative { text = text[1:len(text)] }
+    while len(text) < width { text = "0" + text }
+    if negative { return "-" + text }
+    return text
+}
+
+def now() { return DateTime() }
+def from_timestamp(stamp) { return DateTime(stamp) }
+
+def make(year, month, day, hour=0, minute=0, second=0) {
+    if month < 1 or month > 12 { throw f"month out of range: {month}" }
+    limit = days_in_month(year, month)
+    if day < 1 or day > limit { throw f"day out of range for that month: {day}" }
+    return DateTime(timestamp_of(year, month, day, hour, minute, second))
+}
+
+# Read `YYYY-MM-DD`, optionally followed by `THH:MM:SS` or ` HH:MM:SS`, with a
+# trailing `Z` allowed. Anything else is an error rather than a guess.
+def parse(text) {
+    body = text.strip()
+    if body.endswith("Z") { body = body[0:len(body) - 1] }
+    date_part = body
+    time_part = ""
+    if "T" in body {
+        index = body.find("T")
+        date_part = body[0:index]
+        time_part = body[index + 1:len(body)]
+    } else {
+        if " " in body {
+            index = body.find(" ")
+            date_part = body[0:index]
+            time_part = body[index + 1:len(body)]
+        }
+    }
+
+    fields = date_part.split("-")
+    if len(fields) != 3 { throw f"cannot parse as a date: {text}" }
+    year = int(fields[0])
+    month = int(fields[1])
+    day = int(fields[2])
+
+    hour = 0
+    minute = 0
+    second = 0
+    if len(time_part) > 0 {
+        clock = time_part.split(":")
+        if len(clock) < 2 { throw f"cannot parse as a time: {text}" }
+        hour = int(clock[0])
+        minute = int(clock[1])
+        if len(clock) > 2 { second = int(float(clock[2])) }
+    }
+    return make(year, month, day, hour, minute, second)
+}
+
+# Seconds as `3d 4h 5m 6s`, skipping the parts that are zero.
+def duration(seconds) {
+    remaining = seconds
+    sign = ""
+    if remaining < 0 {
+        sign = "-"
+        remaining = 0 - remaining
+    }
+    days = remaining // DAY
+    remaining = remaining % DAY
+    hours = remaining // HOUR
+    remaining = remaining % HOUR
+    minutes = remaining // MINUTE
+    secs = remaining % MINUTE
+
+    parts = []
+    if days > 0 { parts.append(f"{days}d") }
+    if hours > 0 { parts.append(f"{hours}h") }
+    if minutes > 0 { parts.append(f"{minutes}m") }
+    if secs > 0 or len(parts) == 0 { parts.append(f"{secs}s") }
+    return sign + " ".join(parts)
+}

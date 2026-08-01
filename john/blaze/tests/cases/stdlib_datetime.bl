@@ -1,0 +1,29 @@
+# datetime: fixed timestamps only, so this stays reproducible.
+import datetime
+
+d = datetime.make(2024, 2, 29, 13, 45, 6)
+print(d.iso(), d.timestamp())
+print(d.date(), d.clock(), d.day_name(), d.month_name(), d.is_leap_year())
+print(d.iso_date(), d.iso_time())
+print(d.format("%Y-%m-%d %H:%M:%S"))
+print(d.format("%A %a %B %b %j %I%p %%"))
+
+print(d.add(days=1).iso_date(), d.subtract(days=1).iso_date())
+print(d.add(hours=11).iso(), d.add(seconds=54).iso_time())
+# Calendar months clamp the day, so 29 Feb plus a year is 28 Feb.
+print(d.add_months(1).iso_date(), d.add_months(12).iso_date(), d.add_years(1).iso_date())
+print(d.start_of_day().iso(), d.end_of_month().iso())
+print(d.replace(year=2000).iso(), d.replace(hour=0, minute=0, second=0).iso())
+
+earlier = datetime.make(2024, 2, 28)
+print(d.diff(earlier), earlier.days_until(d), earlier < d, earlier == earlier)
+
+print(datetime.parse("2020-01-02T03:04:05Z").iso())
+print(datetime.parse("2020-01-02 03:04:05").iso())
+print(datetime.parse("2020-01-02").iso())
+print(datetime.from_timestamp(0).iso(), datetime.from_timestamp(-1).iso())
+
+print(datetime.is_leap(2000), datetime.is_leap(1900), datetime.is_leap(2024))
+print(datetime.days_in_month(2024, 2), datetime.days_in_month(2023, 2))
+print(datetime.duration(90061), datetime.duration(59), datetime.duration(-3600))
+print(datetime.timestamp_of(1970, 1, 1), datetime.timestamp_of(2000, 1, 1))

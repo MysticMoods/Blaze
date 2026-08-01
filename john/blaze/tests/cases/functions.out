@@ -13,7 +13,7 @@ true
 3.0
 0.0
 caught: Cannot import 'nope' from 'math'
-caught: Module not found: nosuchmodule
+caught: Module not found: nosuchmodule. No standard-library module by that name, and no 'nosuchmodule.bl' beside the script or on BLAZE_PATH.
 HELLO BOB
 HI ANN!
 in:v!

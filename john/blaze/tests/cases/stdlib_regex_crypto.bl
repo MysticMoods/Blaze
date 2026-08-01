@@ -1,0 +1,38 @@
+# regex and crypto: both deterministic, so both can be golden.
+# Nothing here uses uuid4 or random_hex, which by definition cannot be.
+import regex
+import crypto
+
+print(regex.test("^h.llo", "hello world"), regex.test("^x", "hello"))
+m = regex.find("(\w+)@(\w+)\.com", "mail bob@example.com now")
+print(m["text"], m["start"], m["end"], m["groups"])
+print(regex.find("zzz", "abc"))
+print(regex.find_texts("\d+", "a1 b22 c333"))
+print(regex.captures("(\d+)-(\d+)", "10-20"))
+print(regex.replace("\s+", "a  b   c", " "))
+print(regex.replace("o", "foo boo", "0", 1))
+print(regex.split(",\s*", "a, b,c"))
+print(regex.count("[aeiou]", "alphabet"))
+print(regex.escape("a.b*c"))
+print(regex.is_valid("(("), regex.is_valid("(a)"))
+
+named = regex.find("(?<year>\d{4})-(?<month>\d{2})", "on 2024-03-15")
+print(named["named"]["year"], named["named"]["month"])
+print(regex.group_names("(?<a>x)(y)"))
+# A group that did not participate is nil, not "".
+print(regex.captures("(a)|(b)", "a"))
+# Offsets are in characters, so a multi-byte character does not shift them.
+found = regex.find("é(\w)", "xxé9y")
+print(found["start"], found["end"], found["groups"])
+try { regex.test("(", "x") } catch e { print("caught a bad pattern") }
+
+print(crypto.sha256("abc"))
+print(crypto.sha1("abc"))
+print(crypto.md5("abc"))
+print(crypto.sha512("abc")[0:32])
+print(crypto.sha224("abc"), crypto.sha384("abc")[0:16])
+print(crypto.hmac_sha256("key", "The quick brown fox jumps over the lazy dog"))
+print(crypto.base64_encode("a"), crypto.base64_encode("ab"), crypto.base64_encode("abc"))
+print(crypto.base64_encode("hello world"), crypto.base64_decode("aGVsbG8gd29ybGQ="))
+print(crypto.hex_encode("hi"), crypto.hex_decode("6869"))
+print(crypto.constant_time_equals("secret", "secret"), crypto.constant_time_equals("a", "ab"))

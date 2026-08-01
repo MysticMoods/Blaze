@@ -1,0 +1,344 @@
+# collections -- container types beyond the four built in.
+#
+# Written in Blaze rather than Rust because none of it touches the OS. Each type
+# leans on the dunder protocol the VM already dispatches, so `d[k]`, `len(d)`,
+# `k in d` and `for x in d` all work on these exactly as on a built-in.
+#
+# Divergences from CPython, both from the same cause -- a Blaze dict is a hash
+# map with no insertion order:
+#   * Counter.most_common breaks ties by key rather than by first-seen.
+#   * OrderedDict is a real type here rather than a historical footnote.
+
+# A double-ended queue. Appending or popping at either end.
+class Deque {
+    def init(self, items=nil, maxlen=nil) {
+        self.items = []
+        self.maxlen = maxlen
+        if items != nil {
+            self.extend(items)
+        }
+    }
+
+    def append(self, value) {
+        self.items.append(value)
+        self._trim_left()
+    }
+
+    def appendleft(self, value) {
+        self.items.insert(0, value)
+        self._trim_right()
+    }
+
+    def extend(self, values) {
+        for value in values {
+            self.append(value)
+        }
+    }
+
+    def extendleft(self, values) {
+        # CPython reverses, because each element is pushed onto the front.
+        for value in values {
+            self.appendleft(value)
+        }
+    }
+
+    def pop(self) {
+        if len(self.items) == 0 {
+            throw "pop from an empty Deque"
+        }
+        return self.items.pop()
+    }
+
+    def popleft(self) {
+        if len(self.items) == 0 {
+            throw "popleft from an empty Deque"
+        }
+        return self.items.pop(0)
+    }
+
+    def peek(self) {
+        if len(self.items) == 0 { throw "peek at an empty Deque" }
+        return self.items[len(self.items) - 1]
+    }
+
+    def peekleft(self) {
+        if len(self.items) == 0 { throw "peekleft at an empty Deque" }
+        return self.items[0]
+    }
+
+    # Positive n moves the right end to the front, as CPython's does.
+    def rotate(self, n=1) {
+        count = len(self.items)
+        if count == 0 { return nil }
+        steps = n % count
+        for i in range(steps) {
+            self.items.insert(0, self.items.pop())
+        }
+        return nil
+    }
+
+    def clear(self) { self.items.clear() }
+    def copy(self) { return Deque(self.items, self.maxlen) }
+    def count(self, value) { return self.items.count(value) }
+    def index(self, value) { return self.items.index(value) }
+    def remove(self, value) { self.items.remove(value) }
+    def reverse(self) { self.items.reverse() }
+    def to_list(self) { return self.items.copy() }
+
+    def _trim_left(self) {
+        if self.maxlen != nil {
+            while len(self.items) > self.maxlen { self.items.pop(0) }
+        }
+    }
+
+    def _trim_right(self) {
+        if self.maxlen != nil {
+            while len(self.items) > self.maxlen { self.items.pop() }
+        }
+    }
+
+    def __len__(self) { return len(self.items) }
+    def __getitem__(self, index) { return self.items[index] }
+    def __setitem__(self, index, value) { self.items[index] = value }
+    def __contains__(self, value) { return value in self.items }
+    def __eq__(self, other) { return self.items == other.items }
+    def __str__(self) { return f"Deque({self.items})" }
+}
+
+# Sort helpers. Blaze has no lambda, so a key function is a real def.
+def _pair_key(pair) { return pair[0] }
+def _pair_count_desc(pair) { return 0 - pair[1] }
+
+# A multiset: how many times each hashable value was seen.
+class Counter {
+    def init(self, items=nil) {
+        self.counts = {}
+        if items != nil { self.update(items) }
+    }
+
+    # Accepts an iterable of values, or a dict of value -> count.
+    def update(self, items) {
+        if type(items) == "dict" {
+            for key in items {
+                self.counts[key] = self.get(key) + items[key]
+            }
+        } else {
+            for value in items {
+                self.counts[value] = self.get(value) + 1
+            }
+        }
+    }
+
+    def subtract(self, items) {
+        if type(items) == "dict" {
+            for key in items {
+                self.counts[key] = self.get(key) - items[key]
+            }
+        } else {
+            for value in items {
+                self.counts[value] = self.get(value) - 1
+            }
+        }
+    }
+
+    # A missing value counts zero rather than raising -- the whole point.
+    def get(self, key) {
+        if key in self.counts { return self.counts[key] }
+        return 0
+    }
+
+    def total(self) {
+        running = 0
+        for key in self.counts { running += self.counts[key] }
+        return running
+    }
+
+    # Every value repeated as many times as it was counted.
+    def elements(self) {
+        out = []
+        for key in sorted(self.counts.keys()) {
+            for i in range(self.get(key)) { out.append(key) }
+        }
+        return out
+    }
+
+    # Highest count first. Ties go to the smaller key, since a Blaze dict has no
+    # insertion order to fall back on the way CPython's does.
+    def most_common(self, n=nil) {
+        pairs = []
+        for key in self.counts { pairs.append((key, self.counts[key])) }
+        pairs = sorted(pairs, key=_pair_key)
+        pairs = sorted(pairs, key=_pair_count_desc)
+        if n == nil { return pairs }
+        return pairs[0:n]
+    }
+
+    def keys(self) { return sorted(self.counts.keys()) }
+    def values(self) { return [self.counts[k] for k in self.keys()] }
+    def items(self) { return [(k, self.counts[k]) for k in self.keys()] }
+    def to_dict(self) { return self.counts.copy() }
+    def copy(self) { return Counter(self.counts) }
+    def clear(self) { self.counts.clear() }
+
+    def __len__(self) { return len(self.counts) }
+    def __getitem__(self, key) { return self.get(key) }
+    def __setitem__(self, key, value) { self.counts[key] = value }
+    def __contains__(self, key) { return key in self.counts }
+    def __str__(self) { return f"Counter({self.counts})" }
+}
+
+# A dict whose missing keys are created on demand by a factory.
+class DefaultDict {
+    def init(self, factory) {
+        self.factory = factory
+        self.data = {}
+    }
+
+    # Reading an absent key *inserts* it, exactly as CPython's does. That is a
+    # surprise worth knowing, and it is what makes the grouping idiom work.
+    def __getitem__(self, key) {
+        if key not in self.data { self.data[key] = self.factory() }
+        return self.data[key]
+    }
+
+    def get(self, key, fallback=nil) {
+        if key in self.data { return self.data[key] }
+        return fallback
+    }
+
+    def keys(self) { return self.data.keys() }
+    def values(self) { return self.data.values() }
+    def items(self) { return self.data.items() }
+    def pop(self, key) { return self.data.pop(key) }
+    def clear(self) { self.data.clear() }
+    def to_dict(self) { return self.data.copy() }
+
+    def __setitem__(self, key, value) { self.data[key] = value }
+    def __contains__(self, key) { return key in self.data }
+    def __len__(self) { return len(self.data) }
+    def __str__(self) { return f"DefaultDict({self.data})" }
+}
+
+# A dict that remembers the order keys were first inserted.
+class OrderedDict {
+    def init(self, pairs=nil) {
+        self.data = {}
+        self.order = []
+        if pairs != nil {
+            for pair in pairs { self.set(pair[0], pair[1]) }
+        }
+    }
+
+    def set(self, key, value) {
+        if key not in self.data { self.order.append(key) }
+        self.data[key] = value
+    }
+
+    def get(self, key, fallback=nil) {
+        if key in self.data { return self.data[key] }
+        return fallback
+    }
+
+    def pop(self, key) {
+        if key not in self.data { throw f"key not found: {key}" }
+        self.order.remove(key)
+        return self.data.pop(key)
+    }
+
+    # Oldest first, or newest with last=true.
+    def popitem(self, last=true) {
+        if len(self.order) == 0 { throw "popitem from an empty OrderedDict" }
+        key = self.order[len(self.order) - 1]
+        if last == false { key = self.order[0] }
+        value = self.get(key)
+        self.pop(key)
+        return (key, value)
+    }
+
+    # Send an existing key to either end without disturbing its value.
+    def move_to_end(self, key, last=true) {
+        if key not in self.data { throw f"key not found: {key}" }
+        self.order.remove(key)
+        if last { self.order.append(key) } else { self.order.insert(0, key) }
+    }
+
+    def keys(self) { return self.order.copy() }
+    def values(self) { return [self.data[k] for k in self.order] }
+    def items(self) { return [(k, self.data[k]) for k in self.order] }
+    def clear(self) { self.data.clear()  self.order.clear() }
+    def to_dict(self) { return self.data.copy() }
+
+    def __getitem__(self, key) {
+        if key not in self.data { throw f"key not found: {key}" }
+        return self.data[key]
+    }
+    def __setitem__(self, key, value) { self.set(key, value) }
+    def __contains__(self, key) { return key in self.data }
+    def __len__(self) { return len(self.order) }
+    def __str__(self) {
+        parts = [f"{k}: {self.data[k]}" for k in self.order]
+        return "OrderedDict{" + ", ".join(parts) + "}"
+    }
+}
+
+# A fixed set of named fields. CPython builds a class per call; Blaze compiles
+# its classes, so this is one type that carries its field names instead.
+class Record {
+    def init(self, fields, values) {
+        if len(fields) != len(values) {
+            throw f"Record expects {len(fields)} values, got {len(values)}"
+        }
+        self.fields = fields
+        self.values = values
+    }
+
+    def get(self, name) {
+        index = self.fields.index(name)
+        return self.values[index]
+    }
+
+    def set(self, name, value) {
+        self.values[self.fields.index(name)] = value
+    }
+
+    def to_dict(self) {
+        out = {}
+        for i in range(len(self.fields)) { out[self.fields[i]] = self.values[i] }
+        return out
+    }
+
+    def to_tuple(self) { return tuple(self.values) }
+
+    def __getitem__(self, index) {
+        if type(index) == "string" { return self.get(index) }
+        return self.values[index]
+    }
+    def __setitem__(self, index, value) {
+        if type(index) == "string" { self.set(index, value) } else { self.values[index] = value }
+    }
+    def __len__(self) { return len(self.values) }
+    def __eq__(self, other) { return self.fields == other.fields and self.values == other.values }
+    def __str__(self) {
+        parts = [f"{self.fields[i]}={self.values[i]}" for i in range(len(self.fields))]
+        return "Record(" + ", ".join(parts) + ")"
+    }
+}
+
+# `Point = namedtuple(["x", "y"])` then `Point(1, 2)`.
+def namedtuple(fields) {
+    def build(*values) {
+        return Record(fields, list(values))
+    }
+    return build
+}
+
+# Group values by what `key` returns for each: {key: [value, ...]}.
+def group_by(items, key) {
+    groups = {}
+    for item in items {
+        bucket = key(item)
+        if bucket not in groups { groups[bucket] = [] }
+        groups[bucket].append(item)
+    }
+    return groups
+}

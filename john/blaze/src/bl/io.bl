@@ -1,0 +1,103 @@
+# io -- in-memory text streams.
+#
+# A StringIO is what lets code that writes to a file be tested without one, and
+# what makes building a large string cheap: appending to a list and joining once
+# is linear, where repeated `+` on a string is quadratic.
+
+class StringIO {
+    def init(self, initial="") {
+        self.parts = []
+        if len(initial) > 0 { self.parts.append(initial) }
+        self.cursor = 0
+    }
+
+    def write(self, text) {
+        piece = str(text)
+        self.parts.append(piece)
+        return len(piece)
+    }
+
+    def writeln(self, text="") {
+        return self.write(str(text) + "\n")
+    }
+
+    def writelines(self, lines) {
+        for line in lines { self.write(line) }
+    }
+
+    def getvalue(self) { return "".join(self.parts) }
+
+    # Reading consumes, as a real stream does: a second `read()` returns "".
+    def read(self, size=nil) {
+        body = self.getvalue()
+        if self.cursor >= len(body) { return "" }
+        stop = len(body)
+        if size != nil and self.cursor + size < stop { stop = self.cursor + size }
+        chunk = body[self.cursor:stop]
+        self.cursor = stop
+        return chunk
+    }
+
+    def readline(self) {
+        body = self.getvalue()
+        if self.cursor >= len(body) { return "" }
+        index = body.find("\n", self.cursor)
+        if index < 0 {
+            chunk = body[self.cursor:len(body)]
+            self.cursor = len(body)
+            return chunk
+        }
+        chunk = body[self.cursor:index + 1]
+        self.cursor = index + 1
+        return chunk
+    }
+
+    def readlines(self) {
+        out = []
+        line = self.readline()
+        while len(line) > 0 {
+            out.append(line)
+            line = self.readline()
+        }
+        return out
+    }
+
+    def lines(self) {
+        body = self.getvalue()
+        if len(body) == 0 { return [] }
+        out = body.split("\n")
+        # A trailing newline does not make an extra empty line.
+        if len(out) > 0 and out[len(out) - 1] == "" { out.pop() }
+        return out
+    }
+
+    def seek(self, position) { self.cursor = position }
+    def tell(self) { return self.cursor }
+    def truncate(self) { self.parts = []  self.cursor = 0 }
+    def close(self) { return nil }
+
+    # So `with StringIO() as out { ... }` works.
+    def __enter__(self) { return self }
+    def __exit__(self) { return nil }
+
+    def __len__(self) { return len(self.getvalue()) }
+    def __str__(self) { return self.getvalue() }
+}
+
+# Grows a string in linear time. The same idea as StringIO with a narrower API,
+# for when you only ever append.
+class Builder {
+    def init(self, separator="") {
+        self.parts = []
+        self.separator = separator
+    }
+    def add(self, text) { self.parts.append(str(text))  return self }
+    def extend(self, items) {
+        for item in items { self.parts.append(str(item)) }
+        return self
+    }
+    def build(self) { return self.separator.join(self.parts) }
+    def clear(self) { self.parts.clear() }
+    def __len__(self) { return len(self.parts) }
+    def __str__(self) { return self.build() }
+}

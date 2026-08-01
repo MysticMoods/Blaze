@@ -265,6 +265,65 @@ impl VM {
         // `min`, `max`, and `sorted` live in `callbacks.rs`: each takes a `key`
         // function, which a plain `NativeFunction` has no way to call.
 
+        // A character's Unicode code point, and back. The pair is what lets
+        // string handling be written in Blaze at all -- `urllib`'s percent
+        // encoding has to see the UTF-8 of a character to encode it.
+        globals.insert("ord".to_string(), Value::NativeFunction(|args| {
+            let Some(Value::Str(text)) = args.first() else {
+                return Err("ord() expects a string".to_string());
+            };
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(Value::Int(c as i64)),
+                _ => Err(format!(
+                    "ord() expects a single character, got {} of them",
+                    text.chars().count()
+                )),
+            }
+        }));
+
+        globals.insert("chr".to_string(), Value::NativeFunction(|args| {
+            let code = match args.first() {
+                Some(Value::Int(n)) => *n,
+                Some(Value::Bool(b)) => i64::from(*b),
+                _ => return Err("chr() expects an integer".to_string()),
+            };
+            u32::try_from(code)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| Value::Str(c.to_string()))
+                .ok_or_else(|| format!("chr() argument is not a Unicode code point: {}", code))
+        }));
+
+        // Radix rendering, spelled as Python spells it: prefixed, and negative
+        // numbers carry the sign in front of the prefix (`-0xff`).
+        fn radix(args: &[Value], prefix: &str, base: u32, who: &str) -> Result<Value, String> {
+            let value = match args.first() {
+                Some(Value::Int(n)) => num_bigint::BigInt::from(*n),
+                Some(Value::Bool(b)) => num_bigint::BigInt::from(i64::from(*b)),
+                Some(Value::BigInt(n)) => (**n).clone(),
+                _ => return Err(format!("{}() expects an integer", who)),
+            };
+            let negative = value.sign() == num_bigint::Sign::Minus;
+            let digits = value.magnitude().to_str_radix(base);
+            Ok(Value::Str(format!(
+                "{}{}{}",
+                if negative { "-" } else { "" },
+                prefix,
+                digits
+            )))
+        }
+
+        globals.insert("hex".to_string(), Value::NativeFunction(|args| {
+            radix(&args, "0x", 16, "hex")
+        }));
+        globals.insert("bin".to_string(), Value::NativeFunction(|args| {
+            radix(&args, "0b", 2, "bin")
+        }));
+        globals.insert("oct".to_string(), Value::NativeFunction(|args| {
+            radix(&args, "0o", 8, "oct")
+        }));
+
         globals.insert("abs".to_string(), Value::NativeFunction(|args| {
             match args.first().ok_or("abs() requires 1 argument")? {
                 // `abs(i64::MIN)` is the one case that does not fit, so it
@@ -578,14 +637,29 @@ impl VM {
                                 pc = start;
                                 return Ok(());
                             }
-                            // `+` is also string concatenation.
-                            let res = if let (Value::Str(x), Value::Str(y)) = (&a, &b) {
-                                Value::Str(x.clone() + y)
-                            } else {
-                                numeric_binop(a, b, "+",
+                            // `+` is also concatenation, for the three sequence
+                            // types. A new sequence comes back; neither operand
+                            // is touched, which is what keeps it distinct from
+                            // `extend`.
+                            let res = match (&a, &b) {
+                                (Value::Str(x), Value::Str(y)) => Value::Str(x.clone() + y),
+                                (Value::List(x), Value::List(y)) => {
+                                    let mut out = x.borrow().clone();
+                                    // Borrowed separately, since `xs + xs` is the
+                                    // same cell twice and a second `borrow_mut`
+                                    // would panic rather than raise.
+                                    out.extend(y.borrow().iter().cloned());
+                                    Value::new_list(out)
+                                }
+                                (Value::Tuple(x), Value::Tuple(y)) => {
+                                    let mut out = x.clone();
+                                    out.extend(y.iter().cloned());
+                                    Value::Tuple(out)
+                                }
+                                _ => numeric_binop(a, b, "+",
                                     |x, y| Ok(x.checked_add(y)),
                                     |x, y| Ok(x + y),
-                                    |x, y| x + y)?
+                                    |x, y| x + y)?,
                             };
                             self.stack.push(res);
                         }
@@ -618,6 +692,16 @@ impl VM {
                                 self.dispatch_dunder(&a, "__mul__", vec![b.clone()], pc)?
                             {
                                 pc = start;
+                                return Ok(());
+                            }
+                            // Repetition, as in Python: `"-" * 3` and `[0] * 3`.
+                            // A count of zero or less gives an empty result
+                            // rather than an error, which is what makes
+                            // `"-" * width` safe for a computed width.
+                            if let Some(repeated) = repeat_sequence(&a, &b)
+                                .or_else(|| repeat_sequence(&b, &a))
+                            {
+                                self.stack.push(repeated?);
                                 return Ok(());
                             }
                             let res = numeric_binop(a, b, "*",
@@ -2308,7 +2392,10 @@ impl VM {
                                     if let Some(reason) = crate::stdlib::unavailable_reason(&name) {
                                         return Err(format!("Cannot import '{}': {}", name, reason));
                                     }
-                                    self.load_user_module(&name)?
+                                    match crate::stdlib::embedded_source(&name) {
+                                        Some(source) => self.load_embedded_module(&name, source)?,
+                                        None => self.load_user_module(&name)?,
+                                    }
                                 }
                             };
                             self.stack.push(module);
@@ -2431,12 +2518,35 @@ impl VM {
         candidates.into_iter().find(|p| p.exists())
     }
 
+    /// Load a stdlib module written in Blaze and compiled into the binary.
+    ///
+    /// Identical to a user module past the point where the source comes from, so
+    /// there is only one module system. The cache key cannot collide with a path:
+    /// `<builtin>` is not a legal filename on Windows.
+    fn load_embedded_module(&mut self, name: &str, source: &str) -> Result<Value, String> {
+        let key = format!("<builtin>/{}", name);
+        if let Some(cached) = self.module_cache.get(&key) {
+            return Ok(cached.clone());
+        }
+        if self.loading_modules.contains(&key) {
+            return Err(format!("Circular import: {}", name));
+        }
+
+        self.loading_modules.push(key.clone());
+        let result = self.build_module(name, source);
+        self.loading_modules.pop();
+
+        let module = result?;
+        self.module_cache.insert(key, module.clone());
+        Ok(module)
+    }
+
     /// Load a user-written `.bl` module, memoized per VM by resolved path so that
     /// importing the same module twice does not re-parse it or append a second
     /// copy of its bytecode. Cycles are reported instead of recursing forever.
     fn load_user_module(&mut self, name: &str) -> Result<Value, String> {
         let path = Self::resolve_module_path(name)
-            .ok_or_else(|| format!("Module not found: {}", name))?;
+            .ok_or_else(|| crate::stdlib::module_not_found(name))?;
         let key = std::fs::canonicalize(&path)
             .unwrap_or_else(|_| path.clone())
             .to_string_lossy()
@@ -2486,38 +2596,158 @@ impl VM {
         });
         let stream = chumsky::Stream::from_iter(code.len()..code.len(), iter);
 
-        let ast_tree = crate::parser::program_parser()
-            .parse(stream)
-            .map_err(|_| format!("Syntax error in module {}", name))?;
+        // A module's parse error used to arrive as a bare "Syntax error in
+        // module x", which is next to useless in a file the caller did not
+        // write -- including this crate's own embedded stdlib.
+        let ast_tree = crate::parser::program_parser().parse(stream).map_err(|errors| {
+            match errors.first() {
+                Some(first) => {
+                    let offset = first.span().start.min(code.len());
+                    let line_start = code[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                    let line = code[..line_start].matches('\n').count() + 1;
+                    let column = offset - line_start + 1;
+                    let text = code[line_start..]
+                        .split('\n')
+                        .next()
+                        .unwrap_or("")
+                        .trim_end();
+                    format!(
+                        "Syntax error in module {} at line {}, column {}:\n    {}",
+                        name,
+                        line,
+                        column,
+                        text.trim()
+                    )
+                }
+                None => format!("Syntax error in module {}", name),
+            }
+        })?;
 
         crate::typechecker::check_program(&ast_tree)
             .map_err(|e| format!("Type error in module {}: {}", name, e))?;
 
-        let bytecode = crate::compiler::compile_to_bytecode(ast_tree, 0);
+        // Compiled twice, and it has to be. Every jump target and function start
+        // the compiler emits is absolute, so code compiled for index 0 cannot be
+        // pasted anywhere else -- a `while` inside a module function would jump
+        // into whatever host instruction happened to sit at that index. The child
+        // VM runs the copy built for 0; the copy spliced in below is built for the
+        // index it will actually live at.
+        let offset = self.instructions.len();
+        let bytecode = crate::compiler::compile_to_bytecode(ast_tree.clone(), 0);
+        let spliced = crate::compiler::compile_to_bytecode(ast_tree, offset);
         let mut module_vm = VM::new(&bytecode);
+        // Everything the module VM starts with is a builtin (or a class, which is
+        // seeded before the run). Anything else in its globals afterwards is a
+        // module-level binding, and those are what have to be namespaced below.
+        let builtins: std::collections::HashSet<String> =
+            module_vm.globals.keys().cloned().collect();
         // Nested imports inside the module share this VM's cycle stack.
         module_vm.loading_modules = self.loading_modules.clone();
         module_vm
             .run()
             .map_err(|e| format!("Runtime error in module {}: {}", name, e))?;
 
-        let mut globals = module_vm.globals.clone();
-        let offset = self.instructions.len();
-        self.instructions.extend(bytecode.instructions.clone());
+        let qualify = |n: &str| format!("{}.{}", name, n);
+
+        // The module's own top-level names. A method's key already contains a
+        // `.`, which is what distinguishes it from a plain function.
+        let mut owned: std::collections::HashSet<String> = module_vm
+            .globals
+            .keys()
+            .filter(|k| !builtins.contains(*k))
+            .cloned()
+            .collect();
+        owned.extend(spliced.classes.keys().cloned());
+        owned.extend(
+            spliced
+                .functions
+                .keys()
+                .filter(|k| !k.contains('.'))
+                .cloned(),
+        );
+
+        // Every global reference in the module's code is name-keyed and resolved
+        // at *run* time against whichever VM is executing. Once its instructions
+        // are spliced into this one, `helper()` inside the module would look up a
+        // host global called `helper` -- so each reference to a name the module
+        // owns is rewritten to the namespaced one it is registered under. Without
+        // this a module function could not call its own sibling, and two modules
+        // defining `Node` would share one method table.
+        let rewritten = spliced.instructions.iter().map(|instruction| {
+            use Instruction::*;
+            match instruction {
+                LoadGlobal(n) if owned.contains(n) => LoadGlobal(qualify(n)),
+                StoreGlobal(n) if owned.contains(n) => StoreGlobal(qualify(n)),
+                DeclareGlobal(n) if owned.contains(n) => DeclareGlobal(qualify(n)),
+                Instantiate(c, argc, kw) if owned.contains(c) => {
+                    Instantiate(qualify(c), *argc, kw.clone())
+                }
+                // A nested `def` is compiled out of line under a mangled name
+                // (`build#0`) that the closure carries at run time, so it needs
+                // the same treatment even though no user could write it.
+                MakeClosure(f, sources) if spliced.functions.contains_key(f) => {
+                    MakeClosure(qualify(f), sources.clone())
+                }
+                other => other.clone(),
+            }
+        });
+        self.instructions.extend(rewritten);
         self.instruction_spans
-            .extend(bytecode.instruction_spans.clone());
+            .extend(spliced.instruction_spans.clone());
 
-        for (f_name, start_pc) in &bytecode.functions {
-            let namespaced_name = format!("{}.{}", name, f_name);
-            self.functions.insert(namespaced_name.clone(), start_pc + offset);
-            globals.insert(f_name.clone(), Value::Str(namespaced_name));
+        let mut exports = HashMap::new();
+
+        for (f_name, start_pc) in &spliced.functions {
+            let namespaced = qualify(f_name);
+            self.functions.insert(namespaced.clone(), *start_pc);
+            // A method is reached through its class, never by name.
+            if !f_name.contains('.') {
+                exports.insert(f_name.clone(), Value::Function(namespaced));
+            }
         }
-        for (f_name, params_data) in &bytecode.function_params {
+        for (f_name, params_data) in &spliced.function_params {
             self.function_params
-                .insert(format!("{}.{}", name, f_name), params_data.clone());
+                .insert(qualify(f_name), params_data.clone());
+        }
+        for (m_name, kind) in &spliced.method_kinds {
+            self.method_kinds.insert(qualify(m_name), *kind);
         }
 
-        Ok(crate::instructions::dict_from_strings(globals))
+        // A class is reached through its *name*: `find_method` mangles
+        // `Class.method` and `new_instance` looks the class up in globals, so the
+        // namespaced name has to be the one it carries.
+        for (c_name, class_val) in &spliced.classes {
+            let Value::Class(_, extends, decls, fields) = class_val else {
+                continue;
+            };
+            let bases = extends
+                .iter()
+                .map(|base| {
+                    if owned.contains(base) {
+                        qualify(base)
+                    } else {
+                        base.clone()
+                    }
+                })
+                .collect();
+            let qualified =
+                Value::Class(qualify(c_name), bases, decls.clone(), Rc::clone(fields));
+            self.globals.insert(qualify(c_name), qualified.clone());
+            exports.insert(c_name.clone(), qualified);
+        }
+
+        // Module-level data, under the name its own code will now ask for.
+        for key in &owned {
+            if let Some(value) = module_vm.globals.get(key) {
+                if matches!(value, Value::Class(..)) {
+                    continue; // Already registered above, with its bases fixed up.
+                }
+                self.globals.insert(qualify(key), value.clone());
+                exports.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+
+        Ok(crate::instructions::dict_from_strings(exports))
     }
 
     /// Field initializers declared by a class's ancestors, nearest parent first.
@@ -2981,11 +3211,20 @@ impl VM {
         let Value::Object(ref actual, ref obj_ref) = obj else {
             unreachable!("new_instance always returns an Object");
         };
-        if self.find_method(actual, "init").is_some() {
+        // The *lookup* class must be the one the MRO walk actually found `init`
+        // on, not the receiver's own: `call_blaze` re-mangles `Class.method` from
+        // it, so passing the subclass asks for an `init` that inheritance was
+        // supposed to supply. `new B(1)` went through `Instantiate`, which already
+        // used the resolved name, so only the class-as-callable form was wrong.
+        if let Some((mangled, _)) = self.find_method(actual, "init") {
+            let owner = mangled
+                .strip_suffix(".init")
+                .unwrap_or(actual)
+                .to_string();
             let receiver = Value::BoundMethod(
                 obj_ref.clone(),
                 actual.clone(),
-                actual.clone(),
+                owner,
                 "init".to_string(),
             );
             // `init`'s own return value is discarded; the object is the result.
@@ -3733,6 +3972,58 @@ fn slice_insert_point(start: Option<i64>, len: usize) -> usize {
 }
 
 /// A short, user-facing name for a value's type, for error messages.
+/// `sequence * count` for the three sequence types, or `None` when this pair is
+/// not a repetition at all and should go to the numeric path.
+///
+/// A `bool` counts as its integer, as everywhere else in the language. The
+/// result is capped so that `"x" * 10_000_000_000` reports a length rather than
+/// trying to allocate it.
+fn repeat_sequence(sequence: &Value, count: &Value) -> Option<Result<Value, String>> {
+    const MAX_REPEAT: i64 = 1 << 30;
+
+    let times = match count {
+        Value::Int(n) => *n,
+        Value::Bool(b) => i64::from(*b),
+        _ => return None,
+    };
+
+    let length = match sequence {
+        Value::Str(s) => s.len() as i64,
+        Value::List(items) => items.borrow().len() as i64,
+        Value::Tuple(items) => items.len() as i64,
+        _ => return None,
+    };
+
+    if times > 0 && length.saturating_mul(times) > MAX_REPEAT {
+        return Some(Err(format!(
+            "repeating this sequence {} times would need {} elements",
+            times,
+            length.saturating_mul(times)
+        )));
+    }
+    let n = times.max(0) as usize;
+
+    Some(Ok(match sequence {
+        Value::Str(s) => Value::Str(s.repeat(n)),
+        Value::List(items) => {
+            let source = items.borrow();
+            let mut out = Vec::with_capacity(source.len() * n);
+            for _ in 0..n {
+                out.extend(source.iter().cloned());
+            }
+            Value::new_list(out)
+        }
+        Value::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len() * n);
+            for _ in 0..n {
+                out.extend(items.iter().cloned());
+            }
+            Value::Tuple(out)
+        }
+        _ => unreachable!("length matched only the three sequence types"),
+    }))
+}
+
 pub(crate) fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Nil => "nil",

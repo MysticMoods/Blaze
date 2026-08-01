@@ -1,0 +1,126 @@
+# textwrap -- reflowing paragraphs to a column width.
+
+# Split `text` into lines no longer than `width`, breaking at spaces.
+#
+# A single word longer than the width is left over-long rather than split, since
+# breaking an identifier or a URL is usually worse than a ragged margin. Pass
+# `break_long = true` for the other behaviour.
+def wrap(text, width=70, break_long=false) {
+    if width < 1 { throw "wrap() width must be at least 1" }
+    lines = []
+    current = ""
+    for word in text.split() {
+        piece = word
+        if break_long {
+            while len(piece) > width {
+                if len(current) > 0 {
+                    lines.append(current)
+                    current = ""
+                }
+                lines.append(piece[0:width])
+                piece = piece[width:len(piece)]
+            }
+        }
+        if len(current) == 0 {
+            current = piece
+        } else {
+            if len(current) + 1 + len(piece) <= width {
+                current = current + " " + piece
+            } else {
+                lines.append(current)
+                current = piece
+            }
+        }
+    }
+    if len(current) > 0 { lines.append(current) }
+    return lines
+}
+
+def fill(text, width=70, break_long=false) {
+    return "\n".join(wrap(text, width, break_long))
+}
+
+# Collapse to one line, cut to `width`, ending with `placeholder`.
+def shorten(text, width=70, placeholder="...") {
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= width { return collapsed }
+    if width <= len(placeholder) { return placeholder[0:width] }
+    keep = width - len(placeholder)
+    cut = collapsed[0:keep]
+    # Prefer to end on a word boundary rather than mid-word.
+    space = cut.rfind(" ")
+    if space > 0 { cut = cut[0:space] }
+    return cut.rstrip() + placeholder
+}
+
+# Put `prefix` in front of every line. Blank lines are left alone, matching
+# CPython's default predicate.
+def indent(text, prefix, all_lines=false) {
+    out = []
+    for line in text.split("\n") {
+        if all_lines or len(line.strip()) > 0 { out.append(prefix + line) } else { out.append(line) }
+    }
+    return "\n".join(out)
+}
+
+# Remove the longest common leading whitespace from every non-blank line.
+def dedent(text) {
+    lines = text.split("\n")
+    common = nil
+    for line in lines {
+        if len(line.strip()) == 0 { continue }
+        margin = line[0:len(line) - len(line.lstrip())]
+        if common == nil {
+            common = margin
+        } else {
+            shared = ""
+            limit = len(common)
+            if len(margin) < limit { limit = len(margin) }
+            for i in range(limit) {
+                if common[i] == margin[i] { shared = shared + common[i] } else { i = limit }
+            }
+            common = shared
+        }
+    }
+    if common == nil or len(common) == 0 { return text }
+    out = []
+    for line in lines {
+        if line.startswith(common) { out.append(line[len(common):len(line)]) } else { out.append(line) }
+    }
+    return "\n".join(out)
+}
+
+# Pad or truncate to exactly `width`.
+def fit(text, width, align="left") {
+    if len(text) > width { return text[0:width] }
+    if align == "right" { return text.rjust(width) }
+    if align == "center" { return text.center(width) }
+    return text.ljust(width)
+}
+
+# Render rows as an aligned plain-text table. `rows` is a list of lists; the
+# first row is treated as a header when `header` is true.
+def table(rows, header=true) {
+    if len(rows) == 0 { return "" }
+    widths = []
+    for row in rows {
+        for i in range(len(row)) {
+            cell = str(row[i])
+            while len(widths) <= i { widths.append(0) }
+            if len(cell) > widths[i] { widths[i] = len(cell) }
+        }
+    }
+    out = []
+    for index in range(len(rows)) {
+        parts = []
+        row = rows[index]
+        for i in range(len(row)) { parts.append(str(row[i]).ljust(widths[i])) }
+        out.append("  ".join(parts).rstrip())
+        if header and index == 0 {
+            rule = []
+            for w in widths { rule.append("-" * w) }
+            out.append("  ".join(rule))
+        }
+    }
+    return "\n".join(out)
+}

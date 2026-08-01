@@ -1,0 +1,138 @@
+# functools -- operations on functions themselves.
+#
+# `reduce` is not here: it is a global builtin, because Blaze had nowhere to put
+# it before this module existed and moving it now would break every script.
+
+# Fix the leading arguments of a function: `add5 = partial(add, 5)`.
+def partial(f, *bound) {
+    fixed = list(bound)
+    def applied(*rest) {
+        return apply(f, fixed + list(rest))
+    }
+    return applied
+}
+
+# Fix the *trailing* arguments instead, which is what you want for a function
+# whose interesting parameter comes first.
+def partial_right(f, *bound) {
+    fixed = list(bound)
+    def applied(*rest) {
+        return apply(f, list(rest) + fixed)
+    }
+    return applied
+}
+
+# Cache results by argument tuple. Unbounded -- see `lru_cache` for a bounded one.
+#
+# Only hashable arguments can be cached, which is the same restriction CPython
+# has; a list argument raises rather than being silently ignored.
+def cache(f) {
+    store = {}
+    def cached(*args) {
+        key = tuple(args)
+        if key in store { return store[key] }
+        value = apply(f, list(args))
+        store[key] = value
+        return value
+    }
+    return cached
+}
+
+def memoize(f) { return cache(f) }
+
+# Bounded cache. Evicts the least recently used entry once `size` is exceeded.
+def lru_cache(f, size=128) {
+    store = {}
+    order = []
+    def cached(*args) {
+        key = tuple(args)
+        if key in store {
+            order.remove(key)
+            order.append(key)
+            return store[key]
+        }
+        value = apply(f, list(args))
+        store[key] = value
+        order.append(key)
+        if len(order) > size {
+            oldest = order.pop(0)
+            store.pop(oldest)
+        }
+        return value
+    }
+    return cached
+}
+
+# compose(f, g)(x) is f(g(x)) -- rightmost runs first, as in mathematics.
+def compose(*functions) {
+    fns = list(functions)
+    def composed(value) {
+        result = value
+        i = len(fns) - 1
+        while i >= 0 {
+            result = fns[i](result)
+            i -= 1
+        }
+        return result
+    }
+    return composed
+}
+
+# Left to right instead, which reads better for a data pipeline.
+def pipe(*functions) {
+    fns = list(functions)
+    def piped(value) {
+        result = value
+        for f in fns { result = f(result) }
+        return result
+    }
+    return piped
+}
+
+def identity(value) { return value }
+
+# Always answers with the same thing, whatever it is asked.
+def constant(value) {
+    def always(*ignored) { return value }
+    return always
+}
+
+# The negation of a predicate.
+def complement(predicate) {
+    def negated(*args) { return not apply(predicate, list(args)) }
+    return negated
+}
+
+# Call f until it stops changing its input, or `limit` rounds have passed.
+def fixpoint(f, start, limit=1000) {
+    current = start
+    for i in range(limit) {
+        following = f(current)
+        if following == current { return current }
+        current = following
+    }
+    return current
+}
+
+# Turn a two-argument comparison into a `key=` function's ordering by counting
+# how many items sort before each one. O(n^2), so it is for small inputs and for
+# the cases where no key function exists.
+def sort_by_cmp(items, compare) {
+    values = list(items)
+    out = []
+    for value in values {
+        placed = false
+        index = 0
+        while index < len(out) {
+            if compare(value, out[index]) < 0 {
+                out.insert(index, value)
+                placed = true
+                index = len(out)
+            } else {
+                index += 1
+            }
+        }
+        if not placed { out.append(value) }
+    }
+    return out
+}

@@ -1,0 +1,144 @@
+# csv -- comma-separated values, with RFC 4180 quoting.
+#
+# Quoting is the whole difficulty: a field may contain the delimiter, a newline,
+# or a quote character, and only the quoting rules tell them apart from the real
+# thing. `parse` is therefore a character scanner rather than a `split`.
+
+# Split one record into fields. Embedded newlines are not handled here -- use
+# `parse`, which reads across them.
+def parse_line(line, delimiter=",", quote="\"") {
+    fields = []
+    field = ""
+    inside = false
+    i = 0
+    while i < len(line) {
+        char = line[i]
+        if inside {
+            if char == quote {
+                # A doubled quote inside a quoted field is one literal quote.
+                if i + 1 < len(line) and line[i + 1] == quote {
+                    field = field + quote
+                    i += 1
+                } else {
+                    inside = false
+                }
+            } else {
+                field = field + char
+            }
+        } else {
+            if char == quote {
+                inside = true
+            } else {
+                if char == delimiter {
+                    fields.append(field)
+                    field = ""
+                } else {
+                    field = field + char
+                }
+            }
+        }
+        i += 1
+    }
+    fields.append(field)
+    return fields
+}
+
+# Every record in `text`. A newline inside a quoted field stays part of it,
+# which is why this cannot be `text.split("\n")` followed by `parse_line`.
+def parse(text, delimiter=",", quote="\"") {
+    rows = []
+    fields = []
+    field = ""
+    inside = false
+    i = 0
+    body = text.replace("\r\n", "\n")
+    while i < len(body) {
+        char = body[i]
+        if inside {
+            if char == quote {
+                if i + 1 < len(body) and body[i + 1] == quote {
+                    field = field + quote
+                    i += 1
+                } else {
+                    inside = false
+                }
+            } else {
+                field = field + char
+            }
+        } else {
+            if char == quote {
+                inside = true
+            } else {
+                if char == delimiter {
+                    fields.append(field)
+                    field = ""
+                } else {
+                    if char == "\n" {
+                        fields.append(field)
+                        rows.append(fields)
+                        fields = []
+                        field = ""
+                    } else {
+                        field = field + char
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    # A file with no trailing newline still has a last record.
+    if len(field) > 0 or len(fields) > 0 {
+        fields.append(field)
+        rows.append(fields)
+    }
+    return rows
+}
+
+# Records as dicts, keyed by the first row.
+def parse_dicts(text, delimiter=",", quote="\"") {
+    rows = parse(text, delimiter, quote)
+    if len(rows) == 0 { return [] }
+    header = rows[0]
+    out = []
+    for row in rows[1:len(rows)] {
+        record = {}
+        for i in range(len(header)) {
+            if i < len(row) { record[header[i]] = row[i] } else { record[header[i]] = "" }
+        }
+        out.append(record)
+    }
+    return out
+}
+
+# Quote a field only when it needs it, as CPython's QUOTE_MINIMAL does.
+def format_field(value, delimiter=",", quote="\"") {
+    text = str(value)
+    needs = delimiter in text or quote in text or "\n" in text or "\r" in text
+    if not needs { return text }
+    return quote + text.replace(quote, quote + quote) + quote
+}
+
+def format_row(row, delimiter=",", quote="\"") {
+    return delimiter.join([format_field(cell, delimiter, quote) for cell in row])
+}
+
+def format(rows, delimiter=",", quote="\"") {
+    return "\n".join([format_row(row, delimiter, quote) for row in rows])
+}
+
+# Dicts back to CSV. `fields` fixes the column order; without it the keys of the
+# first record are used, sorted, since a Blaze dict has no insertion order.
+def format_dicts(records, fields=nil, delimiter=",", quote="\"") {
+    if len(records) == 0 { return "" }
+    header = fields
+    if header == nil { header = sorted(records[0].keys()) }
+    rows = [header]
+    for record in records {
+        row = []
+        for name in header {
+            if name in record { row.append(record[name]) } else { row.append("") }
+        }
+        rows.append(row)
+    }
+    return format(rows, delimiter, quote)
+}

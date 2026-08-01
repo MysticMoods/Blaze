@@ -1,0 +1,209 @@
+# statistics -- summary measures over a sequence of numbers.
+#
+# Note the `1.0 *` scattered through this file. Blaze's `/` truncates when both
+# operands are integers, so a mean of [1, 2] would be 1 rather than 1.5 without
+# it. Every division here that must be exact multiplies by 1.0 first.
+
+import math
+
+def _numbers(data) {
+    values = list(data)
+    if len(values) == 0 { throw "statistics: no data points" }
+    return values
+}
+
+def mean(data) {
+    values = _numbers(data)
+    return (1.0 * sum(values)) / len(values)
+}
+
+# Same as mean, named for symmetry with CPython's float-forcing version.
+def fmean(data) { return mean(data) }
+
+def median(data) {
+    values = sorted(_numbers(data))
+    n = len(values)
+    middle = n // 2
+    if n % 2 == 1 { return values[middle] }
+    return (1.0 * (values[middle - 1] + values[middle])) / 2
+}
+
+# The lower of the two middle values, never an average.
+def median_low(data) {
+    values = sorted(_numbers(data))
+    n = len(values)
+    if n % 2 == 1 { return values[n // 2] }
+    return values[n // 2 - 1]
+}
+
+def median_high(data) {
+    values = sorted(_numbers(data))
+    return values[len(values) // 2]
+}
+
+# The most common value. Ties go to the smallest, since a Blaze dict has no
+# insertion order for "first seen" to mean anything.
+def mode(data) {
+    counts = _counts(_numbers(data))
+    best = nil
+    best_count = -1
+    for key in sorted(counts.keys()) {
+        if counts[key] > best_count {
+            best = key
+            best_count = counts[key]
+        }
+    }
+    return best
+}
+
+# Every value tied for most common.
+def multimode(data) {
+    counts = _counts(_numbers(data))
+    best_count = 0
+    for key in counts {
+        if counts[key] > best_count { best_count = counts[key] }
+    }
+    return [k for k in sorted(counts.keys()) if counts[k] == best_count]
+}
+
+def _counts(values) {
+    counts = {}
+    for value in values {
+        if value in counts { counts[value] += 1 } else { counts[value] = 1 }
+    }
+    return counts
+}
+
+# Population variance: divides by n, for when the data *is* the population.
+def pvariance(data, centre=nil) {
+    values = _numbers(data)
+    mu = centre
+    if mu == nil { mu = mean(values) }
+    total = 0.0
+    for value in values { total += (value - mu) ** 2 }
+    return total / len(values)
+}
+
+# Sample variance: divides by n - 1, for when the data is a sample of something
+# larger. This is the one to use when in doubt, and the reason both exist.
+def variance(data, centre=nil) {
+    values = _numbers(data)
+    if len(values) < 2 { throw "variance requires at least two data points" }
+    mu = centre
+    if mu == nil { mu = mean(values) }
+    total = 0.0
+    for value in values { total += (value - mu) ** 2 }
+    return total / (len(values) - 1)
+}
+
+def pstdev(data, centre=nil) { return math.sqrt(pvariance(data, centre)) }
+def stdev(data, centre=nil) { return math.sqrt(variance(data, centre)) }
+
+# n / sum(1/x). Undefined if any value is zero or negative.
+def harmonic_mean(data) {
+    values = _numbers(data)
+    total = 0.0
+    for value in values {
+        if value <= 0 { throw "harmonic_mean requires positive values" }
+        total += 1.0 / value
+    }
+    return len(values) / total
+}
+
+# The nth root of the product, computed in log space so a long sequence does not
+# overflow before the root is taken.
+def geometric_mean(data) {
+    values = _numbers(data)
+    total = 0.0
+    for value in values {
+        if value <= 0 { throw "geometric_mean requires positive values" }
+        total += math.log(value)
+    }
+    return math.exp(total / len(values))
+}
+
+# Cut points dividing the data into `n` equal groups, by linear interpolation --
+# CPython's "inclusive" method.
+def quantiles(data, n=4) {
+    values = sorted(_numbers(data))
+    if len(values) < 2 { throw "quantiles requires at least two data points" }
+    if n < 1 { throw "quantiles: n must be at least 1" }
+    out = []
+    m = len(values) - 1
+    for i in range(1, n) {
+        position = (1.0 * i * m) / n
+        lower = int(position)
+        fraction = position - lower
+        if lower + 1 <= m {
+            out.append(values[lower] + fraction * (values[lower + 1] - values[lower]))
+        } else {
+            out.append(values[lower])
+        }
+    }
+    return out
+}
+
+# The value below which `p` of the data falls, p in 0..1.
+def percentile(data, p) {
+    values = sorted(_numbers(data))
+    if p <= 0 { return values[0] }
+    if p >= 1 { return values[len(values) - 1] }
+    position = p * (len(values) - 1)
+    lower = int(position)
+    fraction = position - lower
+    if lower + 1 >= len(values) { return values[lower] }
+    return values[lower] + fraction * (values[lower + 1] - values[lower])
+}
+
+# Pearson's r. Zero variance in either input has no defined correlation.
+def correlation(xs, ys) {
+    left = _numbers(xs)
+    right = _numbers(ys)
+    if len(left) != len(right) { throw "correlation requires equal-length inputs" }
+    if len(left) < 2 { throw "correlation requires at least two data points" }
+    mx = mean(left)
+    my = mean(right)
+    top = 0.0
+    left_sq = 0.0
+    right_sq = 0.0
+    for i in range(len(left)) {
+        dx = left[i] - mx
+        dy = right[i] - my
+        top += dx * dy
+        left_sq += dx * dx
+        right_sq += dy * dy
+    }
+    if left_sq == 0 or right_sq == 0 { throw "correlation is undefined for constant input" }
+    return top / math.sqrt(left_sq * right_sq)
+}
+
+def covariance(xs, ys) {
+    left = _numbers(xs)
+    right = _numbers(ys)
+    if len(left) != len(right) { throw "covariance requires equal-length inputs" }
+    if len(left) < 2 { throw "covariance requires at least two data points" }
+    mx = mean(left)
+    my = mean(right)
+    total = 0.0
+    for i in range(len(left)) { total += (left[i] - mx) * (right[i] - my) }
+    return total / (len(left) - 1)
+}
+
+# Least-squares fit, returned as (slope, intercept).
+def linear_regression(xs, ys) {
+    left = _numbers(xs)
+    right = _numbers(ys)
+    if len(left) != len(right) { throw "linear_regression requires equal-length inputs" }
+    mx = mean(left)
+    my = mean(right)
+    top = 0.0
+    bottom = 0.0
+    for i in range(len(left)) {
+        dx = left[i] - mx
+        top += dx * (right[i] - my)
+        bottom += dx * dx
+    }
+    if bottom == 0 { throw "linear_regression is undefined for constant x" }
+    slope = top / bottom
+    return (slope, my - slope * mx)
+}

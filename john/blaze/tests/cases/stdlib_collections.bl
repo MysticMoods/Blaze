@@ -1,0 +1,49 @@
+# collections: the container types, and the dunder protocol they lean on.
+import collections
+
+d = collections.Deque([1, 2, 3])
+d.append(4)
+d.appendleft(0)
+print(d, len(d), d[0], 3 in d)
+print(d.popleft(), d.pop(), d.to_list())
+d.rotate(1)
+print(d, d.peek(), d.peekleft())
+
+# maxlen drops from the far end, so a Deque can be a sliding window.
+window = collections.Deque([], 3)
+for i in range(6) { window.append(i) }
+print(window)
+
+c = collections.Counter(["a", "b", "a", "c", "a", "b"])
+print(c["a"], c["missing"], len(c), "b" in c)
+print(c.most_common(), c.most_common(2))
+print(c.total(), c.elements(), c.items())
+c.subtract({"a": 1})
+print(c["a"])
+
+def zero() { return 0 }
+def empty_list() { return [] }
+counts = collections.DefaultDict(zero)
+counts["x"] += 5
+counts["y"] += 1
+print(counts.to_dict(), len(counts))
+groups = collections.DefaultDict(empty_list)
+groups["odd"].append(1)
+groups["odd"].append(3)
+print(groups.to_dict())
+
+od = collections.OrderedDict()
+od["b"] = 1
+od["a"] = 2
+od["c"] = 3
+print(od.keys(), od.values(), od.items())
+od.move_to_end("b")
+print(od.keys(), od)
+print(od.popitem(), od.popitem(false), od.keys())
+
+Point = collections.namedtuple(["x", "y"])
+p = Point(3, 4)
+print(p, p.get("x"), p[1], p["y"], len(p), p.to_dict(), p.to_tuple())
+
+def parity(n) { return n % 2 }
+print(collections.group_by([1, 2, 3, 4, 5], parity))

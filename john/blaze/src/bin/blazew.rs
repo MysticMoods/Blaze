@@ -17,8 +17,11 @@ fn main() {
     let mut exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("blazew.exe"));
     exe.set_file_name("blaze.exe");
 
+    // Anything passed through is a file to open, so a shortcut *and* a "open
+    // with" on a `.bl` both land in the editor.
     let _ = Command::new(exe)
         .arg("idle")
+        .args(std::env::args_os().skip(1))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }

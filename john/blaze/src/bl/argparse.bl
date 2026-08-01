@@ -1,0 +1,248 @@
+# argparse -- command-line arguments into a dict.
+#
+# Deliberately smaller than CPython's: flags, options, and positionals, with
+# defaults, types, choices, and generated help. No subcommands, no mutually
+# exclusive groups, no `nargs` beyond "one" and "the rest".
+
+import sys
+
+class Parser {
+    def init(self, program=nil, description="") {
+        self.program = program
+        if self.program == nil {
+            argv = sys.argv
+            if len(argv) > 0 { self.program = argv[0] } else { self.program = "program" }
+        }
+        self.description = description
+        self.flags = []
+        self.options = []
+        self.positionals = []
+        self.rest_name = nil
+    }
+
+    # `--verbose` / `-v`: present or absent, never takes a value.
+    def add_flag(self, name, short=nil, help="") {
+        self.flags.append({"name": name, "short": short, "help": help})
+        return self
+    }
+
+    # `--out FILE`. `kind` is "string", "int", or "float"; `choices` restricts it.
+    def add_option(self, name, short=nil, default=nil, kind="string", help="", choices=nil, required=false) {
+        self.options.append({
+                "name": name,
+                "short": short,
+                "default": default,
+                "kind": kind,
+                "help": help,
+                "choices": choices,
+                "required": required,
+            })
+        return self
+    }
+
+    def add_positional(self, name, kind="string", help="", default=nil, required=true) {
+        self.positionals.append({
+                "name": name,
+                "kind": kind,
+                "help": help,
+                "default": default,
+                "required": required,
+            })
+        return self
+    }
+
+    # Everything left over lands in a list under this name.
+    def add_rest(self, name="rest") {
+        self.rest_name = name
+        return self
+    }
+
+    # `argv` defaults to the script's own arguments, minus its path.
+    def parse(self, argv=nil) {
+        args = argv
+        if args == nil {
+            args = sys.argv
+            if len(args) > 0 { args = args[1:len(args)] }
+        }
+
+        result = {}
+        for flag in self.flags { result[flag["name"]] = false }
+        for option in self.options { result[option["name"]] = option["default"] }
+        for positional in self.positionals { result[positional["name"]] = positional["default"] }
+        if self.rest_name != nil { result[self.rest_name] = [] }
+
+        seen_options = []
+        loose = []
+        i = 0
+        only_positional = false
+
+        while i < len(args) {
+            token = args[i]
+
+            # A bare `--` ends option parsing, so a filename may start with a dash.
+            if token == "--" and not only_positional {
+                only_positional = true
+                i += 1
+                continue
+            }
+
+            if only_positional or not token.startswith("-") or token == "-" {
+                loose.append(token)
+                i += 1
+                continue
+            }
+
+            if token == "--help" or token == "-h" {
+                print(self.help())
+                sys.exit(0)
+            }
+
+            name = self._flag_named(token)
+            if name != nil {
+                result[name] = true
+                i += 1
+                continue
+            }
+
+            # `--out=file` and `--out file` are the same thing.
+            value = nil
+            bare = token
+            equals = token.find("=")
+            if equals > 0 {
+                bare = token[0:equals]
+                value = token[equals + 1:len(token)]
+            }
+
+            option = self._option_named(bare)
+            if option == nil {
+                throw f"unknown argument: {token}"
+            }
+            if value == nil {
+                if i + 1 >= len(args) { throw f"{bare} needs a value" }
+                value = args[i + 1]
+                i += 1
+            }
+            result[option["name"]] = self._convert(value, option["kind"], option["name"])
+            allowed = option["choices"]
+            if allowed != nil and result[option["name"]] not in allowed {
+                throw f"{bare} must be one of {allowed}"
+            }
+            seen_options.append(option["name"])
+            i += 1
+        }
+
+        for option in self.options {
+            required_name = option["name"]
+            if option["required"] and required_name not in seen_options {
+                throw f"--{required_name} is required"
+            }
+        }
+
+        index = 0
+        for positional in self.positionals {
+            if index < len(loose) {
+                result[positional["name"]] = self._convert(loose[index], positional["kind"], positional["name"])
+                index += 1
+            } else {
+                missing = positional["name"]
+                if positional["required"] { throw f"missing argument: {missing}" }
+            }
+        }
+
+        if self.rest_name != nil {
+            result[self.rest_name] = loose[index:len(loose)]
+        } else {
+            if index < len(loose) { throw f"unexpected argument: {loose[index]}" }
+        }
+
+        return result
+    }
+
+    def _flag_named(self, token) {
+        for flag in self.flags {
+            if token == "--" + flag["name"] { return flag["name"] }
+            if flag["short"] != nil and token == "-" + flag["short"] { return flag["name"] }
+        }
+        return nil
+    }
+
+    def _option_named(self, token) {
+        for option in self.options {
+            if token == "--" + option["name"] { return option }
+            if option["short"] != nil and token == "-" + option["short"] { return option }
+        }
+        return nil
+    }
+
+    def _convert(self, text, kind, name) {
+        if kind == "int" {
+            try {
+                return int(text)
+            } catch e {
+                throw f"{name} expects a whole number, got '{text}'"
+            }
+        }
+        if kind == "float" {
+            try {
+                return float(text)
+            } catch e {
+                throw f"{name} expects a number, got '{text}'"
+            }
+        }
+        return text
+    }
+
+    def usage(self) {
+        parts = ["usage:", self.program]
+        if len(self.flags) > 0 or len(self.options) > 0 { parts.append("[options]") }
+        for positional in self.positionals {
+            if positional["required"] {
+                parts.append("<" + positional["name"] + ">")
+            } else {
+                parts.append("[" + positional["name"] + "]")
+            }
+        }
+        if self.rest_name != nil { parts.append("[" + self.rest_name + "...]") }
+        return " ".join(parts)
+    }
+
+    def help(self) {
+        lines = [self.usage()]
+        if len(self.description) > 0 {
+            lines.append("")
+            lines.append(self.description)
+        }
+
+        if len(self.positionals) > 0 {
+            lines.append("")
+            lines.append("arguments:")
+            for positional in self.positionals {
+                lines.append("  " + positional["name"].ljust(22) + positional["help"])
+            }
+        }
+
+        lines.append("")
+        lines.append("options:")
+        lines.append("  " + "-h, --help".ljust(22) + "show this message and exit")
+        for flag in self.flags {
+            lines.append("  " + self._label(flag, false).ljust(22) + flag["help"])
+        }
+        for option in self.options {
+            text = option["help"]
+            fallback = option["default"]
+            if fallback != nil { text = text + f" (default: {fallback})" }
+            lines.append("  " + self._label(option, true).ljust(22) + text)
+        }
+        return "\n".join(lines)
+    }
+
+    def _label(self, spec, takes_value) {
+        label = ""
+        if spec["short"] != nil { label = "-" + spec["short"] + ", " }
+        label = label + "--" + spec["name"]
+        if takes_value { label = label + " VALUE" }
+        return label
+    }
+}
+
+def parser(program=nil, description="") { return Parser(program, description) }

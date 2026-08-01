@@ -1,0 +1,98 @@
+# enum -- a fixed set of named constants.
+#
+# CPython builds a class per enum; Blaze compiles its classes, so an Enum here is
+# one object holding its members rather than a new type. What it buys is what
+# matters: a typo raises instead of silently reading nil, and a value can be
+# turned back into its name.
+
+class Enum {
+    # `names` may be a list (values 0, 1, 2, ...) or a dict of name -> value.
+    def init(self, names) {
+        self.by_name = {}
+        self.order = []
+        if type(names) == "dict" {
+            for key in sorted(names.keys()) {
+                self.by_name[key] = names[key]
+                self.order.append(key)
+            }
+        } else {
+            index = 0
+            for name in names {
+                self.by_name[name] = index
+                self.order.append(name)
+                index += 1
+            }
+        }
+    }
+
+    # An unknown member is an error, not nil. That is the whole point of an enum.
+    def get(self, name) {
+        if name not in self.by_name {
+            throw f"no such enum member: {name}"
+        }
+        return self.by_name[name]
+    }
+
+    # The name a value belongs to, or nil. Two names sharing a value -- an alias,
+    # which CPython also allows -- resolve to the first declared.
+    def name_of(self, value) {
+        for name in self.order {
+            if self.by_name[name] == value { return name }
+        }
+        return nil
+    }
+
+    def has(self, name) { return name in self.by_name }
+    def has_value(self, value) { return self.name_of(value) != nil }
+    def names(self) { return self.order.copy() }
+    def values(self) { return [self.by_name[n] for n in self.order] }
+    def items(self) { return [(n, self.by_name[n]) for n in self.order] }
+    def to_dict(self) { return self.by_name.copy() }
+
+    def __getitem__(self, name) { return self.get(name) }
+    def __contains__(self, name) { return name in self.by_name }
+    def __len__(self) { return len(self.order) }
+    def __str__(self) { return "Enum(" + ", ".join(self.order) + ")" }
+}
+
+# Bit flags: the first member is 1, then 2, 4, 8, ...
+class Flags {
+    def init(self, names) {
+        self.by_name = {}
+        self.order = []
+        bit = 1
+        for name in names {
+            self.by_name[name] = bit
+            self.order.append(name)
+            bit = bit * 2
+        }
+    }
+
+    def get(self, name) {
+        if name not in self.by_name { throw f"no such flag: {name}" }
+        return self.by_name[name]
+    }
+
+    # Combine several flags into one integer.
+    def pack(self, names) {
+        value = 0
+        for name in names { value = value | self.get(name) }
+        return value
+    }
+
+    # ...and back to the names it contains.
+    def unpack(self, value) {
+        return [n for n in self.order if value & self.by_name[n] != 0]
+    }
+
+    def is_set(self, value, name) { return value & self.get(name) != 0 }
+    def names(self) { return self.order.copy() }
+
+    def __getitem__(self, name) { return self.get(name) }
+    def __contains__(self, name) { return name in self.by_name }
+    def __len__(self) { return len(self.order) }
+    def __str__(self) { return "Flags(" + ", ".join(self.order) + ")" }
+}
+
+def enum(names) { return Enum(names) }
+def flags(names) { return Flags(names) }

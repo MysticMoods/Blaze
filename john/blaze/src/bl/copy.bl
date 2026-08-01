@@ -1,0 +1,73 @@
+# copy -- shallow and deep copies of nested structures.
+#
+# Blaze lists, dicts, and objects all have reference semantics, so `b = a`
+# aliases and a mutation through either is visible through both. These are the
+# two ways to break that link.
+
+# One level: the container is new, its contents are shared.
+def copy(value) {
+    kind = type(value)
+    if kind == "list" { return value.copy() }
+    if kind == "dict" { return value.copy() }
+    if kind == "set" { return set(value) }
+    if kind == "tuple" { return value }
+    return value
+}
+
+# Every level. A structure containing itself would recurse for ever, so the
+# containers already being copied are tracked and returned as-is on re-entry --
+# the same guard `format_value` uses to print a self-referential list.
+def deepcopy(value) {
+    return _deep(value, [], [])
+}
+
+def _deep(value, seen, copies) {
+    kind = type(value)
+
+    if kind == "list" {
+        index = _find(seen, value)
+        if index >= 0 { return copies[index] }
+        out = []
+        seen.append(value)
+        copies.append(out)
+        for item in value { out.append(_deep(item, seen, copies)) }
+        return out
+    }
+
+    if kind == "dict" {
+        index = _find(seen, value)
+        if index >= 0 { return copies[index] }
+        out = {}
+        seen.append(value)
+        copies.append(out)
+        for key in value { out[key] = _deep(value[key], seen, copies) }
+        return out
+    }
+
+    if kind == "tuple" {
+        return tuple([_deep(item, seen, copies) for item in value])
+    }
+
+    if kind == "set" {
+        # A set can only hold hashable values, and those are all immutable, so
+        # there is nothing below it to copy.
+        return set(value)
+    }
+
+    # Numbers, strings, bools, nil, functions, and objects are returned as they
+    # are. An object's fields would need a way to rebuild the instance, and Blaze
+    # has no constructor-free allocation.
+    return value
+}
+
+# Identity search: `in` compares by value, which would match two equal-but-
+# distinct lists and hand back the wrong copy.
+def _find(seen, value) {
+    for i in range(len(seen)) {
+        if seen[i] is value { return i }
+    }
+    return -1
+}
+
+# True when the two names refer to the same container, not merely equal ones.
+def same(a, b) { return a is b }

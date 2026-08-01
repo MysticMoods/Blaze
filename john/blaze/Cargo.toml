@@ -24,6 +24,12 @@ serde = "1.0.228"
 # arbitrary-precision integers -- or, before that, wrote `null`.
 serde_json = { version = "1.0.150", features = ["arbitrary_precision"] }
 sha2 = "0.10.8"
+# The rest of the digest family, plus HMAC. Same RustCrypto stack as sha2, all
+# pure Rust: `md5`/`sha1` are for reading data other tools wrote, not for new
+# work, and only SHA-2 is offered for signing.
+sha1 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
 libloading = "0.8"
 # Arbitrary-precision integers, for when an `i64` overflows. Pure Rust, so it does
 # not disturb the `--no-default-features` build's promise of needing no C
@@ -34,6 +40,10 @@ num-traits = "0.2"
 # Also num-bigint's own dependency. Named so the integer-valued `math`
 # functions can use `Integer::gcd` and `Roots::sqrt` at arbitrary precision.
 num-integer = "0.1"
+# The `regex` module. Pure Rust with no C dependency, so it does not disturb the
+# `--no-default-features` promise of needing no C toolchain, and its guaranteed
+# linear-time matching means a user's pattern cannot hang the interpreter.
+regex = "1"
 ureq = { version = "3.3.0", optional = true }
 rusqlite = { version = "0.31.0", features = ["bundled"], optional = true }
 
@@ -43,6 +53,11 @@ rusqlite = { version = "0.31.0", features = ["bundled"], optional = true }
 # simply build the interpreter without it — no flags required.
 [target.'cfg(windows)'.dependencies]
 native-windows-gui = { version = "1.0.13", features = ["rich-textbox", "color-dialog", "status-bar"] }
+# Already in the tree as `native-windows-gui`'s own dependency; named here so IDLE
+# can reach the few Win32 calls nwg does not wrap -- suppressing redraw while it
+# repaints syntax colours, replacing the selection for auto-indent, and asking GDI
+# which font family it actually gave us.
+winapi = { version = "0.3", features = ["winuser", "wingdi", "windef", "minwindef"] }
 
 [target.'cfg(unix)'.dependencies]
 # Only for restoring the default SIGPIPE disposition at startup; see `main`.

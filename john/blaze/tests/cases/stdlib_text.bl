@@ -1,0 +1,47 @@
+# textwrap, csv, urllib, io: the string-handling modules.
+import textwrap
+import csv
+import urllib
+import io
+
+print(textwrap.wrap("the quick brown fox jumps over the lazy dog", 15))
+print(textwrap.fill("a b c d e", 3))
+print(textwrap.shorten("the quick brown fox jumps", 15))
+# A long word is left over-long rather than split, unless asked.
+print(textwrap.wrap("short verylongwordindeed", 8))
+print(textwrap.wrap("short verylongwordindeed", 8, true))
+print(textwrap.indent("a\n\nb", "> "))
+print(textwrap.dedent("    x\n      y\n    z"))
+print(textwrap.fit("abc", 6), textwrap.fit("abc", 6, "right"), textwrap.fit("abcdef", 3))
+print(textwrap.table([["name", "qty"], ["apple", 3], ["fig", 12]]))
+
+rows = csv.parse("a,b\n1,\"x,y\"\n2,\"he said \"\"hi\"\"\"\n")
+print(rows)
+print(csv.format(rows))
+print(csv.parse_line("p,\"q,r\",s"))
+print(csv.parse_dicts("a,b\n1,2\n3,4\n"))
+print(csv.format_field("plain"), csv.format_field("has,comma"))
+print(csv.format_dicts([{"b": 2, "a": 1}]))
+# A newline inside a quoted field stays part of it.
+print(csv.parse("a,\"line1\nline2\"\n"))
+
+print(urllib.quote("a b/c?"), urllib.quote("a b/c?", ""))
+print(urllib.quote_plus("a b"), urllib.unquote_plus("a+b%21"))
+print(urllib.unquote(urllib.quote("héllo")))
+print(urllib.urlencode({"q": "a b", "n": 2}))
+print(urllib.parse_qs("q=a+b&n=2"), urllib.parse_qs_list("a=1&a=2"))
+u = urllib.urlparse("https://user@example.com:8080/p/q?x=1#top")
+print(u["scheme"], u["host"], u["port"], u["username"], u["path"], u["query"], u["fragment"])
+print(urllib.urlunparse(u))
+print(urllib.urljoin("https://a.com/x/y", "z"), urllib.urljoin("https://a.com/x/y", "/w"))
+print(urllib.urljoin("https://a.com/x", "https://b.com/"))
+
+out = io.StringIO()
+out.write("hello ")
+out.writeln("world")
+out.writelines(["a", "b"])
+print(out.getvalue(), len(out))
+reader = io.StringIO("one\ntwo\n")
+print(reader.readline(), reader.readline(), reader.readline() == "")
+print(io.StringIO("x\ny\n").lines())
+print(io.Builder("-").add("a").add("b").extend(["c"]).build())

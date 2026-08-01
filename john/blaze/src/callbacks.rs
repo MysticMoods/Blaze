@@ -272,6 +272,24 @@ pub static REDUCE: NativeVmDef = NativeVmDef {
     },
 };
 
+/// Call a function with an argument *list*, which is the one thing call syntax
+/// cannot express: `f(*args)` does not parse, since a call's argument count is
+/// fixed at compile time by `CallDynamic(argc)`.
+///
+/// This is what makes `functools.partial` and `itertools.starmap` expressible in
+/// Blaze at all — each has to forward arguments it never saw the shape of.
+pub static APPLY: NativeVmDef = NativeVmDef {
+    name: "apply",
+    params: &["function", "args"],
+    func: |vm, args| {
+        let arguments = match &args[1] {
+            Value::Nil => Vec::new(),
+            other => items_of(vm, other, "apply")?,
+        };
+        vm.call_value(&args[0], arguments)
+    },
+};
+
 /// `any` and `all`, which take a predicate in neither CPython nor here — they
 /// live in this module only because they share `keep`'s truthiness rule.
 pub static ANY: NativeVmDef = NativeVmDef {
@@ -564,7 +582,7 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<&'static NativeVmDef> 
 pub fn install(globals: &mut HashMap<String, Value>) {
     for def in [
         &SORTED, &MIN, &MAX, &MAP, &FILTER, &REDUCE, &ANY, &ALL, &ENUMERATE, &ZIP, &SORT,
-        &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR,
+        &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR, &APPLY,
     ] {
         globals.insert(def.name.to_string(), Value::NativeVm(def, None));
     }

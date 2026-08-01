@@ -141,8 +141,14 @@ with different hashes each run. Set `CARGO_TARGET_DIR` to a path outside the syn
 folder:
 
 ```bash
-export CARGO_TARGET_DIR=/c/Users/John/AppData/Local/Temp/blaze-target
+export CARGO_TARGET_DIR=/c/Users/John/AppData/Local/blaze-target
 ```
+
+**Not under `Temp/`.** Windows' storage-sense cleanup deletes files there while
+the build cache still references them, which surfaces as
+`couldn't read .../out/bindgen.rs` from `libsqlite3-sys` — a stale `OUT_DIR`
+whose contents were swept. `cargo clean -p libsqlite3-sys` recovers it, but
+building outside `Temp` avoids it entirely.
 
 ## Architecture
 
@@ -406,6 +412,29 @@ them sitting exactly on the promotion boundary.
 `-4..16`, and writes it Python's way (`1e+30`, `1e-07`). Rust's `Display` never
 switches, so `1e30` printed as a thirty-one digit string and `1e-5` as
 `0.00001`. This was a real divergence, not only a C-backend one.
+
+### Sequences concatenate and repeat
+
+`+` joins two strings, two lists, or two tuples, and `*` repeats any of the three
+by an integer count — Python's rules, in either order (`3 * "x"` as well as
+`"x" * 3`). Both were missing until the standard library needed them, and the
+typechecker already assumed concatenation worked, so `[1] + [2]` reported a type
+that the VM then refused to produce.
+
+Three details:
+
+- **A count of zero or less gives an empty sequence**, not an error. That is what
+  makes `"-" * width` safe for a computed width.
+- **The result is capped**, so `"x" * 10_000_000_000` reports the length it would
+  need rather than trying to allocate it.
+- **A repeated list shares its elements**, as in Python: `[[0]] * 2` is one inner
+  list twice, and appending through either shows in both.
+
+`xs + xs` borrows the same cell twice, so the two operands are borrowed
+separately — a single `borrow_mut` would panic rather than raise.
+
+`ord`, `chr`, `hex`, `bin`, and `oct` were added at the same time and for the same
+reason: `urllib`'s percent-encoding has to see a character's UTF-8 to encode it.
 
 ### A bool is a number
 
@@ -798,7 +827,40 @@ no `functools` to put it in.
 
 ### Imports
 
-`Instruction::Import` resolves in order: built-in stdlib module → `./<name>.bl` → `./blaze_packages/<name>.bl` → `./blaze_packages/<name>/<name>.bl` → each entry of the `BLAZE_PATH` env var (`;`-separated on Windows). A `.bl` module is compiled, run in a **throwaway child VM** to collect its globals, and then its instruction vector is appended to the host VM's with all function indices offset and re-registered under `"<module>.<fn>"`. The module's globals become a `Value::Dict` bound to the module name.
+`Instruction::Import` resolves in order: built-in stdlib module → **embedded
+Blaze stdlib module** → `./<name>.bl` → `./blaze_packages/<name>.bl` →
+`./blaze_packages/<name>/<name>.bl` → each entry of the `BLAZE_PATH` env var
+(`;`-separated on Windows). A miss names the near-miss if there is one, since the
+usual cause is a module under another name (`aio` for `async`, `fs` for `os`,
+`regex` for `re`).
+
+A `.bl` module is compiled, run in a **throwaway child VM** to collect its
+globals, and then its instruction vector is appended to the host VM's. Four
+things have to happen at that splice, and each was silently missing before:
+
+1. **It is compiled twice — for index 0 and for the splice offset.** Every jump
+   target and function start the compiler emits is absolute, so code built for
+   index 0 cannot be pasted anywhere else: a `while` inside a module function
+   jumped into whatever host instruction sat at that index. The child VM runs the
+   copy built for 0; the copy spliced in is built for where it will live.
+2. **Every global reference is rewritten to a namespaced name.** `LoadGlobal`,
+   `StoreGlobal`, `DeclareGlobal`, `Instantiate`, and `MakeClosure` all name a
+   global at *run* time and resolve against whichever VM is executing — so
+   `helper()` inside a module would otherwise look up a *host* global called
+   `helper`. Rewriting is also what stops two modules that each define `Node`
+   from sharing one method table.
+3. **A function exports as `Value::Function`**, not `Value::Str`. It was the
+   latter, from before functions had their own type, so *every* call to a module
+   function reported `'string' object is not callable` — multi-file programs did
+   not work at all.
+4. **Classes are registered under their namespaced name** in the host globals,
+   with their `extends` rewritten to match, because `find_method` mangles
+   `Class.method` and `new_instance` looks the class up by name.
+
+`function_params` and `method_kinds` are namespaced alongside, or keyword
+arguments and `@property` stop working across a module boundary.
+
+The module's globals become a `Value::Dict` bound to the module name.
 
 ### Garbage collection
 
@@ -813,11 +875,45 @@ All dict/object/list allocation must go through `Value::new_dict` / `Value::new_
 
 ### Standard library
 
-Every module in [stdlib.rs](john/blaze/src/stdlib.rs) is a `Value::Dict` of `Value::NativeFunction`s (or `NativeVm`s, where the VM is needed) built by a `load_*()` fn and wired up in `load_module`. Available: `sys`, `math` (complete — all 61 CPython names, verified to <1e-13 relative error; `gamma`/`lgamma`/`erf`/`erfc`/`fsum` are hand-rolled since Rust std lacks them), `fs`, `time`, `random`, `json`, `net`, `thread`, `crypto`, `sqlite`, `ffi`, `process`, `tkinter`, and `aio` (the event loop, in its own [aio.rs](john/blaze/src/aio.rs) rather than stdlib.rs, since it needs the VM).
+The standard library comes in **two kinds**, and which kind a module is follows
+from one question: does it touch the outside world?
 
-**The modules are very unevenly built, and that is the main thing to know about the stdlib.** `math` has 61 names; `fs`, `time`, and `random` were brought up to roughly 20, 7, and 8. The rest still have between one and four: `crypto` is `sha256` alone, `process` is `run` alone, `json` is `parse`/`stringify`, `net` is four functions. There is no regex, no csv, no argparse, no logging, and no `collections`.
+**Native modules** live in [stdlib.rs](john/blaze/src/stdlib.rs) as a `Value::Dict`
+of `Value::NativeFunction`s (or `NativeVm`s, where the VM is needed), built by a
+`load_*()` fn and wired up in `load_module`: `sys`, `math` (complete — all 61
+CPython names, verified to <1e-13 relative error; `gamma`/`lgamma`/`erf`/`erfc`/
+`fsum` are hand-rolled since Rust std lacks them), `fs`, `time`, `random`, `json`,
+`net`, `thread`, `crypto`, `regex`, `sqlite`, `ffi`, `process`, `tkinter`, and
+`aio` (the event loop, in its own [aio.rs](john/blaze/src/aio.rs), since it needs
+the VM).
 
-Three notes on the ones that were filled in:
+**Embedded modules are written in Blaze**, in [src/bl/](john/blaze/src/bl/), and
+compiled into the binary with `include_str!`: `collections`, `itertools`,
+`functools`, `statistics`, `textwrap`, `csv`, `urllib`, `io`, `enum`, `copy`,
+`datetime`, `argparse`, and `logging`. None of them touches the OS, and
+expressing them in Blaze costs about a fifth of the Rust and makes the language
+exercise itself — `collections` is where classes and the dunder protocol get
+used the way a user would, `itertools` where generators do.
+
+They load through **exactly the same path a user's `.bl` module does**
+(`VM::build_module`), so there is no second module system to keep in step.
+`stdlib::embedded_source` is consulted *before* the working directory, so a stray
+`csv.bl` beside a script cannot silently replace the real one. `NATIVE_MODULES`
+and `EMBEDDED_MODULES` are the published lists, and `module_listing_tests` checks
+each name against the loader that answers for it — including that no module is
+both, since `load_module` runs first and the Blaze copy would be dead code.
+
+Two consequences worth knowing:
+
+1. **A bug in the interpreter is a bug in the standard library.** Writing these
+   found four language gaps in an afternoon — list concatenation, sequence
+   repetition, `ord`/`chr`, and no way to call a function with a computed
+   argument list. All four are now filled; see below.
+2. **`blaze fmt --check src` covers them**, and `token_stream_is_preserved` runs
+   over them like any other `.bl` file. A stdlib module that will not format is a
+   formatter bug worth knowing about.
+
+Three notes on the native ones that were filled in:
 
 - `fs` gathers what Python spreads across `os`, `os.path`, `shutil`, and `pathlib`, because Blaze has no submodules. `read_dir` and `walk` sort their results — a directory's order is filesystem-dependent, and a script whose output changes between machines is not reproducible. The path functions (`join`, `basename`, `dirname`, `extension`, `stem`, `absolute`) never touch the disk, so they work on paths that do not exist.
 - `time` is UTC only and has no `strftime`. `time.utc(ts)` returns a dict of fields and `time.iso(ts)` gives ISO 8601; both use Hinnant's civil-date algorithm and are verified against CPython's `datetime` at 15 timestamps including pre-epoch, leap days, and year boundaries. Pre-epoch stamps are negative, so the time of day needs `div_euclid`/`rem_euclid` — plain `%` yields a negative hour.
@@ -838,7 +934,24 @@ Both were verified the same way, and it is the way to verify the next one: gener
 
 Resources that can't be represented as a `Value` (files, sockets, sqlite connections, loaded libraries, GUI widgets) are kept in **thread-local `RefCell<HashMap<i64, T>>` tables with an incrementing counter, and Blaze code holds an opaque `Value::Int` handle**. This pattern recurs in `vm.rs` (`FILES`), `stdlib.rs` (`SOCKETS`, `SQLITE_DBS`, `WINDOWS`/`BUTTONS`/`LABELS`/`TEXT_INPUTS`), and `ffi.rs` (`LIBRARIES`).
 
-Because the tables are thread-*local*, `thread.spawn` cannot share them: it re-lexes and re-compiles `GLOBAL_CODE` from scratch in the new thread and runs the named function in a fresh VM.
+Because the tables are thread-*local*, `thread.spawn` cannot share them: it
+re-lexes and re-compiles `GLOBAL_CODE` from scratch in the new thread and runs the
+named function in a fresh VM. Three things follow, and each was a bug:
+
+- **The spawned function gets no module globals**, because the top-level
+  statements are deliberately skipped — re-running them would repeat every side
+  effect the program has already had, once per thread. So `thread.spawn` takes an
+  **argument list**, which is the only way to hand a thread anything.
+- **Those arguments travel as JSON**, as do queued values, because a `Value`
+  holds `Rc`s and is not `Send`. The receiver gets a *copy*; a value JSON cannot
+  express is refused at the boundary rather than arriving as something else.
+- **The callee is entered through `call_value`.** Pushing a bare `Frame` left
+  `slots` empty, so any spawned function with a local died on `Local slot 0 out
+  of range`.
+
+`thread.join`/`join_all`, `lock`/`acquire`/`release`, and `queue`/`put`/`get` are
+backed by **process-global** `LazyLock<Mutex<..>>` tables rather than thread-local
+ones — the whole point of a lock is that another thread can reach it.
 
 [ffi.rs](john/blaze/src/ffi.rs) dispatches by `std::mem::transmute`ing the symbol to a fixed `fn(usize, usize, usize, usize)` (or all-`f64`) signature, padding missing args with zeros. Supported arg/return types are exactly `"int"`, `"float"`, `"string"`; mixing int and float args in one call is not expressible.
 
@@ -860,6 +973,12 @@ Because the tables are thread-*local*, `thread.spawn` cannot share them: it re-l
 Treat these as pre-existing, not as things you broke:
 
 - The typechecker reports, never blocks: every finding is a warning, so a gap in inference cannot break a working script. It does not know field types — `PropertyAccess` infers `Any` — and has no narrowing, generics, or unions.
+- **There is no call-site spread**: `f(*args)` does not parse, because
+  `CallDynamic(argc)` fixes an argument count at compile time. `apply(f, args)`
+  in [callbacks.rs](john/blaze/src/callbacks.rs) is the way to call with a
+  computed argument list, and it is what makes `functools.partial` and
+  `itertools.starmap` expressible in Blaze at all. Note the asymmetry: `def
+  f(*rest)` in a *parameter* list works fine.
 - `@property`, `@<name>.setter`, `@staticmethod`, and `@classmethod` work on methods;
   a *wrapping* decorator is a hard error there (see above). Decorators on plain and
   nested functions work as before. You cannot add a method to an existing type. Multiple inheritance works via a C3 MRO (`VM::mro`); a cyclic or inconsistent `extends` degrades to a best-effort order instead of erroring as CPython does. `__str__` **nests**: `print([obj])` runs it, because `format_value` takes a callback for objects (`format_with`) and the VM supplies one that re-enters. `__repr__` is preferred when nested and `__str__` at the top level, each falling back to the other — CPython's nested fallback is the default `<object ...>`, but with one dunder for both positions, falling back is the more useful rule.
@@ -966,10 +1085,51 @@ combinators deep-clone, and without boxing the cloned tree grew large enough tha
 
 ## Distribution (Windows)
 
-- `src/bin/blazew.rs` is a second binary with `#![windows_subsystem = "windows"]` whose whole job is to re-exec `blaze.exe idle` with `CREATE_NO_WINDOW`, so the GUI launches without a console.
+- `src/bin/blazew.rs` is a second binary with `#![windows_subsystem = "windows"]` whose whole job is to re-exec `blaze.exe idle` with `CREATE_NO_WINDOW`, so the GUI launches without a console. It forwards its own arguments, so "open with" on a `.bl` reaches the editor.
 - `installer/build_installer.ps1` copies `target/release/{blaze,blazew}.exe` + `blaze.ico` next to itself, writes `installer.sed`, and drives `iexpress.exe` to produce `Blaze_Installer.exe`. Run it from `john/blaze/installer/`.
 - `installer/install.ps1` installs to `%LOCALAPPDATA%\Blaze`, appends to the user `PATH`, creates a Start Menu shortcut to `blazew.exe`, and registers the `.bl` file association under `HKCU:\Software\Classes`.
-- `idle.rs` runs the editor buffer by writing `.blaze_idle_temp.bl` to the cwd and shelling out to `current_exe() run <temp>` — the GUI does not embed the VM.
+
+## IDLE, the editor
+
+[idle.rs](john/blaze/src/idle.rs) is `blaze idle [file]`. It embeds no VM — running
+a script shells out to `current_exe() run <file>` — but it does share the front
+half of the pipeline, and that is the point: **colouring runs the real lexer and
+Format Document runs the real formatter**, so neither can drift from the language.
+A keyword added to `lexer.rs` is highlighted the same day.
+
+Four things about it are not obvious:
+
+1. **A rich edit control counts a line break as one character.** `WM_GETTEXT`
+   returns `\r\n`, but every selection offset is measured against an internal
+   buffer holding a single `\r`. Every routine here normalizes to `\n` first and
+   works in those coordinates; mixing the two colours the wrong text, drifting
+   further out of place with each line. `utf16_map` handles the other half of the
+   same problem — offsets are UTF-16 units, so an emoji shifts everything after
+   it. Both have unit tests.
+2. **Comments are found, not lexed.** `logos::skip`s them, so no token span can
+   ever cover one. `color_spans` marks the bytes every token claimed and treats
+   any unclaimed `#` as a comment to end of line — which is also what keeps the
+   `#` inside a string uncoloured.
+3. **Typing repaints one line; a paste repaints everything.** No Blaze token
+   spans a newline (strings are single-line, `#` stops at one), so a keystroke
+   only invalidates its own line. The buffer's length delta decides: more than
+   two characters is a paste or a block delete, and repaints the file.
+4. **A run happens on a worker thread**, posting back through an `nwg::Notice`
+   with its `Child` parked in a mutex so *Stop* can kill it. It used to call
+   `Command::output()` on the UI thread, so a script with an infinite loop froze
+   the editor with no way out. Both pipes are drained by their own threads,
+   because a script that fills the 64 KB pipe buffer would otherwise block on its
+   own `print`.
+
+`color_spans`, `utf16_map`, and the offset conversions are pure functions with
+tests; everything else needs a window and is not covered.
+
+`winapi` is a direct dependency (Windows only) for the four things nwg does not
+wrap: `WM_SETREDRAW` around a repaint, `EM_REPLACESEL` for auto-indent,
+`GetKeyState` for the shortcut modifiers, and `GetTextFaceW` to find out whether
+GDI really gave us the font we asked for — a missing family is substituted
+silently, so "Cascadia Mono" would otherwise fall back to something proportional
+without saying so.
 
 ## VS Code extension
 

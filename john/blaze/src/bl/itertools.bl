@@ -1,0 +1,298 @@
+# itertools -- lazy building blocks for iteration.
+#
+# Everything here that can be lazy is a generator, so `take(count(), 5)` and
+# `islice(cycle(xs), 100)` terminate over infinite sources. The eager ones say so
+# in their comment; they are the ones that must see every element to work at all.
+
+# 0, 1, 2, ... without end.
+def count(start=0, step=1) {
+    n = start
+    while true {
+        yield n
+        n += step
+    }
+}
+
+# Repeat a finite iterable for ever. Its elements are held, since the source is
+# consumed on the first pass.
+def cycle(iterable) {
+    seen = []
+    for item in iterable {
+        seen.append(item)
+        yield item
+    }
+    if len(seen) == 0 { return nil }
+    while true {
+        for item in seen { yield item }
+    }
+}
+
+# `times = nil` repeats without end.
+def repeat(value, times=nil) {
+    if times == nil {
+        while true { yield value }
+    }
+    for i in range(times) { yield value }
+}
+
+# One iterable after another.
+def chain(*iterables) {
+    for iterable in iterables {
+        for item in iterable { yield item }
+    }
+}
+
+def chain_from(iterables) {
+    for iterable in iterables {
+        for item in iterable { yield item }
+    }
+}
+
+# The first `n` items. The plain way to make an infinite generator finite.
+def take(iterable, n) {
+    taken = 0
+    if n <= 0 { return nil }
+    for item in iterable {
+        yield item
+        taken += 1
+        if taken >= n { return nil }
+    }
+}
+
+def drop(iterable, n) {
+    seen = 0
+    for item in iterable {
+        if seen >= n { yield item }
+        seen += 1
+    }
+}
+
+# `islice(xs, stop)` or `islice(xs, start, stop, step)`, like a slice but lazy
+# and usable on a generator.
+def islice(iterable, start, stop=nil, step=1) {
+    begin = start
+    end = stop
+    if stop == nil {
+        begin = 0
+        end = start
+    }
+    index = 0
+    for item in iterable {
+        if end != nil and index >= end { return nil }
+        if index >= begin and (index - begin) % step == 0 { yield item }
+        index += 1
+    }
+}
+
+# Yield while the predicate holds, then stop -- not the same as filter, which
+# keeps looking.
+def takewhile(predicate, iterable) {
+    for item in iterable {
+        if not predicate(item) { return nil }
+        yield item
+    }
+}
+
+def dropwhile(predicate, iterable) {
+    dropping = true
+    for item in iterable {
+        if dropping and predicate(item) { continue }
+        dropping = false
+        yield item
+    }
+}
+
+# Running totals: accumulate([1,2,3]) -> 1, 3, 6.
+def accumulate(iterable, op=nil) {
+    total = nil
+    started = false
+    for item in iterable {
+        if not started {
+            total = item
+            started = true
+        } else {
+            if op == nil { total = total + item } else { total = op(total, item) }
+        }
+        yield total
+    }
+}
+
+# Overlapping pairs: pairwise([1,2,3]) -> (1,2), (2,3).
+def pairwise(iterable) {
+    previous = nil
+    started = false
+    for item in iterable {
+        if started { yield (previous, item) }
+        previous = item
+        started = true
+    }
+}
+
+# Fixed-size chunks; the last one may be short.
+def batched(iterable, size) {
+    if size <= 0 { throw "batched() size must be positive" }
+    batch = []
+    for item in iterable {
+        batch.append(item)
+        if len(batch) == size {
+            yield tuple(batch)
+            batch = []
+        }
+    }
+    if len(batch) > 0 { yield tuple(batch) }
+}
+
+# Keep the items whose selector is truthy.
+def compress(iterable, selectors) {
+    for pair in zip(iterable, selectors) {
+        if pair[1] { yield pair[0] }
+    }
+}
+
+# Call f(*item) for each item, so a sequence of argument tuples becomes results.
+def starmap(f, iterables) {
+    for args in iterables { yield apply(f, list(args)) }
+}
+
+# Runs of adjacent equal keys: (key, [item, ...]). Adjacent, like CPython's --
+# sort first if you want one group per key.
+def groupby(iterable, key=nil) {
+    current = nil
+    group = []
+    started = false
+    for item in iterable {
+        bucket = item
+        if key != nil { bucket = key(item) }
+        if started and bucket == current {
+            group.append(item)
+        } else {
+            if started { yield (current, group) }
+            current = bucket
+            group = [item]
+            started = true
+        }
+    }
+    if started { yield (current, group) }
+}
+
+# Eager: every element of every iterable has to be in hand at once.
+def product(*iterables) {
+    pools = [list(pool) for pool in iterables]
+    results = [[]]
+    for pool in pools {
+        next_results = []
+        for prefix in results {
+            for item in pool {
+                combined = prefix.copy()
+                combined.append(item)
+                next_results.append(combined)
+            }
+        }
+        results = next_results
+    }
+    return [tuple(row) for row in results]
+}
+
+# Eager, and n! in the length of the input -- as it must be.
+def permutations(iterable, r=nil) {
+    pool = list(iterable)
+    size = r
+    if size == nil { size = len(pool) }
+    if size > len(pool) { return [] }
+    return _permute(pool, size)
+}
+
+def _permute(pool, size) {
+    if size == 0 { return [()] }
+    out = []
+    for i in range(len(pool)) {
+        rest = pool[0:i] + pool[i + 1:len(pool)]
+        for tail in _permute(rest, size - 1) {
+            out.append(tuple([pool[i]] + list(tail)))
+        }
+    }
+    return out
+}
+
+# Eager. Order follows the input, as CPython's does.
+def combinations(iterable, r) {
+    pool = list(iterable)
+    if r > len(pool) { return [] }
+    return _combine(pool, r, 0)
+}
+
+def _combine(pool, r, start) {
+    if r == 0 { return [()] }
+    out = []
+    for i in range(start, len(pool)) {
+        for tail in _combine(pool, r - 1, i + 1) {
+            out.append(tuple([pool[i]] + list(tail)))
+        }
+    }
+    return out
+}
+
+def combinations_with_replacement(iterable, r) {
+    pool = list(iterable)
+    return _combine_rep(pool, r, 0)
+}
+
+def _combine_rep(pool, r, start) {
+    if r == 0 { return [()] }
+    out = []
+    for i in range(start, len(pool)) {
+        for tail in _combine_rep(pool, r - 1, i) {
+            out.append(tuple([pool[i]] + list(tail)))
+        }
+    }
+    return out
+}
+
+# Eager: it has to know where the longest iterable ends.
+def zip_longest(iterables, fill=nil) {
+    pools = [list(pool) for pool in iterables]
+    longest = 0
+    for pool in pools {
+        if len(pool) > longest { longest = len(pool) }
+    }
+    out = []
+    for i in range(longest) {
+        row = []
+        for pool in pools {
+            if i < len(pool) { row.append(pool[i]) } else { row.append(fill) }
+        }
+        out.append(tuple(row))
+    }
+    return out
+}
+
+# One level deep, which is the useful one; nested lists stay nested.
+def flatten(iterables) {
+    for iterable in iterables {
+        for item in iterable { yield item }
+    }
+}
+
+# Drop repeats, keeping first appearance order. Eager, since it remembers.
+def unique(iterable) {
+    seen = []
+    out = []
+    for item in iterable {
+        if item not in seen {
+            seen.append(item)
+            out.append(item)
+        }
+    }
+    return out
+}
+
+# Adjacent duplicates only -- the cheap one, no memory of the whole stream.
+def unique_justseen(iterable) {
+    previous = nil
+    started = false
+    for item in iterable {
+        if not started or item != previous { yield item }
+        previous = item
+        started = true
+    }
+}
