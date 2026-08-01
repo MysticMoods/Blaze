@@ -1,0 +1,44 @@
+# The integer-valued `math` functions, at arbitrary precision.
+#
+# These used to compute in `i64` and fail past it -- `math.factorial(30)` raised
+# "Integer overflow" although `2 ** 100` had promoted happily since bignums
+# landed. Two of them were worse: `isqrt` and `gcd` *rejected* a promoted
+# integer, with `expects an integer, got int` -- an error contradicting `type()`,
+# which calls a bignum an "int" like any other.
+#
+# Every expected value below was checked against CPython.
+
+import math
+
+print(math.factorial(0), math.factorial(20))
+print(math.factorial(30))
+
+print(math.comb(60, 30), math.comb(5, 0), math.comb(3, 5))
+print(math.comb(200, 100))
+
+print(math.perm(4, 0), math.perm(30, 20))
+print(math.perm(25))
+
+# Exact at any width. The float estimate this replaced could not even be formed
+# for an argument past 2^53.
+print(math.isqrt(0), math.isqrt(10 ** 30))
+print(math.isqrt(2 ** 100 - 1))
+
+# No arguments is 0 for gcd and 1 for lcm, and any zero factor zeroes an lcm.
+print(math.gcd(), math.gcd(12, 18, 24), math.gcd(2 ** 70, 2 ** 68))
+print(math.lcm(), math.lcm(4, 6, 0), math.lcm(10 ** 12, 10 ** 13))
+print(math.lcm(2 ** 60, 3 ** 40))
+
+print(math.prod([]), math.prod([1, 2, 3]))
+print(math.prod([10 ** 18, 10 ** 18]))
+
+# A bool is a number here as everywhere else.
+print(math.factorial(true), math.gcd(true, 4), math.prod([true, 5]))
+
+# Refused, each with a reason. The size limit exists because these loop once per
+# unit of their argument: an absurd one is not slow but unbounded, and the answer
+# would exhaust memory before it finished -- the same rule `**` follows.
+try { print(math.factorial(2 ** 70)) } catch e { print(e.message) }
+try { print(math.isqrt(0 - 1)) } catch e { print(e.message) }
+try { print(math.gcd(1.5)) } catch e { print(e.message) }
+try { print(math.perm(0 - 1)) } catch e { print(e.message) }

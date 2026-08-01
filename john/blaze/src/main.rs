@@ -5,6 +5,7 @@ mod parser;
 mod typechecker;
 mod compiler;
 mod fmt;
+mod targets;
 mod builtins;
 mod callbacks;
 mod aio;
@@ -58,6 +59,25 @@ fn report_parse_errors(code: &str, file: &str, errors: &[chumsky::error::Simple<
     }
 }
 
+/// Lex and parse a whole program, reporting errors against `file`.
+///
+/// The lex-then-`Stream`-then-parse dance was written out at five call sites and
+/// is now written once. `None` means it has already been reported.
+fn parse_program(code: &str, file: &str) -> Option<ast::Program> {
+    let iter = Token::lexer(code).spanned().filter_map(|(t, s)| match t {
+        Ok(token) => Some((token, s)),
+        Err(_) => None,
+    });
+    let stream = Stream::from_iter(code.len()..code.len(), iter);
+    match parser::program_parser().parse(stream) {
+        Ok(tree) => Some(tree),
+        Err(errs) => {
+            report_parse_errors(code, file, &errs);
+            None
+        }
+    }
+}
+
 /// How many unsupported constructs to list before summarising the rest. A file
 /// written for the interpreter can trip hundreds; the first few are enough to
 /// show what is missing.
@@ -105,8 +125,10 @@ fn run_idle_command() -> bool {
 fn print_usage() {
     println!("🔥 Blaze Programming Language 🔥");
     println!("Usage:");
-    println!("  blaze run <file.bl>       Compile and execute a Blaze script");
-    println!("  blaze compile <file.bl>   Compile a Blaze script to native C code");
+    println!("  blaze run <file>          Compile and execute a Blaze script");
+    println!("  blaze compile [target] <file>");
+    println!("                            Build a script. Targets: {}", targets::Target::ALL);
+    println!("                            (no target means C source, and no C compiler is run)");
     println!("  blaze fmt <path>...       Format .bl files in place (--check to only report)");
     println!("  blaze install <package>   Install a package from GitHub or direct URL");
     println!("  blaze test                Run all test_*.bl files in the tests/ directory");
@@ -185,21 +207,26 @@ fn main() {
                 eprintln!("Usage: blaze run <file.bl> [args...]");
                 false
             } else {
-                // Everything from the script path onward belongs to the script,
-                // so `blaze run x.bl --flag` gives it argv == ["x.bl", "--flag"].
-                let _ = stdlib::SCRIPT_ARGS.set(args[2..].to_vec());
-                let path = args[2].clone();
-                on_big_stack(move || run_file(&path))
+                match targets::resolve_blaze_file(&args[2]) {
+                    Err(message) => {
+                        eprintln!("{}", message);
+                        false
+                    }
+                    Ok(path) => {
+                        // Everything from the script path onward belongs to the
+                        // script, so `blaze run x.bl --flag` gives it argv ==
+                        // ["x.bl", "--flag"]. The *resolved* path goes in, so a
+                        // script reading `sys.argv[0]` sees a name that exists.
+                        let path = path.display().to_string();
+                        let mut argv = vec![path.clone()];
+                        argv.extend(args[3..].iter().cloned());
+                        let _ = stdlib::SCRIPT_ARGS.set(argv);
+                        on_big_stack(move || run_file(&path))
+                    }
+                }
             }
         }
-        "compile" => {
-            if args.len() < 3 {
-                eprintln!("Usage: blaze compile <file.bl>");
-                false
-            } else {
-                compile_file(&args[2])
-            }
-        }
+        "compile" => targets::run(&args[2..]),
         "version" => {
             println!("Blaze Version {}", VERSION);
             true
@@ -225,15 +252,22 @@ fn main() {
             true
         }
         _ => {
-            // Legacy/fallback: treat the first argument as a file if it has a .bl extension
-            if command.ends_with(".bl") {
-                let _ = stdlib::SCRIPT_ARGS.set(args[1..].to_vec());
-                let path = command.clone();
-                on_big_stack(move || run_file(&path))
-            } else {
-                eprintln!("Unknown command: {}", command);
-                print_usage();
-                false
+            // Shorthand: `blaze app.bl` and `blaze app` both run the script,
+            // as long as one exists. A word that names no file is a mistyped
+            // command, and is reported as one.
+            match targets::resolve_blaze_file(command) {
+                Ok(path) => {
+                    let path = path.display().to_string();
+                    let mut argv = vec![path.clone()];
+                    argv.extend(args[2..].iter().cloned());
+                    let _ = stdlib::SCRIPT_ARGS.set(argv);
+                    on_big_stack(move || run_file(&path))
+                }
+                Err(_) => {
+                    eprintln!("Unknown command: {}", command);
+                    print_usage();
+                    false
+                }
             }
         }
     };
@@ -254,89 +288,29 @@ fn run_file(file_path: &str) -> bool {
     let _ = vm::GLOBAL_CODE.set(code.clone());
     let _ = vm::GLOBAL_FILE.set(file_path.to_string());
 
-    let lex = Token::lexer(&code);
-    let iter = lex.spanned().filter_map(|(t, s)| match t {
-        Ok(token) => Some((token, s)),
-        Err(_) => None,
-    });
-
-    let stream = Stream::from_iter(code.len()..code.len(), iter);
-
-    match parser::program_parser().parse(stream) {
-        Ok(ast_tree) => {
-            if let Err(e) = typechecker::check_program(&ast_tree) {
-                eprintln!("❌ Typechecker Error: {}", e);
-                return false;
-            }
-
-            // Type findings are advisory: reported, but never a reason to
-            // refuse to run. A gap in inference must not block a working
-            // script.
-            for warning in typechecker::collect_warnings(&ast_tree) {
-                eprintln!("⚠️  {}", warning.message);
-            }
-
-            // 3. Compile
-            let bytecode = compiler::compile_to_bytecode(ast_tree, 0);
-
-            // 4. Execute
-            let mut my_vm = vm::VM::new(&bytecode);
-            if let Err(e) = my_vm.run() {
-                eprintln!("💥 Runtime Error: {}", e);
-                return false;
-            }
-            true
-        },
-        Err(errs) => {
-            report_parse_errors(&code, file_path, &errs);
-            false
-        }
-    }
-}
-
-fn compile_file(file_path: &str) -> bool {
-    let code = match fs::read_to_string(file_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("❌ Failed to read {}: {}", file_path, e);
-            return false;
-        }
+    let Some(ast_tree) = parse_program(&code, file_path) else {
+        return false;
     };
-    let lex = Token::lexer(&code);
-    let iter = lex.spanned().filter_map(|(t, s)| match t {
-        Ok(token) => Some((token, s)),
-        Err(_) => None,
-    });
-    let stream = Stream::from_iter(code.len()..code.len(), iter);
 
-    match parser::program_parser().parse(stream) {
-        Ok(ast_tree) => {
-            // The backend covers a subset of the language. Anything outside it
-            // must be refused here: emitting C that quietly drops a construct
-            // is worse than not compiling at all.
-            let unsupported = codegen::unsupported_constructs(&ast_tree);
-            if !unsupported.is_empty() {
-                report_unsupported(&code, file_path, &unsupported);
-                return false;
-            }
-
-            let mut transpiler = codegen::Codegen::new();
-            let c_code = transpiler.transpile(&ast_tree.functions, &ast_tree.classes, &ast_tree.statements);
-
-            let out_c_path = std::path::Path::new(file_path).with_extension("c");
-            if let Err(e) = fs::write(&out_c_path, c_code) {
-                eprintln!("❌ Failed to write {}: {}", out_c_path.to_string_lossy(), e);
-                return false;
-            }
-            println!("Successfully compiled to C: {}", out_c_path.to_string_lossy());
-            eprintln!("⚠️  Note: this writes C source; it does not invoke a C compiler.");
-            true
-        }
-        Err(errs) => {
-            report_parse_errors(&code, file_path, &errs);
-            false
-        }
+    if let Err(e) = typechecker::check_program(&ast_tree) {
+        eprintln!("❌ Typechecker Error: {}", e);
+        return false;
     }
+
+    // Type findings are advisory: reported, but never a reason to refuse to run.
+    // A gap in inference must not block a working script.
+    for warning in typechecker::collect_warnings(&ast_tree) {
+        eprintln!("⚠️  {}", warning.message);
+    }
+
+    let bytecode = compiler::compile_to_bytecode(ast_tree, 0);
+
+    let mut my_vm = vm::VM::new(&bytecode);
+    if let Err(e) = my_vm.run() {
+        eprintln!("💥 Runtime Error: {}", e);
+        return false;
+    }
+    true
 }
 
 /// Whether `code` parses, reporting the errors if it does not.

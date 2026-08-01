@@ -676,76 +676,79 @@ fn load_math() -> Value {
     // --- Integer functions ---
     dict.insert(
         "factorial".to_string(),
-        Value::NativeFunction(|args| factorial_checked(int(&args, 0, "factorial")?)),
+        Value::NativeFunction(|args| factorial_checked(big_int(&args, 0, "factorial")?)),
     );
     dict.insert(
         "isqrt".to_string(),
         Value::NativeFunction(|args| {
-            let n = int(&args, 0, "isqrt")?;
-            if n < 0 {
+            use num_traits::Signed;
+            let n = big_int(&args, 0, "isqrt")?;
+            if n.is_negative() {
                 return Err("math.isqrt expects a non-negative integer".to_string());
             }
-            // Correct the float estimate, which can be off by one near squares.
-            let mut r = (n as f64).sqrt() as i64;
-            while r > 0 && r.saturating_mul(r) > n {
-                r -= 1;
-            }
-            while (r + 1).saturating_mul(r + 1) <= n {
-                r += 1;
-            }
-            Ok(Value::Int(r))
+            // Exact at any width. The float estimate this replaced could not even
+            // be formed for an argument past 2^53.
+            Ok(Value::integer(n.sqrt()))
         }),
     );
     dict.insert(
         "gcd".to_string(),
         Value::NativeFunction(|args| {
-            let mut acc = 0i64;
+            use num_integer::Integer;
+            use num_traits::Zero;
+            // No arguments is 0, as in Python.
+            let mut acc = num_bigint::BigInt::zero();
             for i in 0..args.len() {
-                acc = gcd_of(acc, int(&args, i, "gcd")?);
+                acc = acc.gcd(&big_int(&args, i, "gcd")?);
             }
-            Ok(Value::Int(acc))
+            Ok(Value::integer(acc))
         }),
     );
     dict.insert(
         "lcm".to_string(),
         Value::NativeFunction(|args| {
-            let mut acc = 1i64;
+            use num_integer::Integer;
+            use num_traits::{One, Zero};
+            // No arguments is 1; any zero factor makes the whole thing 0.
+            let mut acc = num_bigint::BigInt::one();
             for i in 0..args.len() {
-                let n = int(&args, i, "lcm")?;
-                if n == 0 {
+                let n = big_int(&args, i, "lcm")?;
+                if n.is_zero() {
                     return Ok(Value::Int(0));
                 }
-                acc = (acc / gcd_of(acc, n))
-                    .checked_mul(n.abs())
-                    .ok_or("Integer overflow in math.lcm")?;
+                acc = acc.lcm(&n);
             }
-            Ok(Value::Int(acc))
+            Ok(Value::integer(acc))
         }),
     );
     dict.insert(
         "comb".to_string(),
         Value::NativeFunction(|args| {
-            comb_of(int(&args, 0, "comb")?, int(&args, 1, "comb")?, "comb")
+            comb_of(big_int(&args, 0, "comb")?, big_int(&args, 1, "comb")?, "comb")
         }),
     );
     dict.insert(
         "perm".to_string(),
         Value::NativeFunction(|args| {
-            let n = int(&args, 0, "perm")?;
-            let k = if args.len() > 1 { int(&args, 1, "perm")? } else { n };
-            if n < 0 || k < 0 {
+            use num_traits::{One, Signed};
+            let n = big_int(&args, 0, "perm")?;
+            let k = if args.len() > 1 {
+                big_int(&args, 1, "perm")?
+            } else {
+                n.clone()
+            };
+            if n.is_negative() || k.is_negative() {
                 return Err("math.perm expects non-negative integers".to_string());
             }
             if k > n {
                 return Ok(Value::Int(0));
             }
-            let mut acc: i64 = 1;
-            for i in 0..k {
-                acc = acc
-                    .checked_mul(n - i)
-                    .ok_or("Integer overflow in math.perm")?;
+            let limit = iteration_count(&k, "perm")?;
+            let mut acc = num_bigint::BigInt::one();
+            for i in 0..limit {
+                acc *= &n - i;
             }
-            Ok(Value::Int(acc))
+            Ok(Value::integer(acc))
         }),
     );
 
@@ -785,21 +788,29 @@ fn load_math() -> Value {
                 .first()
                 .and_then(crate::vm::sequence_items)
                 .ok_or("math.prod expects a sequence")?;
-            // Stays an int when every factor is one, as in Python.
-            let all_ints = seq.iter().all(|v| matches!(v, Value::Int(_)));
+            // Stays an int when every factor is one, as in Python -- at
+            // arbitrary precision, so a product that leaves `i64` is exact rather
+            // than an error.
+            use num_traits::One;
+            let all_ints = seq
+                .iter()
+                .all(|v| matches!(v, Value::Int(_) | Value::BigInt(_) | Value::Bool(_)));
             if all_ints {
-                let mut acc: i64 = 1;
-                for v in &seq {
-                    if let Value::Int(n) = v {
-                        acc = acc.checked_mul(*n).ok_or("Integer overflow in math.prod")?;
-                    }
+                let mut acc = num_bigint::BigInt::one();
+                for i in 0..seq.len() {
+                    acc *= big_int(&seq, i, "prod")?;
                 }
-                return Ok(Value::Int(acc));
+                return Ok(Value::integer(acc));
             }
             let mut acc = 1.0;
             for v in &seq {
                 acc *= match v {
                     Value::Int(n) => *n as f64,
+                    Value::BigInt(n) => {
+                        use num_traits::ToPrimitive;
+                        n.to_f64().unwrap_or(f64::INFINITY)
+                    }
+                    Value::Bool(b) => f64::from(*b),
                     Value::Float(f) => *f,
                     other => {
                         return Err(format!(
@@ -2084,17 +2095,44 @@ mod math_tests {
         assert_ne!(tenths.iter().sum::<f64>(), 1.0, "naive sum should drift");
     }
 
+    fn big(n: i64) -> num_bigint::BigInt {
+        n.into()
+    }
+
     #[test]
     fn integer_helpers_match_cpython() {
-        assert_eq!(gcd_of(48, 60), 12);
-        assert_eq!(gcd_of(0, 5), 5);
-        assert_eq!(gcd_of(-12, 18), 6);
-        assert!(matches!(comb_of(10, 3, "comb"), Ok(Value::Int(120))));
-        assert!(matches!(comb_of(6, 0, "comb"), Ok(Value::Int(1))));
-        assert!(matches!(comb_of(3, 5, "comb"), Ok(Value::Int(0))));
-        assert!(matches!(factorial_checked(10), Ok(Value::Int(3628800))));
-        assert!(factorial_checked(-1).is_err());
-        // 21! exceeds i64 and must be reported, not wrapped.
-        assert!(factorial_checked(21).is_err());
+        assert!(matches!(comb_of(big(10), big(3), "comb"), Ok(Value::Int(120))));
+        assert!(matches!(comb_of(big(6), big(0), "comb"), Ok(Value::Int(1))));
+        assert!(matches!(comb_of(big(3), big(5), "comb"), Ok(Value::Int(0))));
+        assert!(matches!(factorial_checked(big(10)), Ok(Value::Int(3628800))));
+        assert!(factorial_checked(big(-1)).is_err());
+    }
+
+    /// The invariant the whole bignum design rests on: `Value::integer` demotes,
+    /// so a result that fits an `i64` is never handed back as a `BigInt`. Two
+    /// spellings of one number would make `==` disagree with itself.
+    #[test]
+    fn an_exact_result_past_i64_promotes_and_a_small_one_does_not() {
+        // 21! is the first factorial that does not fit, and it used to be an
+        // error rather than a promotion.
+        let twenty_one = factorial_checked(big(21)).unwrap();
+        assert!(matches!(twenty_one, Value::BigInt(_)));
+        assert_eq!(
+            crate::instructions::format_value(&twenty_one, false),
+            "51090942171709440000"
+        );
+        assert!(matches!(factorial_checked(big(20)), Ok(Value::Int(_))));
+        // ...and one whose intermediates leave `i64` but whose answer does not.
+        assert!(matches!(comb_of(big(60), big(30), "comb"), Ok(Value::Int(_))));
+    }
+
+    /// These loop once per unit of their argument, so an absurd one is unbounded
+    /// rather than merely slow. Refused with a reason, as an over-large `**`
+    /// exponent is.
+    #[test]
+    fn an_absurd_argument_is_refused_rather_than_attempted() {
+        let huge = num_bigint::BigInt::from(1u64) << 70;
+        let err = factorial_checked(huge).unwrap_err();
+        assert!(err.contains("too large"), "{}", err);
     }
 }

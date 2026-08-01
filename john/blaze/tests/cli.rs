@@ -1,0 +1,269 @@
+//! The CLI surface: positional file resolution, and `blaze compile [target]`.
+//!
+//! These drive the built binary rather than calling into the crate, for the same
+//! reason `golden.rs` does — there is no lib target to import.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BLAZE: &str = env!("CARGO_BIN_EXE_blaze");
+
+/// A scratch directory that is also the working directory of every command in
+/// the test, since file resolution is relative to the cwd by definition.
+struct Sandbox {
+    dir: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Sandbox {
+        let dir = std::env::temp_dir().join(format!("blaze_cli_{}", name));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Sandbox { dir }
+    }
+
+    fn write(&self, name: &str, contents: &str) -> &Sandbox {
+        std::fs::write(self.dir.join(name), contents).unwrap();
+        self
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(BLAZE)
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .expect("failed to run blaze")
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n")
+}
+
+/// The C backend covers a subset of the language, so anything compiled here has
+/// to stay inside it.
+const SUBSET: &str = "x = 0\nfor i in range(5) { x = x + i }\nprint(x)\n";
+
+#[test]
+fn a_positional_file_resolves_with_or_without_the_extension() {
+    let sandbox = Sandbox::new("resolve_run");
+    sandbox.write("app.bl", "print(\"ran\")");
+
+    for args in [&["run", "app"], &["run", "app.bl"]] {
+        let output = sandbox.run(args);
+        assert!(output.status.success(), "{:?}: {}", args, stderr(&output));
+        assert_eq!(stdout(&output), "ran\n", "{:?}", args);
+    }
+
+    // ...and the bare shorthand takes the same route.
+    let output = sandbox.run(&["app"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "ran\n");
+}
+
+/// The exact string wins, so a file genuinely called `app` is still reachable
+/// and `.bl` is never forced on.
+#[test]
+fn an_exact_name_beats_the_suffixed_one() {
+    let sandbox = Sandbox::new("resolve_exact");
+    sandbox.write("app", "print(\"exact\")");
+    sandbox.write("app.bl", "print(\"suffixed\")");
+
+    assert_eq!(stdout(&sandbox.run(&["run", "app"])), "exact\n");
+    assert_eq!(stdout(&sandbox.run(&["run", "app.bl"])), "suffixed\n");
+}
+
+#[test]
+fn a_missing_file_names_both_candidates_and_exits_one() {
+    let sandbox = Sandbox::new("resolve_missing");
+    let output = sandbox.run(&["run", "app"]);
+    assert!(!output.status.success());
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected exit 1, got {:?}",
+        output.status
+    );
+    assert!(
+        stderr(&output).contains("Error: Target file 'app' or 'app.bl' not found."),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// A word that names no file is a mistyped command, not a missing script.
+#[test]
+fn an_unknown_command_is_still_reported_as_one() {
+    let sandbox = Sandbox::new("unknown_command");
+    let output = sandbox.run(&["complie", "app"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("Unknown command"), "{}", stderr(&output));
+}
+
+#[test]
+fn compile_defaults_to_c_and_the_explicit_keyword_agrees() {
+    let sandbox = Sandbox::new("compile_default");
+    sandbox.write("app.bl", SUBSET);
+
+    let implicit = sandbox.run(&["compile", "app"]);
+    assert!(implicit.status.success(), "{}", stderr(&implicit));
+    assert!(sandbox.path("app.c").is_file(), "no app.c written");
+    let first = std::fs::read_to_string(sandbox.path("app.c")).unwrap();
+
+    std::fs::remove_file(sandbox.path("app.c")).unwrap();
+    let explicit = sandbox.run(&["compile", "c", "app"]);
+    assert!(explicit.status.success(), "{}", stderr(&explicit));
+    assert_eq!(
+        std::fs::read_to_string(sandbox.path("app.c")).unwrap(),
+        first,
+        "`compile app` and `compile c app` must produce the same file"
+    );
+
+    // Neither form invokes a C compiler, so nothing else appears beside it.
+    assert!(!sandbox.path("app.exe").exists());
+    assert!(!sandbox.path("app").exists());
+}
+
+/// One argument is always the file. Otherwise a script called `host.bl` would be
+/// unreachable through the very command meant to build it.
+#[test]
+fn a_lone_argument_is_a_filename_even_when_it_reads_as_a_target() {
+    let sandbox = Sandbox::new("compile_ambiguous");
+    sandbox.write("host.bl", SUBSET);
+
+    let output = sandbox.run(&["compile", "host"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(sandbox.path("host.c").is_file(), "no host.c written");
+    // Not a native build: that would need a second argument.
+    assert!(!sandbox.path("host.exe").exists());
+}
+
+#[test]
+fn an_unknown_target_is_refused_and_lists_the_real_ones() {
+    let sandbox = Sandbox::new("compile_bad_target");
+    sandbox.write("app.bl", SUBSET);
+
+    let output = sandbox.run(&["compile", "wasm", "app"]);
+    assert!(!output.status.success());
+    let text = stderr(&output);
+    assert!(text.contains("Unknown compile target 'wasm'"), "{}", text);
+    assert!(text.contains("c, host, exe, asm, apk, dmg"), "{}", text);
+    assert!(!sandbox.path("app.c").exists(), "nothing should be written");
+}
+
+/// The subset check runs before any toolchain, for every target. A program the
+/// backend cannot lower must fail the same way whether the target is C or a
+/// native binary — and must leave no half-written `.c` behind.
+#[test]
+fn an_unsupported_construct_is_refused_before_any_toolchain_runs() {
+    let sandbox = Sandbox::new("compile_unsupported");
+    sandbox.write("app.bl", "class Point { }\nprint(1)\n");
+
+    for target in [vec!["compile", "app"], vec!["compile", "exe", "app"]] {
+        let output = sandbox.run(&target);
+        assert!(!output.status.success(), "{:?} should fail", target);
+        assert!(
+            stderr(&output).contains("cannot be compiled to C"),
+            "{:?}: {}",
+            target,
+            stderr(&output)
+        );
+        assert!(!sandbox.path("app.c").exists(), "{:?} left an app.c", target);
+        assert!(!sandbox.path("app.exe").exists());
+    }
+}
+
+/// Both experimental targets fail rather than pretending. They still write the
+/// C, which is the part that is real, and say exactly what is missing.
+#[test]
+fn the_experimental_targets_report_what_they_would_need() {
+    let sandbox = Sandbox::new("compile_stubs");
+    sandbox.write("app.bl", SUBSET);
+
+    for (target, wanted) in [("apk", "NDK"), ("dmg", "macOS")] {
+        let output = sandbox.run(&["compile", target, "app"]);
+        let text = stderr(&output);
+        assert!(text.contains("experimental"), "{}: {}", target, text);
+        // On a host that happens to have the toolchain the message differs, but
+        // the target is unfinished either way and must not claim success.
+        assert!(!output.status.success(), "{} should not succeed", target);
+        if !cfg!(target_os = "macos") || target == "apk" {
+            assert!(text.contains(wanted), "{}: {}", target, text);
+        }
+        assert!(sandbox.path("app.c").is_file(), "{} skipped the C", target);
+    }
+}
+
+/// The native targets need a C compiler, so they skip when there is none —
+/// exactly as the differential test in `c_backend.rs` does.
+fn have_c_compiler() -> bool {
+    ["cc", "gcc", "clang"]
+        .iter()
+        .any(|cc| Command::new(cc).arg("--version").output().is_ok())
+}
+
+#[test]
+fn a_host_build_runs_and_agrees_with_the_interpreter() {
+    if !have_c_compiler() {
+        eprintln!("skipping: no C compiler on PATH");
+        return;
+    }
+    let sandbox = Sandbox::new("compile_host");
+    sandbox.write("app.bl", SUBSET);
+
+    let interpreted = sandbox.run(&["run", "app"]);
+    assert!(interpreted.status.success(), "{}", stderr(&interpreted));
+
+    let built = sandbox.run(&["compile", "host", "app"]);
+    assert!(built.status.success(), "{}", stderr(&built));
+
+    let binary = if cfg!(windows) { "app.exe" } else { "app" };
+    let native = Command::new(sandbox.path(binary))
+        .output()
+        .expect("built binary did not run");
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout).replace("\r\n", "\n"),
+        stdout(&interpreted),
+        "the native build disagrees with the interpreter"
+    );
+}
+
+#[test]
+fn an_assembly_build_writes_assembly() {
+    if !have_c_compiler() {
+        eprintln!("skipping: no C compiler on PATH");
+        return;
+    }
+    let sandbox = Sandbox::new("compile_asm");
+    sandbox.write("app.bl", SUBSET);
+
+    let output = sandbox.run(&["compile", "asm", "app"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    // `.asm` from MSVC, `.s` from everything else.
+    let written = ["app.s", "app.asm"]
+        .iter()
+        .map(|name| sandbox.path(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("no assembly written: {}", stderr(&output)));
+    let text = std::fs::read_to_string(&written).unwrap();
+    assert!(
+        text.contains("val_nil") || text.contains("main"),
+        "{} does not look like assembly for this program",
+        Path::new(&written).display()
+    );
+}

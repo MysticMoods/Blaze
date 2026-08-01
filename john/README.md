@@ -63,16 +63,40 @@ TCP sockets stay available either way — only HTTP needs `ureq`.
 
 | Command | Description |
 | --- | --- |
-| `blaze run <file.bl>` | Compile and execute a script |
+| `blaze run <file>` | Compile and execute a script. `app` finds `app.bl` |
 | `blaze` | Start the interactive REPL |
 | `blaze test` | Run every `tests/test_*.bl` (must be run from `blaze/`) |
 | `blaze fmt [--check] <path>...` | Format `.bl` files in place; `--check` only reports |
-| `blaze compile <file.bl>` | Transpile to C — see the caveat below |
+| `blaze compile [target] <file>` | Build. Default target is C source — see below |
 | `blaze install <user/repo>` | Fetch a `.bl` file into `./blaze_packages/` |
 | `blaze idle` | Launch the GUI editor (Windows only) |
 | `blaze version` | Print the version |
 
 All commands exit non-zero on failure.
+
+### Compile targets
+
+A positional `<file>` resolves in two steps: the exact name if it exists on
+disk, then `<file>.bl`. So `blaze run app` and `blaze run app.bl` both work, and
+a file genuinely called `app` is still reachable.
+
+| Command | Produces |
+| --- | --- |
+| `blaze compile app` | `app.c` — the default; no C compiler is invoked |
+| `blaze compile c app` | the same thing, spelled explicitly |
+| `blaze compile host app` | a native binary for this machine (`gcc`/`clang`/`cl`) |
+| `blaze compile exe app` | `app.exe`; cross-compiles via `x86_64-w64-mingw32-gcc` off Windows |
+| `blaze compile asm app` | `app.s` (or `app.asm` under MSVC), via the compiler's `-S` |
+| `blaze compile apk app` | **stub** — reports what the Android NDK path still needs |
+| `blaze compile dmg app` | **stub** — reports what the macOS packaging path still needs |
+
+One argument is always the filename, so a script called `host.bl` still builds
+with `blaze compile host`. Every target transpiles to C first, so **all of them
+are limited to the backend's subset** and refuse anything outside it before a
+toolchain runs.
+
+The two stubs write the C and then stop, naming the tool that is missing. They
+exit non-zero: an unfinished target must not look like a success.
 
 ## Language tour
 

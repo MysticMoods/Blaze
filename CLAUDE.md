@@ -40,8 +40,8 @@ The `blaze` CLI (see `print_usage` in [main.rs](john/blaze/src/main.rs)):
 
 | Command | Effect |
 | --- | --- |
-| `blaze run <file.bl>` | lex → parse → typecheck → compile → interpret |
-| `blaze compile <file.bl>` | transpile to `<file>.c` (does **not** invoke a C compiler) |
+| `blaze run <file>` | lex → parse → typecheck → compile → interpret |
+| `blaze compile [target] <file>` | build; default target is `<file>.c` (see [targets.rs](john/blaze/src/targets.rs)) |
 | `blaze fmt [--check] <path>...` | reformat `.bl` files in place; `--check` only reports and exits 1 |
 | `blaze test` | run every `tests/test_*.bl`; exits 1 if any failed |
 | `blaze install <user/repo[/file]>` | fetch a `.bl` into `./blaze_packages/` |
@@ -168,6 +168,38 @@ Two rules follow:
 `tests/c_backend.rs` holds the two obligations: unsupported input is refused and leaves no `.c` behind, and supported input is transpiled, compiled with a real C compiler, run, and diffed against `blaze run`. The differential test skips itself when no C compiler is on PATH.
 
 Known remaining divergences from the interpreter, both narrow: floats needing exponent notation format differently, and the emitted C does not typecheck its operands (`"a" - 1` is nonsense in both, but the interpreter says so).
+
+### File resolution and the compile targets
+
+[targets.rs](john/blaze/src/targets.rs) holds both.
+
+`resolve_blaze_file` is the positional-argument rule, and the order is the whole
+of it: **the exact string if it names a file, then `+ ".bl"`.** Exact-first is
+what keeps a file genuinely called `app` reachable and stops the suffix being
+forced on. It backs `blaze run`, `blaze compile`, and the bare `blaze app`
+shorthand — which now also means a mistyped subcommand reaches
+`Unknown command` only after failing to resolve as a file.
+
+`blaze compile [target] <file>` dispatches on `Target`, and one rule settles the
+grammar: **a lone argument is always the filename.** The target keyword is read
+only when a second argument follows it, so a script called `host.bl` still
+builds with `blaze compile host`.
+
+Every target begins with the same `transpile_to_c`, which runs
+`codegen::unsupported_constructs` first. So the subset check happens **once, for
+every target, before any toolchain is invoked** — `blaze compile exe` on a
+program using classes fails with a line and column and leaves no `.c` behind,
+rather than handing a C compiler something that would build cleanly and behave
+differently.
+
+`apk` and `dmg` are stubs that say so. They write the C — the part that is
+real — then name the missing tool and **exit non-zero**, because an unfinished
+target that looks like a success is worse than one that fails.
+
+Two toolchain details worth keeping: MSVC spells everything differently (`/Fe:`,
+`/FA`, no `-o`), so `invoke` branches on `is_msvc`; and `cl` is probed last on
+Windows because it needs a Developer Command Prompt for its environment, where a
+MinGW `gcc` usually just works.
 
 ### The formatter
 
