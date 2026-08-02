@@ -1319,7 +1319,7 @@ pub fn compile_statement_in(
             program.push(Instruction::Throw);
             spans.push(span.clone());
         }
-        StatementNode::TryCatch { try_body, catch, finally_body } => {
+        StatementNode::TryCatch { try_body, catches, finally_body } => {
             let setup_idx = program.len();
             program.push(Instruction::SetupTry(0, None)); // patched below
             spans.push(span.clone());
@@ -1339,29 +1339,86 @@ pub fn compile_statement_in(
 
             // The catch target. With no `catch`, this position is never used as
             // one: NO_CATCH tells the VM to run `finally` and keep unwinding.
-            let catch_pc = match &catch {
-                Some(_) => program.len(),
-                None => crate::instructions::NO_CATCH,
+            let catch_pc = if catches.is_empty() {
+                crate::instructions::NO_CATCH
+            } else {
+                program.len()
             };
             // Entering a `catch` does not discharge the `finally`, so the VM
             // leaves a finally-only handler in place for the clause. It is live
-            // for the catch body exactly as the original was for the try body —
+            // for the catch body exactly as the original was for the try body --
             // and has to be cleared before falling through into the cleanup,
             // which is only reachable on the exception path.
             let catch_owes_finally = finally_body.is_some();
-            if let Some((catch_var, catch_body)) = catch {
-                program.push(scope.store(&catch_var));
+
+            if !catches.is_empty() {
+                // The error arrives on the stack. It is parked in a temporary so
+                // each clause can test it without consuming it -- a clause that
+                // does not match must leave it for the next one, and for the
+                // re-throw if none match.
+                let error_slot = scope.temp("caught", span.start);
+                program.push(error_slot.store());
                 spans.push(span.clone());
-                if catch_owes_finally {
-                    loops.enter_try();
-                }
-                for s in catch_body {
-                    compile_statement_in(s, program, spans, loops, scope, pending);
-                }
-                if catch_owes_finally {
-                    loops.leave_try();
-                    program.push(Instruction::ClearTry);
+
+                let mut done: Vec<usize> = Vec::new();
+                for clause in &catches {
+                    // A clause with no types is the catch-all: no test at all,
+                    // which is also what makes it the only thing that catches a
+                    // thrown string.
+                    let next_clause = if clause.types.is_empty() {
+                        None
+                    } else {
+                        program.push(error_slot.load());
+                        spans.push(span.clone());
+                        program.push(Instruction::MatchError(std::rc::Rc::new(
+                            clause.types.clone(),
+                        )));
+                        spans.push(span.clone());
+                        let at = program.len();
+                        program.push(Instruction::JumpIfFalse(0)); // patched below
+                        spans.push(span.clone());
+                        Some(at)
+                    };
+
+                    program.push(error_slot.load());
                     spans.push(span.clone());
+                    program.push(scope.store(&clause.name));
+                    spans.push(span.clone());
+
+                    if catch_owes_finally {
+                        loops.enter_try();
+                    }
+                    for s in clause.body.iter() {
+                        compile_statement_in(s.clone(), program, spans, loops, scope, pending);
+                    }
+                    if catch_owes_finally {
+                        loops.leave_try();
+                        program.push(Instruction::ClearTry);
+                        spans.push(span.clone());
+                    }
+                    done.push(program.len());
+                    program.push(Instruction::Jump(0)); // patched to the end
+                    spans.push(span.clone());
+
+                    if let Some(at) = next_clause {
+                        program[at] = Instruction::JumpIfFalse(program.len());
+                    }
+                }
+
+                // Nothing matched. Re-throw, so an error this `try` does not
+                // handle keeps travelling instead of being swallowed -- the
+                // failure a typed catch would otherwise introduce. The
+                // finally-only handler is still installed, so cleanup still runs.
+                if catches.iter().all(|c| !c.types.is_empty()) {
+                    program.push(error_slot.load());
+                    spans.push(span.clone());
+                    program.push(Instruction::Throw);
+                    spans.push(span.clone());
+                }
+
+                let after = program.len();
+                for at in done {
+                    program[at] = Instruction::Jump(after);
                 }
             }
 

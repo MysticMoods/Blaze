@@ -1,0 +1,27 @@
+type -> TypeError: bad type
+value -> Arithmetic or Value: ValueError
+index -> LookupError: IndexError
+key -> LookupError: KeyError
+zero -> Arithmetic or Value: ZeroDivisionError
+name -> anything: Var undefined_name not found
+string -> anything: plain string
+none -> ok
+finally ran on the way out
+propagated: ValueError inner
+thrown: KeyError
+raised: KeyError
+Error: TypeError
+Error: ValueError
+Error: ZeroDivisionError
+string: raw
+via base: 30
+exactly: timed out after 5s
+via root: Timeout
+unrelated type falls through
+cleanup ran
+returned
+total 4
+ValueError / ValueError
+RuntimeError / with text
+old: old style
+old kind: ZeroDivisionError

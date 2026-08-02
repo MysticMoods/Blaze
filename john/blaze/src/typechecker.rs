@@ -254,10 +254,10 @@ fn walk_suspensions(stmt: &Statement, found: &mut (bool, bool)) {
                 nested(&arm.body, found);
             }
         }
-        StatementNode::TryCatch { try_body, catch, finally_body } => {
+        StatementNode::TryCatch { try_body, catches, finally_body } => {
             nested(try_body, found);
-            if let Some((_, body)) = catch {
-                nested(body, found);
+            for clause in catches {
+                nested(&clause.body, found);
             }
             if let Some(body) = finally_body {
                 nested(body, found);
@@ -376,10 +376,10 @@ fn check_patterns(body: &[Statement]) -> Result<(), String> {
             StatementNode::WhileBlock { body, .. }
             | StatementNode::ForBlock { body, .. }
             | StatementNode::WithBlock { body, .. } => check_patterns(body)?,
-            StatementNode::TryCatch { try_body, catch, finally_body } => {
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
                 check_patterns(try_body)?;
-                if let Some((_, body)) = catch {
-                    check_patterns(body)?;
+                for clause in catches {
+                    check_patterns(&clause.body)?;
                 }
                 if let Some(body) = finally_body {
                     check_patterns(body)?;
@@ -728,10 +728,10 @@ fn collect_assigned_fields(
             StatementNode::WhileBlock { body, .. }
             | StatementNode::ForBlock { body, .. }
             | StatementNode::WithBlock { body, .. } => collect_assigned_fields(body, scope, found),
-            StatementNode::TryCatch { try_body, catch, finally_body } => {
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
                 collect_assigned_fields(try_body, scope, found);
-                if let Some((_, body)) = catch {
-                    collect_assigned_fields(body, scope, found);
+                for clause in catches {
+                    collect_assigned_fields(&clause.body, scope, found);
                 }
                 if let Some(body) = finally_body {
                     collect_assigned_fields(body, scope, found);
@@ -1033,11 +1033,11 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
                 check_body(&arm.body, env, out);
             }
         }
-        StatementNode::TryCatch { try_body, catch, finally_body } => {
+        StatementNode::TryCatch { try_body, catches, finally_body } => {
             check_body(try_body, env, out);
-            if let Some((name, body)) = catch {
-                env.set(name, BlazeType::Any);
-                check_body(body, env, out);
+            for clause in catches {
+                env.set(&clause.name, BlazeType::Any);
+                check_body(&clause.body, env, out);
             }
             if let Some(body) = finally_body {
                 check_body(body, env, out);

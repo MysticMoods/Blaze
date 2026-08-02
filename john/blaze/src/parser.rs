@@ -807,11 +807,27 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .ignore_then(just(Token::Colon).or_not())
             .ignore_then(block_body.clone())
             .then(
+                // `catch e { }` or `catch e (TypeError, ValueError) { }`. The
+                // types are read as plain names rather than expressions: every
+                // useful one is a name, and it keeps the clause resolvable
+                // without evaluating anything on the error path.
                 just(Token::KwCatch)
                     .ignore_then(select! { Token::Identifier(s) => s })
+                    .then(
+                        select! { Token::Identifier(s) => s }
+                            .separated_by(just(Token::Comma))
+                            .at_least(1)
+                            .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+                            .or_not(),
+                    )
                     .then_ignore(just(Token::Colon).or_not())
                     .then(block_body.clone())
-                    .or_not(),
+                    .map(|((name, types), body)| crate::ast::CatchClause {
+                        types: types.unwrap_or_default(),
+                        name,
+                        body,
+                    })
+                    .repeated(),
             )
             .then(
                 just(Token::KwFinally)
@@ -819,11 +835,22 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                     .ignore_then(block_body.clone())
                     .or_not(),
             )
-            .try_map(|((try_body, catch), finally_body), span| {
-                if catch.is_none() && finally_body.is_none() {
+            .try_map(|((try_body, catches), finally_body), span| {
+                if catches.is_empty() && finally_body.is_none() {
                     return Err(Simple::custom(span, "try requires a catch or a finally"));
                 }
-                Ok(StatementNode::TryCatch { try_body, catch, finally_body })
+                // A catch-all swallows everything, so a clause after one could
+                // never run. Saying so beats leaving dead code that reads as
+                // though it handles something.
+                if let Some(at) = catches.iter().position(|c| c.types.is_empty()) {
+                    if at + 1 < catches.len() {
+                        return Err(Simple::custom(
+                            span,
+                            "a catch with no type catches everything, so the clauses after it are unreachable",
+                        ));
+                    }
+                }
+                Ok(StatementNode::TryCatch { try_body, catches, finally_body })
             });
 
         let assert_stmt = just(Token::KwAssert)

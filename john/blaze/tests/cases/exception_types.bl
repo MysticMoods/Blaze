@@ -1,0 +1,109 @@
+# Typed `catch` clauses and the built-in error hierarchy.
+#
+# `catch e { }` catches everything and always did. `catch e (TypeError) { }`
+# catches one kind, several clauses can follow one another, and an error no
+# clause matches is re-thrown rather than swallowed -- which is the failure a
+# typed catch would otherwise introduce.
+
+def risky(mode) {
+    if mode == "type" { throw TypeError("bad type") }
+    if mode == "value" { throw ValueError("bad value") }
+    if mode == "index" { return [1][9] }
+    if mode == "key" { return {"a": 1}["z"] }
+    if mode == "zero" { return 1 / 0 }
+    if mode == "name" { return undefined_name }
+    if mode == "string" { throw "plain string" }
+    return "ok"
+}
+
+# The clauses are tried top to bottom, so a specific type placed before a
+# general one wins -- and `LookupError` takes both IndexError and KeyError.
+for mode in ["type", "value", "index", "key", "zero", "name", "string", "none"] {
+    try {
+        print(mode, "->", risky(mode))
+    } catch e (TypeError) {
+        print(mode, "-> TypeError:", e.message)
+    } catch e (LookupError) {
+        print(mode, "-> LookupError:", e.kind)
+    } catch e (ArithmeticError, ValueError) {
+        print(mode, "-> Arithmetic or Value:", e.kind)
+    } catch e {
+        print(mode, "-> anything:", e)
+    }
+}
+
+# --- an unmatched error keeps travelling, and cleanup still runs -----------------
+
+try {
+    try {
+        throw ValueError("inner")
+    } catch e (TypeError) {
+        print("never reached")
+    } finally {
+        print("finally ran on the way out")
+    }
+} catch e {
+    print("propagated:", e.kind, e.message)
+}
+
+# --- a raised error and a thrown one are the same shape ---------------------------
+
+try { throw KeyError("k") } catch e (LookupError) { print("thrown:", e.kind) }
+try { print({}["k"]) } catch e (LookupError) { print("raised:", e.kind) }
+
+# Every kind is an Error, so this catches all of them...
+for mode in ["type", "value", "zero"] {
+    try { risky(mode) } catch e (Error) { print("Error:", e.kind) }
+}
+
+# ...but a thrown string is not an error object and has no type to match. Only a
+# bare catch takes one.
+try { throw "raw" } catch e (Error) { print("never") } catch e { print("string:", e) }
+
+# --- a user class joins the hierarchy through `extends` -----------------------------
+
+class Timeout extends IOError {
+    def init(self, seconds) {
+        self.kind = "Timeout"
+        self.message = "timed out after " + str(seconds) + "s"
+        self.seconds = seconds
+    }
+}
+
+try { throw Timeout(30) } catch e (IOError) { print("via base:", e.seconds) }
+try { throw Timeout(5) } catch e (Timeout) { print("exactly:", e.message) }
+try { throw Timeout(5) } catch e (Error) { print("via root:", e.kind) }
+try { throw Timeout(1) } catch e (ValueError) { print("never") } catch e { print("unrelated type falls through") }
+
+# --- leaving a typed catch by every route --------------------------------------------
+
+def returns_from_catch() {
+    try { throw KeyError("k") }
+    catch e (LookupError) { return "returned" }
+    finally { print("cleanup ran") }
+}
+print(returns_from_catch())
+
+total = 0
+for i in range(5) {
+    try {
+        if i == 2 { throw ValueError("skip") }
+        if i == 4 { throw TypeError("stop") }
+        total = total + i
+    } catch e (ValueError) {
+        continue
+    } catch e (TypeError) {
+        break
+    }
+}
+print("total", total)
+
+# --- constructors --------------------------------------------------------------------
+
+# The message is optional and defaults to the type's own name.
+try { throw ValueError() } catch e { print(e.kind, "/", e.message) }
+try { throw RuntimeError("with text") } catch e { print(e.kind, "/", e.message) }
+
+# The old single-clause form is untouched.
+try { throw "old style" } catch e { print("old:", e) }
+try { print(1 / 0) } catch e { print("old kind:", e.kind) }

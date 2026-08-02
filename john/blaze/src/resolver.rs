@@ -222,9 +222,9 @@ pub fn collect_nested_functions<'a>(
                     collect_nested_functions(&arm.body, out);
                 }
             }
-            StatementNode::TryCatch { try_body, catch, finally_body } => {
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
                 collect_nested_functions(try_body, out);
-                if let Some((_, body)) = catch { collect_nested_functions(body, out); }
+                for clause in catches { collect_nested_functions(&clause.body, out); }
                 if let Some(body) = finally_body { collect_nested_functions(body, out); }
             }
             _ => {}
@@ -259,9 +259,9 @@ fn collect_referenced(body: &[Statement], out: &mut Vec<String>) {
                     collect_referenced(&arm.body, out);
                 }
             }
-            StatementNode::TryCatch { try_body, catch, finally_body } => {
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
                 collect_referenced(try_body, out);
-                if let Some((_, body)) = catch { collect_referenced(body, out); }
+                for clause in catches { collect_referenced(&clause.body, out); }
                 if let Some(body) = finally_body { collect_referenced(body, out); }
             }
             StatementNode::NestedFunction(f) => collect_referenced(&f.body, out),
@@ -462,9 +462,9 @@ fn collect_nonlocals(body: &[Statement], out: &mut HashSet<String>) {
             }
             StatementNode::WhileBlock { body, .. } => collect_nonlocals(body, out),
             StatementNode::ForBlock { body, .. } => collect_nonlocals(body, out),
-            StatementNode::TryCatch { try_body, catch, finally_body } => {
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
                 collect_nonlocals(try_body, out);
-                if let Some((_, body)) = catch { collect_nonlocals(body, out); }
+                for clause in catches { collect_nonlocals(&clause.body, out); }
                 if let Some(body) = finally_body { collect_nonlocals(body, out); }
             }
             _ => {}
@@ -485,9 +485,9 @@ fn collect_globals(body: &[Statement], out: &mut HashSet<String>) {
             }
             StatementNode::WhileBlock { body, .. } => collect_globals(body, out),
             StatementNode::ForBlock { body, .. } => collect_globals(body, out),
-            StatementNode::TryCatch { try_body, catch, finally_body } => {
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
                 collect_globals(try_body, out);
-                if let Some((_, body)) = catch { collect_globals(body, out); }
+                for clause in catches { collect_globals(&clause.body, out); }
                 if let Some(body) = finally_body { collect_globals(body, out); }
             }
             _ => {}
@@ -637,11 +637,11 @@ fn collect_assigned(body: &[Statement], out: &mut Vec<String>) {
                     collect_assigned(&arm.body, out);
                 }
             }
-            StatementNode::TryCatch { try_body, catch, finally_body } => {
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
                 collect_assigned(try_body, out);
-                if let Some((var, body)) = catch {
-                    push(var, out);
-                    collect_assigned(body, out);
+                for clause in catches {
+                    push(&clause.name, out);
+                    collect_assigned(&clause.body, out);
                 }
                 if let Some(body) = finally_body {
                     collect_assigned(body, out);
@@ -778,7 +778,11 @@ mod tests {
             }),
             stmt(StatementNode::TryCatch {
                 try_body: vec![],
-                catch: Some(("err".to_string(), vec![])),
+                catches: vec![crate::ast::CatchClause {
+                    types: vec![],
+                    name: "err".to_string(),
+                    body: vec![],
+                }],
                 finally_body: None,
             }),
         ];

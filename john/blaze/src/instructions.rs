@@ -1267,6 +1267,12 @@ pub enum Instruction {
     /// refcount bump.
     CallDynamic(Args, Option<Rc<Vec<String>>>),
     Return,
+    /// Pop an error value; push whether it is one of these types.
+    ///
+    /// A `catch e (TypeError)` clause emits this. It never raises: a value that
+    /// is not an error at all simply does not match, so the next clause — or the
+    /// re-throw at the end of the chain — gets its turn.
+    MatchError(Rc<Vec<String>>),
     MakeList(usize),
     MakeTuple(usize),
     MakeSet(usize),

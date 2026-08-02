@@ -1278,6 +1278,56 @@ Recently fixed — do not "re-fix" or re-document these as broken:
 - `print` renders collection contents; floats always show a decimal point via `format_float`.
 - Unary minus, `+=`/`-=`/`*=`/`/=`/`//=`/`%=`/`**=`, `break`/`continue`, and `in`/`not in` all exist.
 - `break`/`continue` are compiled through `LoopCtx` in [compiler.rs](john/blaze/src/compiler.rs): each emits a placeholder `Jump(0)` that the enclosing loop patches. **A `for` loop must patch `continue` to the increment, not the condition** — patching it to the loop head skips the counter bump and hangs.
+### Typed `catch` and the error hierarchy
+
+`catch e (TypeError) { }` catches one kind; several clauses may follow one
+another, and `catch e { }` — no types — still catches everything, which is what
+keeps every existing program working.
+
+**The types are read as plain names, not expressions.** Every useful one is a
+name, and it keeps a clause resolvable without evaluating anything on the error
+path.
+
+`ERROR_PARENTS` in vm.rs is the hierarchy: a static table of kind → parent,
+every chain ending at `Error`. **A table rather than real `Value::Class`
+entries**, because a VM-raised error is `Object("Error", { kind, message })` and
+its *kind* is its type — a class per kind would change that shape, and with it
+everything that already reads `e.kind`. `LookupError` covers `IndexError` and
+`KeyError`; `ArithmeticError` covers `ZeroDivisionError` and `OverflowError`.
+
+`error_lineage_of` joins two sources, and the order is what makes them compose: a
+user class contributes its **MRO**, so `class Timeout extends IOError` is caught
+by `catch e (IOError)`; a built-in kind contributes its chain from the table.
+Walking the result finds either.
+
+Compilation is a jump chain at the single existing catch target, so `SetupTry`
+is unchanged. The error is parked in a temporary — each clause has to test it
+*without* consuming it, since a clause that does not match must leave it for the
+next one. `Instruction::MatchError(names)` pops it, pushes a bool, and is
+**non-raising by construction**: a value that is not an error matches nothing
+rather than failing.
+
+Four rules:
+
+1. **An error no clause matches is re-thrown**, not swallowed. The compiler
+   emits the re-throw at the end of the chain, and only when every clause is
+   typed. Without it, adding a type to a `catch` would silently start
+   discarding everything else — the one failure a typed catch could introduce.
+2. **The finally-only handler is still installed during the chain**, so cleanup
+   runs on the re-throw exactly as it does on a `return` from inside a clause.
+3. **A thrown string has no type.** `throw "text"` is not an error object, so
+   only a bare `catch` takes one. Stated rather than guessed at: making strings
+   match `Error` would mean a typed clause silently swallowing them.
+4. **A clause after a catch-all is a parse error.** It could never run, and dead
+   code that reads as though it handles something is worse than a diagnostic.
+
+The built-in kinds are also **constructors**: `throw ValueError("bad input")`
+builds exactly what the VM raises internally, so a thrown error and a raised one
+are indistinguishable to both `catch e (ValueError)` and `e.kind`. The message
+defaults to the type's own name. `StopIteration` stays a bare *value* rather
+than a constructor, because `throw StopIteration` — no call — is how every
+existing iterator ends.
+
 - **Leaving a `try` other than by falling out of the bottom** works for all four
   routes — `return`, `break`, `continue`, and a second `throw` — and each of them
   was broken in a different way. Two rules hold it together, and

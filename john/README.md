@@ -554,8 +554,8 @@ cannot tell them apart from a script.
 | `sys`, `time`, `random`, `json` | argv/env/exit; UTC clock; seedable RNG; parse/stringify |
 | `sqlite`, `ffi`, `process`, `aio`, `tkinter` | database, C calls, subprocesses, event loop, Windows GUI |
 
-Still missing: `struct` (binary packing), an exception hierarchy, `getattr` (and
-so `operator.attrgetter` and `methodcaller`), `dataclasses`, and TLS for raw
+Still missing: `struct` (binary packing), `getattr` (and so
+`operator.attrgetter` and `methodcaller`), `dataclasses`, and TLS for raw
 sockets. `time` and `datetime` are UTC-only.
 
 Modules written in Blaze live in [blaze/src/bl/](blaze/src/bl/) and are worth
@@ -705,9 +705,13 @@ with no matching arm does nothing; there is no exhaustiveness checking.
 
 Blaze is early and these are real. They are being worked on in roughly this order:
 
-- **No exception hierarchy.** `catch` takes one binding and catches everything;
-  telling one failure from another means comparing `e.kind` by hand and
-  re-throwing. This is the largest remaining hole.
+- **A thrown string has no type.** `throw "text"` still works and is still
+  caught by a bare `catch e`, but a typed clause cannot match it — there is
+  nothing to match against. Throw `ValueError("text")` if you want it caught by
+  type.
+- **No `getattr`.** Reaching a property by computed name is not possible, which
+  is why `operator.attrgetter` and `methodcaller` are absent. This is the
+  largest remaining hole.
 - **Both spread forms work: `f(*xs)` and `f(**d)`.** Either can go into any call,
   including constructors and methods, mixed with ordinary and keyword arguments.
   A `**d` must be written last. (`apply(f, args)` predates the syntax and still

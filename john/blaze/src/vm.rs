@@ -461,11 +461,45 @@ impl VM {
         // and below rather than sitting alongside them.
         crate::callbacks::install(&mut globals);
 
-        // Iteration ends by raising this, as in Python. It is a value rather than
-        // a class because Blaze has no exception hierarchy — `catch e` inspects
-        // `e.kind`, and this is the same shape `make_error_value` produces, so
-        // `throw StopIteration` and an internal one are indistinguishable to
-        // `ForIter`.
+        // A constructor per built-in error type, so `throw ValueError("bad")`
+        // reads the way it does in Python. Each builds exactly what the VM
+        // raises internally — `Object("Error", { kind, message })` — which is
+        // what makes a thrown one and a raised one indistinguishable to
+        // `catch e (ValueError)` and to `e.kind` alike.
+        macro_rules! error_ctor {
+            ($name:literal) => {
+                globals.insert(
+                    $name.to_string(),
+                    Value::NativeFunction(|args| {
+                        let message = match args.first() {
+                            None | Some(Value::Nil) => $name.to_string(),
+                            Some(Value::Str(text)) => text.clone(),
+                            Some(other) => crate::instructions::format_value(other, false),
+                        };
+                        Ok(typed_error($name, &message))
+                    }),
+                );
+            };
+        }
+        error_ctor!("Error");
+        error_ctor!("TypeError");
+        error_ctor!("ValueError");
+        error_ctor!("NameError");
+        error_ctor!("AttributeError");
+        error_ctor!("AssertionError");
+        error_ctor!("IOError");
+        error_ctor!("RuntimeError");
+        error_ctor!("LookupError");
+        error_ctor!("IndexError");
+        error_ctor!("KeyError");
+        error_ctor!("ArithmeticError");
+        error_ctor!("ZeroDivisionError");
+        error_ctor!("OverflowError");
+
+        // Iteration ends by raising this. It stays a *value* rather than a
+        // constructor, because `throw StopIteration` — no call — is how every
+        // existing iterator ends, and `ForIter` recognises the same shape either
+        // way.
         globals.insert(
             "StopIteration".to_string(),
             make_error_value("StopIteration"),
@@ -2233,6 +2267,11 @@ impl VM {
                         Instruction::ClearTry => {
                             self.try_handlers.pop();
                         }
+                        Instruction::MatchError(ref wanted) => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let matched = self.error_matches(&value, wanted);
+                            self.stack.push(Value::Bool(matched));
+                        }
                         Instruction::ExitTry => {
                             // `break`/`continue` leaving a `try` block early.
                             // Python runs the block's `finally` on the way out,
@@ -3777,6 +3816,16 @@ impl VM {
         self.error_is_kind(message, "StopIteration")
     }
 
+    /// Whether `value` is one of the error types named in `wanted`.
+    ///
+    /// Non-raising by construction: a value that is not an error at all matches
+    /// nothing, so the next clause -- or the re-throw the compiler puts at the
+    /// end of the chain -- gets its turn.
+    fn error_matches(&self, value: &Value, wanted: &[String]) -> bool {
+        let lineage = error_lineage_of(self, value);
+        wanted.iter().any(|w| lineage.iter().any(|n| n == w))
+    }
+
     /// Whether the in-flight error is of a particular kind.
     ///
     /// A thrown value arrives in `pending_error` and an internal one only as a
@@ -4567,6 +4616,85 @@ fn builtin_method_for(receiver: &Value, prop: &str) -> Option<&'static str> {
         _ => return None,
     };
     allowed.iter().copied().find(|m| *m == prop)
+}
+
+/// An error value of a stated kind, rather than one classified from its message.
+///
+/// `make_error_value` guesses the kind from the message shape, which is all it
+/// can do for an internal failure; a program that writes `ValueError("...")` has
+/// said which it means.
+pub(crate) fn typed_error(kind: &str, message: &str) -> Value {
+    let mut fields = HashMap::new();
+    fields.insert(Key::from("kind"), Value::Str(kind.to_string()));
+    fields.insert(Key::from("message"), Value::Str(message.to_string()));
+    Value::new_object("Error".to_string(), fields)
+}
+
+/// The built-in error hierarchy: each kind and the one it specializes.
+///
+/// A table rather than real `Value::Class` entries, because a VM-raised error is
+/// `Object("Error", { kind, message })` and its *kind* is its type — building a
+/// class per kind would change that shape, and with it everything that already
+/// reads `e.kind`.
+///
+/// Every chain ends at `Error`, so `catch e (Error)` catches every raised error
+/// and nothing else.
+const ERROR_PARENTS: &[(&str, &str)] = &[
+    ("TypeError", "Error"),
+    ("ValueError", "Error"),
+    ("NameError", "Error"),
+    ("AttributeError", "Error"),
+    ("AssertionError", "Error"),
+    ("IOError", "Error"),
+    ("RuntimeError", "Error"),
+    ("StopIteration", "Error"),
+    ("GeneratorExit", "Error"),
+    ("LookupError", "Error"),
+    // Both kinds of "it was not there", so `catch e (LookupError)` takes either.
+    ("IndexError", "LookupError"),
+    ("KeyError", "LookupError"),
+    ("ArithmeticError", "Error"),
+    ("ZeroDivisionError", "ArithmeticError"),
+    ("OverflowError", "ArithmeticError"),
+];
+
+/// Every error type a value answers to, nearest first.
+///
+/// A user class contributes its MRO, so `class Timeout extends IOError` is
+/// caught by `catch e (IOError)`; a built-in kind contributes its chain from
+/// `ERROR_PARENTS`. The two are walked in that order and joined, which is what
+/// lets a user class extend a built-in kind.
+pub(crate) fn error_lineage_of(vm: &VM, value: &Value) -> Vec<String> {
+    let Value::Object(class, fields) = value else {
+        // A thrown string is not an error object and has no type. Only a bare
+        // `catch` takes one -- stated plainly rather than guessed at, since
+        // guessing would mean `catch e (Error)` silently swallowing strings.
+        return Vec::new();
+    };
+
+    let mut names: Vec<String> = Vec::new();
+    if class == "Error" {
+        // A VM-raised error: the generic class name says nothing, the kind says
+        // everything.
+        match fields.borrow().get(&Key::from("kind")) {
+            Some(Value::Str(kind)) => names.push(kind.clone()),
+            _ => names.push(class.clone()),
+        }
+    } else {
+        names.extend(vm.mro(class));
+    }
+
+    // Continue up the built-in chain from whichever name reaches it.
+    let mut at = 0usize;
+    while at < names.len() {
+        if let Some((_, parent)) = ERROR_PARENTS.iter().find(|(k, _)| *k == names[at]) {
+            if !names.iter().any(|n| n == parent) {
+                names.push(parent.to_string());
+            }
+        }
+        at += 1;
+    }
+    names
 }
 
 /// Wrap an internal error message as a value programs can inspect: `e.kind` and

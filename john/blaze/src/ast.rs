@@ -520,15 +520,28 @@ pub enum StatementNode {
     // scope, capturing any variables it references from that scope.
     NestedFunction(Box<FunctionDef>),
 
-    // try { ... } catch e { ... } finally { ... }
+    // try { ... } catch e (TypeError) { ... } catch e { ... } finally { ... }
     TryCatch {
         try_body: Vec<Statement>,
-        /// Binding name and body. Absent for `try { } finally { }`, where the
-        /// error propagates after cleanup.
-        catch: Option<(String, Vec<Statement>)>,
+        /// Clauses in source order, tried top to bottom. Empty for
+        /// `try { } finally { }`, where the error propagates after cleanup.
+        catches: Vec<CatchClause>,
         /// Runs on both the normal and the exceptional path.
         finally_body: Option<Vec<Statement>>,
     },
+}
+
+/// One `catch` of a `try`.
+///
+/// `types` are the error types this clause accepts, by name. **Empty means catch
+/// everything**, which is the original one-clause form and still the only thing
+/// that catches a thrown string — a bare string is not an error object and has
+/// no type to match against.
+#[derive(Debug, Clone)]
+pub struct CatchClause {
+    pub types: Vec<String>,
+    pub name: String,
+    pub body: Vec<Statement>,
 }
 
 // 3. High-Level Blocks
