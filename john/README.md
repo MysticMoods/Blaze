@@ -717,8 +717,10 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   with a line and column and the compile fails; it will not quietly emit a program that
   does the wrong thing. It writes a `.c` file and does not invoke a C compiler.
 - **The typechecker is advisory.** It infers types strictly and reports mismatches as
-  warnings, never errors, so it cannot block a working script. Field types on classes,
-  narrowing, and ADTs are not implemented.
+  warnings, never errors, so it cannot block a working script. It now models classes
+  — fields, methods, properties, and inheritance — so `obj.typo`, a wrong argument
+  count, and writing to a read-only property are all reported. Still missing:
+  narrowing (`if x != nil`), generics, unions, and ADTs.
 - **`/` truncates on integers.** `10 / 4` is `2`, while `10 / 4.0` is `2.5`. Use `//`
   when you mean floor division explicitly — though note the two are not the same
   operation on negatives: `/` truncates toward zero (`-7 / 2` is `-3`) where `//`

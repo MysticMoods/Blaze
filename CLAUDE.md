@@ -158,7 +158,7 @@ building outside `Temp` avoids it entirely.
 
 1. **[lexer.rs](john/blaze/src/lexer.rs)** — `logos` derive macro on `enum Token`. Whitespace and `#` comments are `logos::skip`ed, so **the language is whitespace-insensitive**; blocks are `{ }`, and `:` before a block is optional (`.or_not()` everywhere in the parser).
 2. **[parser.rs](john/blaze/src/parser.rs)** — `chumsky` combinators over the token stream, producing [ast.rs](john/blaze/src/ast.rs) types. `statement_parser()` is one big `recursive(...)`; precedence is the hand-rolled ladder `unary → power → mul_div → add_sub → comparison → and → or`. `program_parser()` sorts top-level items into `Program { classes, functions, statements }`.
-3. **[typechecker.rs](john/blaze/src/typechecker.rs)** — a real gradual checker (~750 lines). `check_program` raises the few *hard* errors (a class field initializer must be constant); `collect_warnings` does a two-pass inference — signatures, then bodies — and reports findings that `main` prints and then **ignores**. Type findings never stop a program running, by design. `BlazeType::consistent_with` is gradual typing's consistency relation: `Any ~ T` both ways, and deliberately not transitive, so unannotated code passes through without unifying unrelated types. Field types are still `Any` (`PropertyAccess` does not resolve), and there is no narrowing, no generics, and no unions.
+3. **[typechecker.rs](john/blaze/src/typechecker.rs)** — a real gradual checker. `check_program` raises the few *hard* errors (a class field initializer must be constant); `collect_warnings` infers and reports findings that `main` prints and then **ignores**. Type findings never stop a program running, by design. `BlazeType::consistent_with` is gradual typing's consistency relation: `Any ~ T` both ways, and deliberately not transitive, so unannotated code passes through without unifying unrelated types. There is still no narrowing, no generics, and no unions.
 4. **[compiler.rs](john/blaze/src/compiler.rs)** — flattens the AST to a `Vec<Instruction>` (`CompiledProgram`).
 5. **[vm.rs](john/blaze/src/vm.rs)** — stack machine over that vector.
 
@@ -593,6 +593,51 @@ A user function loads as
 receiver into the first parameter — `self` is positional), `Closure`, or
 `Value::Function` (a name looked up in `self.functions`). Anything else reports
 `'<type>' object is not callable`.
+
+### The class model in the typechecker
+
+`collect_warnings` runs `build_classes` first, so every class's shape is known
+before any body is checked — a method may call one defined later, and a class may
+extend one declared after it.
+
+**Blaze has no field declarations, so an assignment is the declaration.** A
+class's fields come from its class-level initializers *and* from every
+`something.field = ...` in the program, because Blaze lets a field be added from
+outside the class exactly as Python does. Collecting only `self.x = ...` would
+report every such program as accessing a member that does not exist.
+
+That collection is deliberately split in two, and the split is the subtle part:
+
+- **A class's own methods are the authority on what a field holds.**
+- **An assignment from outside may only *introduce* a name**, never widen one.
+
+Merging them would let `r.w = "oops"` join `int` with `str` into `Any` and so
+silence the very warning it should raise. `build_classes` keeps `discovered` and
+`external` apart for that reason, and applies them in that order.
+
+Four things the model then makes checkable, none of which was before:
+
+1. `obj.typo` — reported, with the nearest real member named when one is a single
+   edit away.
+2. A field's type flows to its use, so `n: int = r.label` is caught.
+3. `obj.method(...)` arity, with `self` discounted so the count is the one the
+   caller wrote; and `Class(...)`/`new Class(...)` against `init`.
+4. Writing to a `@property` with no `@x.setter` — the VM raises there, so the
+   program is wrong however it is spelled.
+
+Two rules keep it quiet on code it cannot see. `Member` distinguishes
+`Field`/`Property`/`Method` because reading a property *calls* it, so its type is
+the return type rather than a function. And `fully_known` suppresses every
+unknown-member warning for a class whose hierarchy reaches something the checker
+never saw — extending an imported class means members it cannot enumerate, and
+guessing there is noise. The lookup walks `extends` depth-first rather than
+re-implementing C3: the two differ only in which of several *equally named*
+members wins, and a slightly wrong type in a warning is cheaper than a second MRO
+drifting from the real one in `vm.rs`.
+
+The 13 standard-library modules in `src/bl/` are the regression corpus — they are
+class-heavy Blaze written without any of this, and they produce **zero**
+warnings.
 
 ### Properties and method decorators
 

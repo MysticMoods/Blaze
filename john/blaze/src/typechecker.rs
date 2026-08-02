@@ -21,6 +21,45 @@ pub struct Warning {
     pub message: String,
 }
 
+/// How a name on an instance is reached. The three behave differently at a call
+/// site, which is the whole reason to keep them apart.
+#[derive(Clone, Debug)]
+enum Member {
+    /// A stored attribute: `self.x = 1`, or a class-level `x = 0`.
+    Field(BlazeType),
+    /// `@property`: reading the attribute *calls* the method, so the member's
+    /// type is the method's return type rather than a function.
+    Property(BlazeType),
+    /// An ordinary method. `self` is already removed from the signature.
+    Method(BlazeType, (usize, Option<usize>)),
+}
+
+impl Member {
+    /// What the expression `obj.name` evaluates to.
+    fn value_type(&self) -> BlazeType {
+        match self {
+            Member::Field(t) | Member::Property(t) => t.clone(),
+            Member::Method(t, _) => t.clone(),
+        }
+    }
+}
+
+/// The shape of a class: what its instances carry and what can be called on
+/// them.
+///
+/// Built for every class before any body is checked, so a method may refer to
+/// one defined later and a class may refer to another declared after it.
+#[derive(Clone, Default, Debug)]
+struct ClassInfo {
+    bases: Vec<String>,
+    fields: HashMap<String, BlazeType>,
+    properties: HashMap<String, BlazeType>,
+    methods: HashMap<String, (BlazeType, (usize, Option<usize>))>,
+    /// Names a `@x.setter` covers, so assigning to one is not read as inventing
+    /// a field.
+    setters: Vec<String>,
+}
+
 /// Types known for names in scope. Absent means unknown, which infers as `Any`.
 #[derive(Default, Clone)]
 struct Env {
@@ -32,9 +71,83 @@ struct Env {
     /// Defaults and varargs make a bare parameter count the wrong thing to
     /// compare against.
     arity: HashMap<String, (usize, Option<usize>)>,
-    classes: Vec<String>,
+    classes: HashMap<String, ClassInfo>,
     /// Declared return type of the function being checked, if any.
     ret: Option<BlazeType>,
+}
+
+impl Env {
+    /// Resolve `name` on `class`, walking base classes in declaration order.
+    ///
+    /// Depth-first rather than a C3 linearization: the runtime uses C3, but the
+    /// two differ only in which of several *equally named* members wins, and
+    /// their types are almost always the same. Getting a warning's type slightly
+    /// wrong is cheaper than a second MRO implementation drifting from the real
+    /// one in `vm.rs`.
+    fn member_of(&self, class: &str, name: &str) -> Option<Member> {
+        self.member_seen(class, name, &mut Vec::new())
+    }
+
+    fn member_seen(&self, class: &str, name: &str, visited: &mut Vec<String>) -> Option<Member> {
+        // A cyclic `extends` would otherwise recurse for ever. The runtime
+        // degrades to a best-effort order for the same reason.
+        if visited.iter().any(|c| c == class) {
+            return None;
+        }
+        visited.push(class.to_string());
+
+        let info = self.classes.get(class)?;
+        if let Some(ty) = info.properties.get(name) {
+            return Some(Member::Property(ty.clone()));
+        }
+        if let Some((ty, arity)) = info.methods.get(name) {
+            return Some(Member::Method(ty.clone(), *arity));
+        }
+        if let Some(ty) = info.fields.get(name) {
+            return Some(Member::Field(ty.clone()));
+        }
+        for base in &info.bases {
+            if let Some(found) = self.member_seen(base, name, visited) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// True when `name` has a `@name.setter` on this class or an ancestor.
+    fn has_setter(&self, class: &str, name: &str) -> bool {
+        self.setter_seen(class, name, &mut Vec::new())
+    }
+
+    fn setter_seen(&self, class: &str, name: &str, visited: &mut Vec<String>) -> bool {
+        if visited.iter().any(|c| c == class) {
+            return false;
+        }
+        visited.push(class.to_string());
+        let Some(info) = self.classes.get(class) else {
+            return false;
+        };
+        info.setters.iter().any(|s| s == name)
+            || info.bases.iter().any(|b| self.setter_seen(b, name, visited))
+    }
+
+    /// True when the class, or one of its bases, is one the checker knows. A
+    /// class that extends something imported is only partly visible, and
+    /// reporting an unknown member on it would be guesswork.
+    fn fully_known(&self, class: &str) -> bool {
+        self.known_seen(class, &mut Vec::new())
+    }
+
+    fn known_seen(&self, class: &str, visited: &mut Vec<String>) -> bool {
+        if visited.iter().any(|c| c == class) {
+            return true;
+        }
+        visited.push(class.to_string());
+        match self.classes.get(class) {
+            Some(info) => info.bases.iter().all(|b| self.known_seen(b, visited)),
+            None => false,
+        }
+    }
 }
 
 impl Env {
@@ -399,23 +512,227 @@ pub fn collect_warnings(program: &Program) -> Vec<Warning> {
         env.funcs.insert(func.name.clone(), signature_of(func));
         env.arity.insert(func.name.clone(), arity_of(func));
     }
-    for class in &program.classes {
-        env.classes.push(class.name.clone());
-    }
+    env.classes = build_classes(program, &env);
 
     let mut out = Vec::new();
     let mut global = env.clone();
     check_body(&program.statements, &mut global, &mut out);
 
     for func in &program.functions {
-        check_function(func, &env, &mut out);
+        check_function(func, &env, None, &mut out);
     }
     for class in &program.classes {
         for method in &class.methods {
-            check_function(method, &env, &mut out);
+            check_function(method, &env, Some(&class.name), &mut out);
         }
     }
     out
+}
+
+/// Work out what every class carries, before any body is checked.
+///
+/// Two passes, and the second needs the first: a field's type often comes from
+/// `self.x = other_method()`, which cannot be inferred until the method
+/// signatures are known.
+fn build_classes(program: &Program, base: &Env) -> HashMap<String, ClassInfo> {
+    use crate::compiler::{classify_method_decorator, DecoratorRole, MethodKind};
+
+    let mut classes: HashMap<String, ClassInfo> = HashMap::new();
+
+    for class in &program.classes {
+        let mut info = ClassInfo {
+            bases: class.extends.clone(),
+            ..Default::default()
+        };
+
+        // Class-level `name = <constant>`.
+        for field in &class.fields {
+            if let StatementNode::Assignment { names, types, values } = &field.node {
+                for ((name, declared), value) in names.iter().zip(types).zip(values) {
+                    let ty = match declared {
+                        Some(t) => t.clone(),
+                        None => infer(value, base, &mut Vec::new()),
+                    };
+                    info.fields.insert(name.clone(), ty);
+                }
+            }
+        }
+
+        for method in &class.methods {
+            let mut kind = None;
+            let mut is_setter = false;
+            for decorator in &method.decorators {
+                match classify_method_decorator(decorator, &method.name) {
+                    Ok(DecoratorRole::Kind(k)) => kind = Some(k),
+                    Ok(DecoratorRole::Setter) => is_setter = true,
+                    // Anything unrecognised is a hard error raised elsewhere;
+                    // here it simply leaves the method ordinary.
+                    Err(_) => {}
+                }
+            }
+
+            if is_setter {
+                info.setters.push(method.name.clone());
+                continue;
+            }
+
+            let returns = method.return_type.clone().unwrap_or(BlazeType::Any);
+            match kind {
+                Some(MethodKind::Property) => {
+                    info.properties.insert(method.name.clone(), returns);
+                }
+                // A static or class method is reached through the class, and
+                // binds no receiver, so its signature keeps every parameter.
+                Some(MethodKind::Static) => {
+                    info.methods
+                        .insert(method.name.clone(), (signature_of(method), arity_of(method)));
+                }
+                Some(MethodKind::Class) | None => {
+                    info.methods
+                        .insert(method.name.clone(), (bound_signature(method), bound_arity(method)));
+                }
+            }
+        }
+
+        classes.insert(class.name.clone(), info);
+    }
+
+    // Second pass: every `<something>.x = ...` in the program tells us that `x`
+    // exists on whatever class that something is. Blaze has no field
+    // declarations, so an assignment *is* the declaration -- and that is true
+    // whether it happens in `init`, in another method, or from outside the class
+    // entirely, which Blaze permits and Python does too.
+    let mut env = base.clone();
+    env.classes = classes.clone();
+
+    // Kept apart on purpose. A class's own methods are the authority on what its
+    // fields hold; an assignment from outside may only *introduce* a name it
+    // does not already have. Merging the two would let `r.w = "oops"` widen `w`
+    // to `Any` and so silence the very warning it should raise.
+    let mut discovered: HashMap<String, HashMap<String, BlazeType>> = HashMap::new();
+    let mut external: HashMap<String, HashMap<String, BlazeType>> = HashMap::new();
+
+    for class in &program.classes {
+        for method in &class.methods {
+            let mut scope = env.clone();
+            scope.vars.clear();
+            // Whatever the first parameter is called, it is the instance.
+            if let Some(receiver) = method.params.first() {
+                scope.set(&receiver.name, BlazeType::Custom(class.name.clone()));
+            }
+            for param in &method.params {
+                if matches!(param.ty, BlazeType::Any) && Some(&param.name) == method.params.first().map(|p| &p.name) {
+                    continue;
+                }
+                scope.set(&param.name, param.ty.clone());
+            }
+            if let Some((vararg, _)) = &method.vararg {
+                scope.set(vararg, BlazeType::List(Box::new(BlazeType::Any)));
+            }
+            collect_assigned_fields(&method.body, &mut scope, &mut discovered);
+        }
+    }
+
+    for func in &program.functions {
+        let mut scope = env.clone();
+        scope.vars.clear();
+        for param in &func.params {
+            scope.set(&param.name, param.ty.clone());
+        }
+        collect_assigned_fields(&func.body, &mut scope, &mut external);
+    }
+
+    let mut top = env.clone();
+    collect_assigned_fields(&program.statements, &mut top, &mut external);
+
+    for source in [discovered, external] {
+        for (class, fields) in source {
+            if let Some(info) = classes.get_mut(&class) {
+                for (name, ty) in fields {
+                    // A class-level initializer already said what this is; an
+                    // assignment only adds what was not declared.
+                    info.fields.entry(name).or_insert(ty);
+                }
+            }
+        }
+    }
+
+    classes
+}
+
+/// Walk a body for `obj.x = ...`, learning both that `x` exists on `obj`'s class
+/// and what it holds. Assignments in branches count: a field set only inside an
+/// `if` is still a field.
+fn collect_assigned_fields(
+    body: &[Statement],
+    scope: &mut Env,
+    found: &mut HashMap<String, HashMap<String, BlazeType>>,
+) {
+    for stmt in body {
+        match &stmt.node {
+            StatementNode::SetProperty { obj, property, value } => {
+                if let BlazeType::Custom(class) = infer(obj, scope, &mut Vec::new()) {
+                    let ty = infer(value, scope, &mut Vec::new());
+                    let fields = found.entry(class).or_default();
+                    // Two assignments of different types widen to their join,
+                    // which is `Any` unless they agree -- the honest answer.
+                    let merged = match fields.get(property) {
+                        Some(existing) => existing.join(&ty),
+                        None => ty,
+                    };
+                    fields.insert(property.clone(), merged);
+                }
+            }
+            // A local binding inside the body can feed the next `self.x = local`,
+            // so ordinary assignments are tracked too.
+            StatementNode::Assignment { names, types, values } if names.len() == values.len() => {
+                for ((name, declared), value) in names.iter().zip(types).zip(values) {
+                    let ty = match declared {
+                        Some(t) => t.clone(),
+                        None => infer(value, scope, &mut Vec::new()),
+                    };
+                    scope.set(name, ty);
+                }
+            }
+            StatementNode::IfBlock { body, else_body, .. } => {
+                collect_assigned_fields(body, scope, found);
+                if let Some(other) = else_body {
+                    collect_assigned_fields(other, scope, found);
+                }
+            }
+            StatementNode::WhileBlock { body, .. }
+            | StatementNode::ForBlock { body, .. }
+            | StatementNode::WithBlock { body, .. } => collect_assigned_fields(body, scope, found),
+            StatementNode::TryCatch { try_body, catch, finally_body } => {
+                collect_assigned_fields(try_body, scope, found);
+                if let Some((_, body)) = catch {
+                    collect_assigned_fields(body, scope, found);
+                }
+                if let Some(body) = finally_body {
+                    collect_assigned_fields(body, scope, found);
+                }
+            }
+            StatementNode::Match { arms, .. } => {
+                for arm in arms {
+                    collect_assigned_fields(&arm.body, scope, found);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A method's signature as seen through an instance: `self` already bound.
+fn bound_signature(method: &FunctionDef) -> BlazeType {
+    BlazeType::Func(
+        method.params.iter().skip(1).map(|p| p.ty.clone()).collect(),
+        Box::new(method.return_type.clone().unwrap_or(BlazeType::Any)),
+    )
+}
+
+fn bound_arity(method: &FunctionDef) -> (usize, Option<usize>) {
+    let (required, max) = arity_of(method);
+    (required.saturating_sub(1), max.map(|m| m.saturating_sub(1)))
 }
 
 /// How many arguments a call may supply: `(required, maximum)`. A vararg means
@@ -437,10 +754,41 @@ fn signature_of(func: &FunctionDef) -> BlazeType {
     )
 }
 
-fn check_function(func: &FunctionDef, outer: &Env, out: &mut Vec<Warning>) {
+/// `owner` is the class a method belongs to, which is what gives `self` a type
+/// and so makes every `self.x` inside the body checkable.
+fn check_function(
+    func: &FunctionDef,
+    outer: &Env,
+    owner: Option<&str>,
+    out: &mut Vec<Warning>,
+) {
     let mut env = outer.clone();
     env.vars.clear();
+    if let Some(class) = owner {
+        // The receiver is positional and conventionally named `self`, but the
+        // name is the author's; whatever the first parameter is called, it is
+        // the instance. A `@staticmethod` has no receiver, so its first
+        // parameter is an ordinary one.
+        let is_static = func.decorators.iter().any(|d| {
+            matches!(
+                crate::compiler::classify_method_decorator(d, &func.name),
+                Ok(crate::compiler::DecoratorRole::Kind(crate::compiler::MethodKind::Static))
+            )
+        });
+        if !is_static {
+            if let Some(receiver) = func.params.first() {
+                env.set(&receiver.name, BlazeType::Custom(class.to_string()));
+            }
+        }
+    }
     for param in &func.params {
+        // Set after the receiver so an explicit annotation still wins, but skip
+        // re-binding the receiver to `Any` when it carries none.
+        let is_receiver =
+            owner.is_some() && func.params.first().map(|p| &p.name) == Some(&param.name);
+        if is_receiver && matches!(param.ty, BlazeType::Any) {
+            continue;
+        }
         env.set(&param.name, param.ty.clone());
     }
     if let Some((vararg, _)) = &func.vararg {
@@ -655,15 +1003,43 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
             env.set(&func.name, signature_of(func));
             env.arity.insert(func.name.clone(), arity_of(func));
             let snapshot = env.clone();
-            check_function(func, &snapshot, out);
+            check_function(func, &snapshot, None, out);
         }
         StatementNode::CompoundAssign { target, value, .. } => {
             infer(target, env, out);
             infer(value, env, out);
         }
-        StatementNode::SetProperty { obj, value, .. } => {
-            infer(obj, env, out);
-            infer(value, env, out);
+        StatementNode::SetProperty { obj, property, value } => {
+            let receiver = infer(obj, env, out);
+            let actual = infer(value, env, out);
+            if let BlazeType::Custom(class) = &receiver {
+                match env.member_of(class, property) {
+                    // Writing to a property needs a `@x.setter`. Without one the
+                    // VM raises rather than quietly storing a field that would
+                    // then shadow the getter for ever, so this is a real error
+                    // caught early.
+                    Some(Member::Property(_)) if !env.has_setter(class, property) => {
+                        out.push(Warning {
+                            message: format!(
+                                "'{}.{}' is a read-only property: it has no '@{}.setter'",
+                                class, property, property
+                            ),
+                        });
+                    }
+                    Some(Member::Field(expected)) if !actual.consistent_with(&expected) => {
+                        out.push(Warning {
+                            message: format!(
+                                "'{}.{}' holds {} but is assigned {}",
+                                class,
+                                property,
+                                expected.render(),
+                                actual.render()
+                            ),
+                        });
+                    }
+                    _ => {}
+                }
+            }
         }
         StatementNode::SetIndex { target, index, value } => {
             infer(target, env, out);
@@ -833,18 +1209,38 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                 infer(v, env, out);
             }
 
+            // A class is callable: `Rect(3, 4)` builds one, exactly as
+            // `new Rect(3, 4)` does. Its `init` is what the arguments have to fit.
+            if let Expr::Variable(name) = &**callee {
+                if env.classes.contains_key(name) {
+                    check_construction(name, &args, keywords.is_empty(), env, out);
+                    return T::Custom(name.clone());
+                }
+            }
+
             if let T::Func(params, ret) = &callee_ty {
-                let name = match &**callee {
-                    Expr::Variable(n) => n.clone(),
-                    _ => "call".to_string(),
+                let (name, method_arity) = match &**callee {
+                    Expr::Variable(n) => (n.clone(), None),
+                    // `obj.m(...)`: the arity comes from the class, and `self`
+                    // is already discounted.
+                    Expr::PropertyAccess { obj, property } => {
+                        let receiver = infer(obj, env, &mut Vec::new());
+                        let arity = match &receiver {
+                            T::Custom(class) => match env.member_of(class, property) {
+                                Some(Member::Method(_, arity)) => Some(arity),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        (property.clone(), arity)
+                    }
+                    _ => ("call".to_string(), None),
                 };
                 // Only flag arity when there are no keywords and no vararg
                 // involvement to account for; otherwise the count is not the
                 // whole story.
-                let (required, max) = env
-                    .arity
-                    .get(&name)
-                    .copied()
+                let (required, max) = method_arity
+                    .or_else(|| env.arity.get(&name).copied())
                     .unwrap_or((0, None));
                 let too_few = args.len() < required;
                 let too_many = max.is_some_and(|m| args.len() > m);
@@ -882,26 +1278,162 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             T::Any
         }
         Expr::Instantiate { class_name, arguments, keywords } => {
-            for a in arguments {
-                infer(a, env, out);
-            }
+            let args: Vec<BlazeType> = arguments.iter().map(|a| infer(a, env, out)).collect();
             for (_, v) in keywords {
                 infer(v, env, out);
             }
-            if !env.classes.contains(class_name) {
+            if !env.classes.contains_key(class_name) {
                 // Could be imported, so this is not reported.
                 return T::Any;
             }
+            check_construction(class_name, &args, keywords.is_empty(), env, out);
             T::Custom(class_name.clone())
         }
 
-        // Field types are not modelled, so a property is unknown.
-        Expr::PropertyAccess { obj, .. } => {
-            infer(obj, env, out);
-            T::Any
+        Expr::PropertyAccess { obj, property } => {
+            let receiver = infer(obj, env, out);
+            let T::Custom(class) = &receiver else {
+                // A dict, a module, or something not inferred: no shape to check
+                // the name against.
+                return T::Any;
+            };
+            match env.member_of(class, property) {
+                Some(member) => member.value_type(),
+                None => {
+                    // Only complain when the whole hierarchy is visible.
+                    // Extending an imported class means members this checker
+                    // never saw, and guessing there would be noise.
+                    if env.fully_known(class) {
+                        out.push(Warning {
+                            message: format!(
+                                "'{}' has no member '{}'{}",
+                                class,
+                                property,
+                                nearest_member(env, class, property)
+                            ),
+                        });
+                    }
+                    T::Any
+                }
+            }
         }
         Expr::Super => T::Any,
     }
+}
+
+/// Check the arguments to `Class(...)` or `new Class(...)` against its `init`.
+///
+/// A class with no `init` anywhere in its bases takes no arguments — the VM says
+/// so at runtime, and saying it earlier costs nothing.
+fn check_construction(
+    class: &str,
+    args: &[BlazeType],
+    positional_only: bool,
+    env: &Env,
+    out: &mut Vec<Warning>,
+) {
+    if !positional_only {
+        return;
+    }
+    match env.member_of(class, "init") {
+        Some(Member::Method(BlazeType::Func(params, _), (required, max))) => {
+            let too_few = args.len() < required;
+            let too_many = max.is_some_and(|m| args.len() > m);
+            if too_few || too_many {
+                let expected = match max {
+                    Some(m) if m == required => format!("{}", required),
+                    Some(m) => format!("{} to {}", required, m),
+                    None => format!("at least {}", required),
+                };
+                out.push(Warning {
+                    message: format!(
+                        "{}() takes {} argument(s) but {} given",
+                        class,
+                        expected,
+                        args.len()
+                    ),
+                });
+                return;
+            }
+            for (i, (actual, expected)) in args.iter().zip(&params).enumerate() {
+                if !actual.consistent_with(expected) {
+                    out.push(Warning {
+                        message: format!(
+                            "{}(): argument {} is {} but {} expected",
+                            class,
+                            i + 1,
+                            actual.render(),
+                            expected.render()
+                        ),
+                    });
+                }
+            }
+        }
+        // No `init` at all, so nothing may be passed.
+        None if env.fully_known(class) && !args.is_empty() => out.push(Warning {
+            message: format!(
+                "{}() takes no arguments: the class defines no init",
+                class
+            ),
+        }),
+        _ => {}
+    }
+}
+
+/// `. Did you mean 'x'?`, or nothing when no member is close enough.
+///
+/// A wrong member name is nearly always a typo or a rename that missed a call
+/// site, and naming the intended one is what turns the warning from a complaint
+/// into a fix.
+fn nearest_member(env: &Env, class: &str, wanted: &str) -> String {
+    let mut names = Vec::new();
+    collect_member_names(env, class, &mut names, &mut Vec::new());
+    match names.iter().find(|name| within_one_edit(name, wanted)) {
+        Some(name) => format!(". Did you mean '{}'?", name),
+        None => String::new(),
+    }
+}
+
+fn collect_member_names(env: &Env, class: &str, into: &mut Vec<String>, visited: &mut Vec<String>) {
+    if visited.iter().any(|c| c == class) {
+        return;
+    }
+    visited.push(class.to_string());
+    let Some(info) = env.classes.get(class) else {
+        return;
+    };
+    into.extend(info.fields.keys().cloned());
+    into.extend(info.properties.keys().cloned());
+    into.extend(info.methods.keys().cloned());
+    for base in &info.bases {
+        collect_member_names(env, base, into, visited);
+    }
+}
+
+/// True when one insertion, deletion, or substitution turns `a` into `b`.
+fn within_one_edit(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    let (mut i, mut j, mut budget) = (0, 0, 1);
+    while i < short.len() && j < long.len() {
+        if short[i] == long[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        if budget == 0 {
+            return false;
+        }
+        budget -= 1;
+        if short.len() == long.len() {
+            i += 1;
+        }
+        j += 1;
+    }
+    true
 }
 
 fn join_all(items: &[Expr], env: &Env, out: &mut Vec<Warning>) -> BlazeType {
@@ -1073,6 +1605,173 @@ mod tests {
             .into_iter()
             .map(|w| w.message)
             .collect()
+    }
+
+    /// The class model. Blaze has no field declarations, so a class's shape is
+    /// worked out from its class-level initializers and from every `x.field = ...`
+    /// in the program -- which is what makes `obj.typo` reportable at all.
+    const SHAPES: &str = "class Rect {
+    kind = \"rect\"
+    def init(self, w: int, h: int) { self.w = w  self.h = h  self.label = \"box\" }
+    def area(self) -> int { return self.w * self.h }
+    def scaled(self, factor: int) -> int { return self.area() * factor }
+    @property
+    def wide(self) -> bool { return self.w > self.h }
+}
+class Cube extends Rect {
+    def volume(self) -> int { return self.area() * self.w }
+}
+";
+
+    fn shaped(tail: &str) -> Vec<String> {
+        warnings_for(&format!("{}{}", SHAPES, tail))
+    }
+
+    #[test]
+    fn a_class_shape_admits_its_own_members() {
+        assert_eq!(
+            shaped("r = Rect(3, 4)
+print(r.area(), r.wide, r.kind, r.label, r.w)
+"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn an_unknown_member_is_reported_with_the_nearest_name() {
+        let w = shaped("r = Rect(1, 2)
+print(r.labe)
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("has no member 'labe'"), "{:?}", w);
+        assert!(w[0].contains("Did you mean 'label'?"), "{:?}", w);
+    }
+
+    /// Inheritance resolves through `extends`, so a subclass sees the whole
+    /// hierarchy and only a name absent from all of it is reported.
+    #[test]
+    fn inherited_members_resolve() {
+        assert_eq!(
+            shaped("c = Cube(1, 2)
+print(c.volume(), c.area(), c.kind, c.w)
+"),
+            Vec::<String>::new()
+        );
+        let w = shaped("c = Cube(1, 2)
+print(c.nope)
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("'Cube' has no member 'nope'"), "{:?}", w);
+    }
+
+    /// A field's type comes from where it is assigned, so it flows to the use.
+    #[test]
+    fn field_types_flow_from_their_assignment() {
+        let w = shaped("r = Rect(1, 2)
+n: int = r.label
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("declared int but assigned str"), "{:?}", w);
+    }
+
+    /// Reading a `@property` calls the method, so the member is its *return*
+    /// type rather than a function.
+    #[test]
+    fn a_property_reads_as_its_return_type() {
+        let w = shaped("r = Rect(1, 2)
+n: int = r.wide
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("declared int but assigned bool"), "{:?}", w);
+    }
+
+    /// `self` is discounted, so the arity a caller sees is the one they write.
+    #[test]
+    fn method_arity_excludes_the_receiver() {
+        let w = shaped("r = Rect(1, 2)
+print(r.scaled())
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("scaled takes 1 argument(s) but 0 given"), "{:?}", w);
+        assert_eq!(shaped("r = Rect(1, 2)
+print(r.scaled(2))
+"), Vec::<String>::new());
+    }
+
+    /// Both spellings of construction check against `init`.
+    #[test]
+    fn construction_checks_against_init() {
+        for form in ["Rect(1)", "new Rect(1)"] {
+            let w = shaped(&format!("r = {}
+", form));
+            assert_eq!(w.len(), 1, "{}: {:?}", form, w);
+            assert!(w[0].contains("Rect() takes 2 argument(s) but 1 given"), "{:?}", w);
+        }
+        let w = shaped("r = Rect(\"a\", 2)
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("argument 1 is str but int expected"), "{:?}", w);
+    }
+
+    /// Blaze lets a field be added from outside the class, as Python does. It is
+    /// collected too, or every such program would warn on the read.
+    #[test]
+    fn a_field_added_from_outside_is_still_a_field() {
+        assert_eq!(
+            shaped("r = Rect(1, 2)
+r.extra = 9
+print(r.extra)
+"),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A class extending something the checker cannot see has members it never
+    /// saw, so nothing about it is reported.
+    #[test]
+    fn a_partly_visible_hierarchy_is_left_alone() {
+        let source = "import collections
+class Wrapper extends Missing {
+    def init(self) { self.n = 1 }
+}
+w = Wrapper()
+print(w.anything)
+";
+        assert_eq!(warnings_for(source), Vec::<String>::new());
+    }
+
+    /// Writing to a `@property` needs a setter. The VM raises without one, so a
+    /// program that does it is wrong however it is spelled.
+    #[test]
+    fn writing_a_read_only_property_is_reported() {
+        let source = "class Box {
+    def init(self, w: int) { self.w = w }
+    @property
+    def area(self) -> int { return self.w * self.w }
+    @property
+    def width(self) -> int { return self.w }
+    @width.setter
+    def width(self, value: int) { self.w = value }
+}
+b = Box(3)
+b.width = 10
+b.area = 5
+";
+        let w = warnings_for(source);
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("'Box.area' is a read-only property"), "{:?}", w);
+    }
+
+    /// The class's own methods are the authority on a field's type. An
+    /// assignment from outside may introduce a name but must not widen one, or
+    /// the wrong-type write would silence the warning it should raise.
+    #[test]
+    fn an_outside_write_cannot_widen_a_field() {
+        let w = shaped("r = Rect(1, 2)
+r.w = \"oops\"
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("'Rect.w' holds int but is assigned str"), "{:?}", w);
     }
 
     #[test]
