@@ -90,11 +90,20 @@ a file genuinely called `app` is still reachable.
 | `blaze compile asm app` | `app.s` (or `app.asm` under MSVC), via the compiler's `-S` |
 | `blaze compile apk app` | **stub** — reports what the Android NDK path still needs |
 | `blaze compile dmg app` | **stub** — reports what the macOS packaging path still needs |
+| `blaze compile bundle app` | one self-contained executable that runs the **whole** language |
 
 One argument is always the filename, so a script called `host.bl` still builds
-with `blaze compile host`. Every target transpiles to C first, so **all of them
-are limited to the backend's subset** and refuse anything outside it before a
-toolchain runs.
+with `blaze compile host`.
+
+**`bundle` is the one target not limited to the C subset.** It does not translate
+anything: it copies the interpreter and appends your script, so the result runs
+everything `blaze run` runs — classes, generators, `match`, async, threads, the
+full standard library — and needs nothing installed on the target machine. The
+output is ~10 MB and is still interpreted, not native code. The script is stored
+as source inside the binary, so this bundles rather than obfuscates.
+
+Every *other* target transpiles to C first, so all of them are limited to the
+backend's subset and refuse anything outside it before a toolchain runs.
 
 The two stubs write the C and then stop, naming the tool that is missing. They
 exit non-zero: an unfinished target must not look like a success.

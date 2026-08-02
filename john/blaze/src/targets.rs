@@ -60,6 +60,9 @@ pub enum Target {
     Apk,
     /// macOS disk image. A stub: it reports what it would need.
     Dmg,
+    /// The interpreter with the script appended to it: one self-contained
+    /// executable that runs the **whole** language, not the C subset.
+    Bundle,
 }
 
 impl Target {
@@ -75,11 +78,22 @@ impl Target {
             "asm" => Some(Target::Asm),
             "apk" => Some(Target::Apk),
             "dmg" => Some(Target::Dmg),
+            "bundle" => Some(Target::Bundle),
             _ => None,
         }
     }
 
-    pub const ALL: &'static str = "c, host, exe, asm, apk, dmg";
+    pub const ALL: &'static str = "c, host, exe, asm, apk, dmg, bundle";
+
+    /// Whether this target lowers the program to C.
+    ///
+    /// `bundle` is the one that does not: it ships the interpreter rather than
+    /// translating anything, which is exactly why it is not limited to the
+    /// backend's subset. Every other target must go through the subset check
+    /// before a toolchain is invoked.
+    fn lowers_to_c(self) -> bool {
+        !matches!(self, Target::Bundle)
+    }
 }
 
 /// `blaze compile [target] <file>`.
@@ -111,8 +125,14 @@ pub fn run(args: &[String]) -> bool {
         }
     };
 
-    // Every target begins here, so an unsupported construct is reported once and
-    // no toolchain is invoked for a program that could not be translated.
+    // `bundle` carries the interpreter, so there is nothing to lower and no
+    // subset to be limited by. Every other target goes through the C backend,
+    // which is where an unsupported construct is reported -- once, before any
+    // toolchain runs.
+    if !target.lowers_to_c() {
+        return build_bundle(&source);
+    }
+
     let c_path = match transpile_to_c(&source) {
         Some(path) => path,
         None => return false,
@@ -129,7 +149,61 @@ pub fn run(args: &[String]) -> bool {
         Target::Asm => build_assembly(&c_path, &source),
         Target::Apk => build_apk(&c_path, &source),
         Target::Dmg => build_dmg(&c_path, &source),
+        Target::Bundle => unreachable!("handled above, before the C backend"),
     }
+}
+
+/// Copy this interpreter and append the script to the copy.
+///
+/// The result runs the **entire** language -- classes, generators, `match`,
+/// async, imports, the whole standard library -- because nothing is translated:
+/// the binary *is* the interpreter, carrying its program.
+///
+/// The payload is the script's **source**, not bytecode, and that is deliberate.
+/// Bytecode would need a serialization format for `Instruction` and `Value` and
+/// a version check to go with it, and `thread.spawn` re-compiles the original
+/// source in each new thread -- so the source has to be there for threads to
+/// work at all. The cost is that the script is readable inside the executable;
+/// this bundles, it does not obfuscate.
+fn build_bundle(source: &Path) -> bool {
+    let name = source.display().to_string();
+    let code = match std::fs::read_to_string(source) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("❌ Failed to read {}: {}", name, e);
+            return false;
+        }
+    };
+
+    // Refuse to bundle something that will not run. The error is far cheaper
+    // here than after shipping.
+    if crate::parse_program(&code, &name).is_none() {
+        return false;
+    }
+
+    let interpreter = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(e) => {
+            eprintln!("❌ Could not locate the interpreter to bundle: {}", e);
+            return false;
+        }
+    };
+    let out = output_path(source, host_exe_suffix());
+    if let Err(e) = std::fs::copy(&interpreter, &out) {
+        eprintln!("❌ Failed to write {}: {}", out.display(), e);
+        return false;
+    }
+    if let Err(e) = crate::bundle::append_payload(&out, &code) {
+        eprintln!("❌ Failed to append the script to {}: {}", out.display(), e);
+        let _ = std::fs::remove_file(&out);
+        return false;
+    }
+
+    let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    println!("Wrote {} ({} MB)", out.display(), size / (1024 * 1024));
+    eprintln!("Note: this bundles the interpreter with your script.");
+    eprintln!("      Self-contained and runs the whole language, but not native code.");
+    true
 }
 
 /// Lex, parse, check against the backend's subset, and write `<file>.c`.

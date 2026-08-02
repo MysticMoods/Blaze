@@ -273,6 +273,94 @@ fn two_modules_may_share_a_class_name() {
     assert_eq!(stdout(&output), "alpha beta\n");
 }
 
+/// `bundle` is the one target that does not lower to C, so the subset does not
+/// apply to it: a program the C backend refuses outright must still bundle.
+#[test]
+fn a_bundle_runs_what_the_c_backend_refuses() {
+    let sandbox = Sandbox::new("bundle_full_language");
+    // Classes, a dict, a generator, and a comprehension: every one of these is
+    // outside the C subset.
+    sandbox.write(
+        "app.bl",
+        "class Greeter {
+             def init(self, who) { self.who = who }
+             def hello(self) { return f\"hi {self.who}\" }
+         }
+         def counts() { for i in range(3) { yield i * i } }
+         print(Greeter(\"world\").hello())
+         print([n for n in counts()], {\"k\": 1})
+",
+    );
+
+    // The C backend refuses it, and leaves nothing behind.
+    let refused = sandbox.run(&["compile", "app"]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("cannot be compiled to C"));
+
+    let bundled = sandbox.run(&["compile", "bundle", "app"]);
+    assert!(bundled.status.success(), "{}", stderr(&bundled));
+
+    let binary = if cfg!(windows) { "app.exe" } else { "app" };
+    let produced = sandbox.path(binary);
+    assert!(produced.is_file(), "no {} written", binary);
+
+    // ...and it produces exactly what the interpreter does.
+    let interpreted = sandbox.run(&["run", "app"]);
+    let ran = Command::new(&produced)
+        .current_dir(&sandbox.dir)
+        .output()
+        .expect("the bundle did not run");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout).replace("
+", "
+"),
+        stdout(&interpreted),
+        "a bundle must behave exactly like `blaze run` on the same script"
+    );
+}
+
+/// A bundle carries its own program, so its arguments belong to the script --
+/// they are never read as a `blaze` subcommand.
+#[test]
+fn a_bundle_passes_its_arguments_to_the_script() {
+    let sandbox = Sandbox::new("bundle_argv");
+    sandbox.write(
+        "tool.bl",
+        "import sys
+print(len(sys.argv), sys.argv[1], sys.argv[2])
+",
+    );
+    let built = sandbox.run(&["compile", "bundle", "tool"]);
+    assert!(built.status.success(), "{}", stderr(&built));
+
+    let binary = if cfg!(windows) { "tool.exe" } else { "tool" };
+    let ran = Command::new(sandbox.path(binary))
+        .args(["run", "--flag"])
+        .current_dir(&sandbox.dir)
+        .output()
+        .expect("the bundle did not run");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout).replace("
+", "
+"),
+        "3 run --flag
+"
+    );
+}
+
+/// A syntax error is reported at bundle time, not after shipping.
+#[test]
+fn a_bundle_refuses_a_script_that_does_not_parse() {
+    let sandbox = Sandbox::new("bundle_broken");
+    sandbox.write("bad.bl", "def f( {
+");
+    let output = sandbox.run(&["compile", "bundle", "bad"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("Parse error"), "{}", stderr(&output));
+    let binary = if cfg!(windows) { "bad.exe" } else { "bad" };
+    assert!(!sandbox.path(binary).exists(), "left a binary behind");
+}
+
 /// The native targets need a C compiler, so they skip when there is none —
 /// exactly as the differential test in `c_backend.rs` does.
 fn have_c_compiler() -> bool {

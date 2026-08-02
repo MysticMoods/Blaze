@@ -202,6 +202,38 @@ differently.
 real — then name the missing tool and **exit non-zero**, because an unfinished
 target that looks like a success is worse than one that fails.
 
+**`bundle` is the exception to "every target begins with `transpile_to_c`."**
+`Target::lowers_to_c` is where that is decided, and `bundle` answers no: it does
+not translate the program at all, it ships the interpreter with the script
+appended. So it is **not limited to the backend's subset** — classes,
+generators, `match`, async, imports, and the whole standard library all work,
+because the thing running them is still the VM.
+
+[bundle.rs](john/blaze/src/bundle.rs) is the format:
+
+```text
+[ interpreter bytes ][ script source ][ length: u64 LE ][ MAGIC: 16 bytes ]
+```
+
+Four things about it are deliberate:
+
+1. **The payload is source, not bytecode.** Bytecode would need a serialization
+   format for `Instruction` and `Value` plus a version check — and
+   `thread.spawn` re-compiles `GLOBAL_CODE` in each new thread, so the source
+   has to be present for threads to work at all. The cost is that the script is
+   readable inside the binary: this bundles, it does not obfuscate.
+2. **The trailer is at the end and read backwards.** An executable's own length
+   is the one offset knowable without parsing PE or ELF headers.
+3. **The magic is checked before the length is trusted**, so an ordinary
+   `blaze.exe` — whose last bytes are whatever the linker left — reads as
+   unbundled rather than as a corrupt payload. A length past `MAX_PAYLOAD` or
+   past the file's own size is refused rather than allocated.
+4. **The payload check runs first in `main`, before the subcommand.** A bundle
+   carries its own program, so `myapp compile x` must reach the *script* as
+   arguments, not be read as a `blaze` command. `run_source` is the shared path,
+   which is what makes a bundle behave exactly like `blaze run` on the same
+   script — `tests/cli.rs` diffs the two outputs.
+
 Two toolchain details worth keeping: MSVC spells everything differently (`/Fe:`,
 `/FA`, no `-o`), so `invoke` branches on `is_msvc`; and `cl` is probed last on
 Windows because it needs a Developer Command Prompt for its environment, where a

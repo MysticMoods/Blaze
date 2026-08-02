@@ -1,0 +1,13 @@
+# Build output
+target/
+*.exe
+*.dll
+*.pdb
+
+# `blaze compile` artifacts, which sit beside the script they came from
+*.c
+*.s
+*.asm
+
+# The interpreter keeps its own; a fetched package is not source
+blaze_packages/

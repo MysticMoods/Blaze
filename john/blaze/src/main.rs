@@ -6,6 +6,7 @@ mod typechecker;
 mod compiler;
 mod fmt;
 mod targets;
+mod bundle;
 mod builtins;
 mod callbacks;
 mod aio;
@@ -225,6 +226,21 @@ fn main() {
 
     let args: Vec<String> = env::args().collect();
 
+    // A bundled executable carries its own program, so it never reads a
+    // subcommand: `myapp --flag` must reach the *script* as `--flag`, not be
+    // read as a mistyped `blaze` command. Checked before anything else for that
+    // reason. An ordinary `blaze` binary has no payload and falls straight
+    // through.
+    if let Some(script) = bundle::embedded_script() {
+        let _ = stdlib::SCRIPT_ARGS.set(args.clone());
+        let name = args
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "bundle".to_string());
+        let ok = on_big_stack(move || run_source(&script, &name));
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
     if args.len() < 2 {
         on_big_stack(|| {
             run_repl();
@@ -319,6 +335,17 @@ fn run_file(file_path: &str) -> bool {
             return false;
         }
     };
+    run_source(&code, file_path)
+}
+
+/// Run a program already in hand.
+///
+/// Split out from `run_file` for the bundled executables, whose program comes
+/// from their own tail rather than from disk -- everything after the read is the
+/// same, and having one path is what keeps a bundle behaving exactly like
+/// `blaze run` on the same script.
+fn run_source(code: &str, file_path: &str) -> bool {
+    let code = code.to_string();
     let _ = vm::GLOBAL_CODE.set(code.clone());
     let _ = vm::GLOBAL_FILE.set(file_path.to_string());
 
