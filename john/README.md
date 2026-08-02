@@ -155,6 +155,13 @@ def length_of(text: str?) -> int {
 }
 print(length_of(nil), length_of("hello"))
 
+# Bytes are a separate type from text, written b"...". Indexing one gives an
+# integer where indexing a string gives a character -- which is what keeps a
+# length in bytes from being confused with a length in characters.
+raw = "héllo".encode()
+print(raw, len(raw), len("héllo"))        # b"h\xc3\xa9llo" 6 5
+print(raw[0], raw[0:1], raw.decode())     # 104 b"h" héllo
+
 # Tuples and conditional expressions
 point = (3, 4)
 print(point, len(point), point[-1])
@@ -480,9 +487,8 @@ Two parts of the library are **complete against CPython**, verified by diffing
 against it rather than by inspection:
 
 - **`math`** — all 61 names, to a relative error under 1e-13.
-- **The methods on `str`, `list`, `dict`, and `set`** — 46 of `str`'s 47 (`encode`
-  is omitted; it returns bytes, which Blaze has no type for), all 11 each on `list`
-  and `dict`, and all 17 on `set`.
+- **The methods on `str`, `list`, `dict`, and `set`** — all 47 of `str`'s, all 11
+  each on `list` and `dict`, and all 17 on `set`.
 
 ```
 str    capitalize casefold center count endswith expandtabs find format
@@ -548,10 +554,9 @@ cannot tell them apart from a script.
 | `sys`, `time`, `random`, `json` | argv/env/exit; UTC clock; seedable RNG; parse/stringify |
 | `sqlite`, `ffi`, `process`, `aio`, `tkinter` | database, C calls, subprocesses, event loop, Windows GUI |
 
-Still missing: a **bytes type** (so `str.encode`, `struct`, and binary protocols
-are out of reach), an exception hierarchy, `getattr` (and so `operator.attrgetter`
-and `methodcaller`), `dataclasses`, and TLS for raw sockets. `time` and
-`datetime` are UTC-only.
+Still missing: `struct` (binary packing), an exception hierarchy, `getattr` (and
+so `operator.attrgetter` and `methodcaller`), `dataclasses`, and TLS for raw
+sockets. `time` and `datetime` are UTC-only.
 
 Modules written in Blaze live in [blaze/src/bl/](blaze/src/bl/) and are worth
 reading if you want to see what the language looks like in anger.
@@ -700,10 +705,9 @@ with no matching arm does nothing; there is no exhaustiveness checking.
 
 Blaze is early and these are real. They are being worked on in roughly this order:
 
-- **No bytes type.** Every byte-oriented thing is therefore out of reach or
-  works around it: `str.encode` is the one missing `str` method, `crypto` speaks
-  hex and base64 instead of digests, and `fs.read_bytes` hands back a list of
-  integers. This is the largest remaining hole.
+- **No exception hierarchy.** `catch` takes one binding and catches everything;
+  telling one failure from another means comparing `e.kind` by hand and
+  re-throwing. This is the largest remaining hole.
 - **Both spread forms work: `f(*xs)` and `f(**d)`.** Either can go into any call,
   including constructors and methods, mixed with ordinary and keyword arguments.
   A `**d` must be written last. (`apply(f, args)` predates the syntax and still

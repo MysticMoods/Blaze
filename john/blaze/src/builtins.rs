@@ -1378,6 +1378,7 @@ const STR_METHODS: &[(&str, Native)] = &[
     ("casefold", str_casefold),
     ("center", str_center),
     ("count", str_count),
+    ("encode", str_encode),
     ("endswith", str_endswith),
     ("expandtabs", str_expandtabs),
     ("find", str_find),
@@ -1460,6 +1461,117 @@ const DICT_METHODS: &[(&str, Native)] = &[
 
 /// Methods that read a sequence without mutating it, so they work on the
 /// immutable sequence types too.
+/// `"text".encode()` -- text to its UTF-8 bytes.
+///
+/// UTF-8 only. A Rust `String` is already UTF-8, so this is a view of the
+/// storage rather than a conversion, and no other encoding could be produced
+/// without a table this interpreter does not carry.
+fn str_encode(args: Vec<Value>) -> Result<Value, String> {
+    match args.first() {
+        Some(Value::Str(s)) => Ok(Value::Bytes(std::rc::Rc::new(s.as_bytes().to_vec()))),
+        other => Err(format!(
+            "encode() requires a string, got {}",
+            other.map(crate::vm::type_name).unwrap_or("nothing")
+        )),
+    }
+}
+
+/// A byte string's own methods.
+///
+/// Deliberately few. `bytes` exists so binary data can be *carried* accurately;
+/// the text operations belong on `str`, and offering `upper` or `strip` here
+/// would invite treating bytes as latin-1 text, which is the mistake Python 2
+/// made and Python 3 exists to prevent.
+const BYTES_METHODS: &[(&str, Native)] = &[
+    ("decode", bytes_decode),
+    ("hex", bytes_hex),
+    ("count", bytes_count),
+    ("startswith", bytes_startswith),
+    ("endswith", bytes_endswith),
+];
+
+/// The bytes of the receiver, for a method that only accepts one.
+fn bytes_arg(args: &[Value], who: &str) -> Result<std::rc::Rc<Vec<u8>>, String> {
+    match args.first() {
+        Some(Value::Bytes(b)) => Ok(b.clone()),
+        other => Err(format!(
+            "{}() requires bytes, got {}",
+            who,
+            other.map(crate::vm::type_name).unwrap_or("nothing")
+        )),
+    }
+}
+
+/// `b"abc".decode()` -- bytes back to text.
+///
+/// Refuses invalid UTF-8 rather than replacing it, because a silent replacement
+/// character is a corrupted string that looks fine until something downstream
+/// compares it.
+fn bytes_decode(args: Vec<Value>) -> Result<Value, String> {
+    let bytes = bytes_arg(&args, "decode")?;
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => Ok(Value::Str(text.to_string())),
+        Err(e) => Err(format!("cannot decode as UTF-8: {}", e)),
+    }
+}
+
+/// Lowercase hex, two digits per byte, as CPython's `bytes.hex()`.
+fn bytes_hex(args: Vec<Value>) -> Result<Value, String> {
+    let bytes = bytes_arg(&args, "hex")?;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes.iter() {
+        out.push_str(&format!("{:02x}", byte));
+    }
+    Ok(Value::Str(out))
+}
+
+/// Occurrences of a sub-sequence, or of a single byte given as an integer.
+fn bytes_count(args: Vec<Value>) -> Result<Value, String> {
+    let bytes = bytes_arg(&args, "count")?;
+    let needle = bytes_needle(args.get(1), "count")?;
+    if needle.is_empty() {
+        return Ok(Value::Int(bytes.len() as i64 + 1));
+    }
+    let mut count = 0i64;
+    let mut at = 0usize;
+    // Non-overlapping, as CPython counts.
+    while at + needle.len() <= bytes.len() {
+        if bytes[at..at + needle.len()] == needle[..] {
+            count += 1;
+            at += needle.len();
+        } else {
+            at += 1;
+        }
+    }
+    Ok(Value::Int(count))
+}
+
+fn bytes_startswith(args: Vec<Value>) -> Result<Value, String> {
+    let bytes = bytes_arg(&args, "startswith")?;
+    let needle = bytes_needle(args.get(1), "startswith")?;
+    Ok(Value::Bool(bytes.starts_with(&needle)))
+}
+
+fn bytes_endswith(args: Vec<Value>) -> Result<Value, String> {
+    let bytes = bytes_arg(&args, "endswith")?;
+    let needle = bytes_needle(args.get(1), "endswith")?;
+    Ok(Value::Bool(bytes.ends_with(&needle)))
+}
+
+/// A sub-sequence argument: bytes, or a single byte written as an integer --
+/// which is what indexing a `bytes` hands back, so the two have to agree.
+fn bytes_needle(arg: Option<&Value>, who: &str) -> Result<Vec<u8>, String> {
+    match arg {
+        Some(Value::Bytes(b)) => Ok((**b).clone()),
+        Some(Value::Int(n)) if (0..=255).contains(n) => Ok(vec![*n as u8]),
+        other => Err(format!(
+            "{}() expects bytes or a byte value, got {}",
+            who,
+            other.map(crate::vm::type_name).unwrap_or("nothing")
+        )),
+    }
+}
+
 const SEQ_METHODS: &[(&str, Native)] = &[
     ("count", list_count),
     ("index", list_index),
@@ -1484,6 +1596,7 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<(&'static str, Native)
     }
     let table = match receiver {
         Value::Str(_) => STR_METHODS,
+        Value::Bytes(_) => BYTES_METHODS,
         Value::List(_) => LIST_METHODS,
         Value::Dict(_) => DICT_METHODS,
         Value::Tuple(_) | Value::Range(..) => SEQ_METHODS,
@@ -1562,15 +1675,34 @@ mod tests {
         Value::new_dict(HashMap::new())
     }
 
+    /// All 47 now. `encode` was the last gap, and it was a gap because there
+    /// was no bytes type for it to return.
     #[test]
-    fn every_cpython_str_method_resolves_except_encode() {
+    fn every_cpython_str_method_resolves() {
         let missing: Vec<&str> = CPYTHON_STR
             .iter()
             .copied()
             .filter(|m| method_for(&a_str(), m).is_none())
             .collect();
-        // `encode` returns bytes, and Blaze has no bytes type.
-        assert_eq!(missing, vec!["encode"], "unexpected gaps in str");
+        assert!(missing.is_empty(), "unexpected gaps in str: {:?}", missing);
+    }
+
+    #[test]
+    fn text_round_trips_through_its_bytes() {
+        let text = Value::Str("héllo".to_string());
+        let encoded = str_encode(vec![text.clone()]).unwrap();
+        // Six bytes for five characters: the point of keeping the two apart.
+        let Value::Bytes(raw) = &encoded else {
+            panic!("encode did not produce bytes")
+        };
+        assert_eq!(raw.len(), 6);
+        assert_eq!(bytes_decode(vec![encoded]).unwrap(), text);
+    }
+
+    #[test]
+    fn invalid_utf8_is_refused_rather_than_replaced() {
+        let bad = Value::Bytes(std::rc::Rc::new(vec![0xff, 0xfe]));
+        assert!(bytes_decode(vec![bad]).is_err());
     }
 
     #[test]

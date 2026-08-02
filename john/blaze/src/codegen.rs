@@ -250,6 +250,8 @@ impl Scan {
             other => {
                 let what = match other {
                     Expr::Bool(_) => "boolean literal",
+                    // The C runtime's `Value` has no byte-string member.
+                    Expr::Bytes(_) => "a bytes literal",
                     Expr::List(_) => "list literal",
                     Expr::Tuple(_) => "tuple literal",
                     Expr::Set(_) => "set literal",

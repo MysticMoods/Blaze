@@ -1627,32 +1627,43 @@ fn load_fs() -> Value {
 
     // Bytes as a list of integers, for the files that are not text. Blaze has no
     // bytes type; a list of 0..255 is the honest stand-in.
+    // Real bytes, not a list of integers. This used to hand back a list, which
+    // meant a 10 MB file became ten million boxed `Value::Int`s -- and could not
+    // be written back without validating every one of them again.
     entry!("read_bytes", |args| {
         let Some(Value::Str(path)) = args.first() else {
             return Err("fs.read_bytes expects (path: string)".to_string());
         };
         let bytes = std::fs::read(path).map_err(|e| format!("fs.read_bytes: {}", e))?;
-        Ok(Value::new_list(
-            bytes.into_iter().map(|b| Value::Int(b as i64)).collect(),
-        ))
+        Ok(Value::Bytes(std::rc::Rc::new(bytes)))
     });
 
     entry!("write_bytes", |args| {
-        let (Some(Value::Str(path)), Some(Value::List(items))) = (args.first(), args.get(1)) else {
-            return Err("fs.write_bytes expects (path: string, bytes: list)".to_string());
+        let Some(Value::Str(path)) = args.first() else {
+            return Err("fs.write_bytes expects (path: string, data: bytes)".to_string());
         };
-        let mut out = Vec::with_capacity(items.borrow().len());
-        for value in items.borrow().iter() {
-            match value {
-                Value::Int(n) if (0..=255).contains(n) => out.push(*n as u8),
-                other => {
-                    return Err(format!(
-                        "fs.write_bytes: every element must be 0..255, got {}",
-                        crate::instructions::format_value(other, true)
-                    ))
+        // A list of byte values is still accepted, because that is what
+        // `read_bytes` used to return and scripts were written against it.
+        let out: Vec<u8> = match args.get(1) {
+            Some(Value::Bytes(b)) => (**b).clone(),
+            Some(Value::List(items)) => {
+                let borrowed = items.borrow();
+                let mut out = Vec::with_capacity(borrowed.len());
+                for value in borrowed.iter() {
+                    match value {
+                        Value::Int(n) if (0..=255).contains(n) => out.push(*n as u8),
+                        other => {
+                            return Err(format!(
+                                "fs.write_bytes: every element must be 0..255, got {}",
+                                crate::instructions::format_value(other, true)
+                            ))
+                        }
+                    }
                 }
+                out
             }
-        }
+            _ => return Err("fs.write_bytes expects (path: string, data: bytes)".to_string()),
+        };
         std::fs::write(path, out).map_err(|e| format!("fs.write_bytes: {}", e))?;
         Ok(Value::Nil)
     });
@@ -2684,9 +2695,24 @@ fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
 
 /// Hashing, encoding, and random tokens.
 ///
-/// Blaze has no bytes type, so every function here speaks **text in, hex or
-/// base64 out**. A digest is the hex of the UTF-8 of its input, which is what a
-/// command-line `sha256sum` of the same text prints.
+/// Every function takes **text or bytes** and returns hex or base64. A digest of
+/// text is the digest of its UTF-8, which is what a command-line `sha256sum` of
+/// the same text prints; passing bytes is how a file or a wire frame is hashed
+/// without going through a lossy round trip.
+///
+/// The output stays a hex or base64 *string* rather than bytes, because that is
+/// the form a digest is compared, logged, and transmitted in.
+fn digest_input(args: &[Value], who: &str) -> Result<Vec<u8>, String> {
+    match args.first() {
+        Some(Value::Str(text)) => Ok(text.as_bytes().to_vec()),
+        Some(Value::Bytes(b)) => Ok((**b).clone()),
+        other => Err(format!(
+            "crypto.{} expects text or bytes, got {}",
+            who,
+            other.map(crate::vm::type_name).unwrap_or("nothing")
+        )),
+    }
+}
 fn load_crypto() -> Value {
     use sha2::Digest;
     let mut dict = HashMap::new();
@@ -2694,11 +2720,9 @@ fn load_crypto() -> Value {
     macro_rules! digest {
         ($name:literal, $algorithm:ty) => {
             dict.insert($name.to_string(), Value::NativeFunction(|args| {
-                let Some(Value::Str(text)) = args.first() else {
-                    return Err(concat!("crypto.", $name, " expects a string").to_string());
-                };
+                let data = digest_input(&args, $name)?;
                 let mut hasher = <$algorithm>::new();
-                hasher.update(text.as_bytes());
+                hasher.update(&data);
                 Ok(Value::Str(hex_encode(&hasher.finalize())))
             }));
         };

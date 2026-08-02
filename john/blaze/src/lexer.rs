@@ -16,6 +16,71 @@ fn strip_separators(raw: &str) -> String {
 /// Blaze strings are stored *without* their delimiters — `Value::Str` holds the
 /// text itself, so this is the only place quotes are stripped. An unrecognized
 /// escape keeps its backslash, matching Python.
+/// The bytes a `b"..."` literal denotes, delimiters stripped and escapes
+/// resolved.
+///
+/// Adds `\xNN` to the escapes `cook_string` knows, which is the only way to
+/// write a byte that is not printable — and the reason a byte string needs its
+/// own cooker rather than reusing the character one.
+///
+/// A non-ASCII character written literally contributes its **UTF-8 bytes**.
+/// Python 3 rejects that outright; accepting it costs nothing, cannot be
+/// ambiguous (the source is already UTF-8), and makes `b"café"` mean what a
+/// reader would expect.
+fn cook_bytes(raw: &str) -> Vec<u8> {
+    let inner = raw
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(raw);
+
+    let mut out = Vec::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push(b'\n'),
+            Some('t') => out.push(b'\t'),
+            Some('r') => out.push(b'\r'),
+            Some('0') => out.push(0),
+            Some('\\') => out.push(b'\\'),
+            Some('"') => out.push(b'"'),
+            Some('x') => {
+                // Exactly two hex digits, as Python requires. Anything else
+                // keeps its backslash rather than silently losing a byte, which
+                // is what `cook_string` does with an unrecognized escape.
+                let mut digits = String::new();
+                for _ in 0..2 {
+                    match chars.peek() {
+                        Some(d) if d.is_ascii_hexdigit() => {
+                            digits.push(*d);
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                match u8::from_str_radix(&digits, 16) {
+                    Ok(byte) if digits.len() == 2 => out.push(byte),
+                    _ => {
+                        out.extend_from_slice(b"\\x");
+                        out.extend_from_slice(digits.as_bytes());
+                    }
+                }
+            }
+            Some(other) => {
+                out.push(b'\\');
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+            }
+            None => out.push(b'\\'),
+        }
+    }
+    out
+}
+
 fn cook_string(raw: &str) -> String {
     let inner = raw
         .strip_prefix('"')
@@ -187,6 +252,11 @@ pub enum Token {
     // the `{...}` holes are left intact for the parser to split and re-parse.
     #[regex(r#"f"([^"\\]|\\.)*""#, |lex| cook_string(&lex.slice()[1..]))]
     FStringVal(String),
+
+    // Byte string: b"PNG\x89". Logos prefers the longest match, so this wins
+    // over an identifier `b` followed by a string.
+    #[regex(r#"b"([^"\\]|\\.)*""#, |lex| cook_bytes(&lex.slice()[1..]))]
+    BytesVal(Vec<u8>),
 
     // Skip whitespace and comments.
     //

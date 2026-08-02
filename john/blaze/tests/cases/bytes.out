@@ -1,0 +1,37 @@
+b"hello" bytes 5
+b"" 0
+b"tab\there" b"\x00\xff" b"quote\"done" b"back\\slash"
+b"\n\r\t"
+b"caf\xc3\xa9" 5
+104 111 111
+b"el" b"he" b"llo" b"hlo" b"olleh"
+b"h"
+h 104
+104
+105
+[97, 98, 99] [97, 98, 99]
+6 99 97
+b"abcd"
+b"ababab" b"\x00\x00\x00\x00" b""
+true true true
+true true
+false
+bytes text 2
+false true
+b"h\xc3\xa9llo" 6 5
+héllo
+00ff7a
+b"hi" b"hi" b"hi" b""
+2 3 3
+2
+true false
+true true
+true
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+b95f67f61ebb03619622d798f45fc2d3
+b"\x00\x01\xfe\xff" true 4
+caught: cannot decode as UTF-8: invalid utf-8 sequence of 1 bytes from index 0
+caught: bytes() does not take an integer; pass a list of byte values, or repeat a one-byte literal
+caught: bytes() needs integers in 0..255, got int
+caught: Cannot apply '+' to b"a" and "b"
+caught: Bytes index 9 out of range (length 3)

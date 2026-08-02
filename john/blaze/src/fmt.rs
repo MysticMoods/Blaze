@@ -439,6 +439,7 @@ fn ends_value(t: &Token) -> bool {
             | FloatVal(_)
             | StringVal(_)
             | FStringVal(_)
+            | BytesVal(_)
             | RightParen
             | RightBracket
             | RightBrace

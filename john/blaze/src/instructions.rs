@@ -28,6 +28,9 @@ pub enum Key {
     /// CPython does: `{1.0: "a", 1: "b"}` is `{1.0: "b"}`.
     Float(u64),
     Str(String),
+    /// Kept apart from `Str` for the reason the values are: `b"a"` and `"a"` are
+    /// different types, so they must be different keys.
+    Bytes(Vec<u8>),
     Tuple(Vec<Key>),
     /// A function reference, kept apart from `Str` so `{f: 1}` and `{"f": 1}` are
     /// different keys — which they must be, now that the two are different types.
@@ -50,6 +53,7 @@ impl Key {
             Value::Int(n) => Key::Int(*n),
             Value::Float(f) => Key::Float(f.to_bits()),
             Value::Str(s) => Key::Str(s.clone()),
+            Value::Bytes(b) => Key::Bytes((**b).clone()),
             Value::Function(name) => Key::Func(name.clone()),
             Value::BigInt(n) => Key::Big((**n).clone()),
             // A tuple is immutable, so it is hashable exactly when every
@@ -74,6 +78,7 @@ impl Key {
             Value::Int(n) => Key::Int(n),
             Value::Float(f) => Key::Float(f.to_bits()),
             Value::Str(s) => Key::Str(s),
+            Value::Bytes(b) => Key::Bytes(std::rc::Rc::try_unwrap(b).unwrap_or_else(|rc| (*rc).clone())),
             Value::Function(name) => Key::Func(name),
             Value::BigInt(n) => Key::Big(Rc::try_unwrap(n).unwrap_or_else(|rc| (*rc).clone())),
             Value::Tuple(items) => Key::Tuple(
@@ -132,6 +137,7 @@ impl Key {
             Key::Bool(b) => Value::Bool(*b),
             Key::Float(bits) => Value::Float(f64::from_bits(*bits)),
             Key::Str(s) => Value::Str(s.clone()),
+            Key::Bytes(b) => Value::Bytes(std::rc::Rc::new(b.clone())),
             Key::Tuple(items) => Value::Tuple(items.iter().map(Key::to_value).collect()),
             Key::Func(name) => Value::Function(name.clone()),
             Key::Big(n) => Value::integer(n.clone()),
@@ -157,6 +163,7 @@ impl PartialEq for Key {
         match (self, other) {
             (Key::Nil, Key::Nil) => true,
             (Key::Str(a), Key::Str(b)) => a == b,
+            (Key::Bytes(a), Key::Bytes(b)) => a == b,
             (Key::Tuple(a), Key::Tuple(b)) => a == b,
             (Key::Func(a), Key::Func(b)) => a == b,
             (Key::Big(a), Key::Big(b)) => a == b,
@@ -224,6 +231,13 @@ impl std::hash::Hash for Key {
                 4u8.hash(state);
                 name.hash(state);
             }
+            // Its own tag, so `b"a"` and `"a"` cannot collide -- they are not
+            // equal, and `Hash` must agree with `PartialEq` or one of them
+            // becomes unreachable in a map.
+            Key::Bytes(b) => {
+                5u8.hash(state);
+                b.hash(state);
+            }
             // The numeric tag, because a `Big` can equal an integral `Float` and
             // equal keys must hash equally. A float that large is integral by
             // construction, so both sides reach the same `Big` here.
@@ -278,6 +292,7 @@ impl Ord for Key {
                 Key::Str(_) => 2,
                 Key::Tuple(_) => 3,
                 Key::Func(_) => 4,
+                Key::Bytes(_) => 5,
             }
         }
         fn as_f64(k: &Key) -> f64 {
@@ -365,6 +380,20 @@ pub enum Value {
     BigInt(Rc<num_bigint::BigInt>),
     Float(f64),
     Str(String),
+    /// An immutable sequence of bytes, written `b"..."`.
+    ///
+    /// A separate type from `Str` because `Value::Str` holds a Rust `String`,
+    /// which is *guaranteed* UTF-8 — so it cannot represent a PNG header, a
+    /// hash digest, or a wire protocol frame at all. The two also index
+    /// differently on purpose: a string yields characters and this yields
+    /// integers, exactly as in Python 3, which is what stops a length in bytes
+    /// being confused with a length in characters.
+    ///
+    /// `Rc<Vec<u8>>` and not `Rc<RefCell<..>>`: bytes are immutable, so there is
+    /// no in-place mutation to observe. That is also why this needs no entry in
+    /// the collector's registries — an immutable byte string cannot reference a
+    /// container, so it can never be part of a cycle.
+    Bytes(Rc<Vec<u8>>),
     Bool(bool),
     /// Lists have reference semantics, as in Python: binding one to a second
     /// name aliases it rather than copying, which is what makes in-place
@@ -804,6 +833,30 @@ pub fn format_value(v: &Value, nested: bool) -> String {
     format_with(v, nested, &mut |_, _| Ok(None)).unwrap_or_else(|e| e)
 }
 
+/// A byte string as Blaze source would spell it: `b"ok\x00"`.
+///
+/// Printable ASCII is shown as itself and everything else as a `\xNN` escape,
+/// which is Python's rule and the reason the rendering is readable for text-ish
+/// data and unambiguous for binary. Double quotes, since Blaze has no single-
+/// quoted string to fall back on the way Python does.
+pub fn format_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 3);
+    out.push_str("b\"");
+    for &byte in bytes {
+        match byte {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(byte as char),
+            other => out.push_str(&format!("\\x{:02x}", other)),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// `format_value`, but objects are rendered by `obj` — which is how a user's
 /// `__str__` reaches values *nested inside* a collection. See [`ObjRender`].
 pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, String> {
@@ -815,6 +868,10 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
         Value::BigInt(n) => n.to_string(),
         Value::Float(f) => format_float(*f),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        // Always quoted, nested or not: an unquoted `b"..."` would be
+        // indistinguishable from a string, which is the confusion the type
+        // exists to prevent.
+        Value::Bytes(b) => format_bytes(b),
         Value::Str(s) => {
             if nested {
                 format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
@@ -1049,6 +1106,7 @@ impl PartialEq for Value {
             (Value::Int(a), Value::Float(b)) => (*a as f64) == *b,
             (Value::Float(a), Value::Int(b)) => *a == (*b as f64),
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::BigInt(a), Value::BigInt(b)) => a == b,
             // A huge integer can still equal a float exactly -- `2 ** 100` and
@@ -1104,6 +1162,7 @@ impl std::fmt::Debug for Value {
             Value::BigInt(n) => write!(f, "{}", n),
             Value::Float(n) => write!(f, "{}", format_float(*n)),
             Value::Str(s) => write!(f, "\"{}\"", s),
+            Value::Bytes(b) => write!(f, "{}", format_bytes(b)),
             Value::Bool(b) => write!(f, "{}", if *b { "true" } else { "false" }),
             Value::List(l) => write!(f, "{:?}", l.borrow()),
             Value::Tuple(t) => write!(f, "({:?})", t),
@@ -1422,6 +1481,12 @@ mod key_tests {
             Value::Float(1.5),
             Value::Str("1".to_string()),
             Value::Str("a".to_string()),
+            // A byte string and the text of the same characters are different
+            // types, so they must be different keys -- and `Hash` has to agree,
+            // or one of them becomes unreachable in a dict.
+            Value::Bytes(std::rc::Rc::new(b"a".to_vec())),
+            Value::Bytes(std::rc::Rc::new(b"1".to_vec())),
+            Value::Bytes(std::rc::Rc::new(Vec::new())),
         ];
         for a in &values {
             for b in &values {

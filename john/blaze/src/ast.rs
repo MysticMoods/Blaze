@@ -5,6 +5,7 @@ pub enum BlazeType {
     Int,
     Float,
     Str,
+    Bytes,
     Bool,
     Nil,
     List(Box<BlazeType>),
@@ -169,6 +170,7 @@ impl BlazeType {
             Int => "int".into(),
             Float => "float".into(),
             Str => "str".into(),
+            Bytes => "bytes".into(),
             Bool => "bool".into(),
             Nil => "nil".into(),
             Any => "any".into(),
@@ -206,6 +208,8 @@ pub enum Expr {
     BigInt(String),
     Float(f64),
     String(String),
+    /// A `b"..."` literal. Cooked to its bytes by the lexer, as a string is.
+    Bytes(Vec<u8>),
     Bool(bool),
     /// The `nil` literal.
     Nil,

@@ -1,0 +1,95 @@
+# The bytes type: an immutable sequence of octets, written b"...".
+#
+# It exists because `Value::Str` holds a Rust `String`, which is guaranteed
+# UTF-8 and so cannot represent a PNG header or a digest at all. The two index
+# differently on purpose, which is what stops a length in bytes being confused
+# with a length in characters.
+
+import crypto
+import fs
+
+# --- literals and rendering -----------------------------------------------------
+
+print(b"hello", type(b"hello"), len(b"hello"))
+print(b"", len(b""))
+
+# Printable ASCII shows as itself; anything else as \xNN. Escapes work as in a
+# string, plus \xNN, which is the only way to write a non-printable byte.
+print(b"tab\there", b"\x00\xff", b"quote\"done", b"back\\slash")
+print(b"\n\r\t")
+
+# A non-ASCII character contributes its UTF-8 bytes.
+print(b"caf\xc3\xa9", len(b"café"))
+
+# --- indexing yields integers, slicing yields bytes -------------------------------
+
+data = b"hello"
+print(data[0], data[4], data[-1])
+print(data[1:3], data[:2], data[2:], data[::2], data[::-1])
+print(data[0:1])
+
+# A string of the same text indexes as characters instead. This is the whole
+# distinction, in two lines.
+text = "hello"
+print(text[0], data[0])
+
+# --- iteration --------------------------------------------------------------------
+
+for byte in b"hi" { print(byte) }
+print(list(b"abc"), sorted(b"cab"))
+print(sum(b"\x01\x02\x03"), max(b"abc"), min(b"abc"))
+
+# --- concatenation, repetition, comparison ----------------------------------------
+
+print(b"ab" + b"cd")
+print(b"ab" * 3, b"\x00" * 4, b"x" * 0)
+print(b"a" < b"b", b"abc" < b"abd", b"ab" < b"abc")
+print(b"a" == b"a", b"a" != b"b")
+
+# A byte string and the text of the same characters are never equal: different
+# types, so `==` is false and they are different dict keys.
+print(b"a" == "a")
+keys = {b"k": "bytes", "k": "text"}
+print(keys[b"k"], keys["k"], len(keys))
+
+# Empty bytes are falsy, like every other empty sequence.
+print(bool(b""), bool(b"\x00"))
+
+# --- conversions -------------------------------------------------------------------
+
+raw = "héllo".encode()
+print(raw, len(raw), len("héllo"))
+print(raw.decode())
+print(b"\x00\xffz".hex())
+print(bytes([104, 105]), bytes("hi"), bytes(b"hi"), bytes([]))
+
+# --- methods -------------------------------------------------------------------------
+
+print(b"banana".count(b"an"), b"banana".count(b"a"), b"banana".count(97))
+print(b"aaaa".count(b"aa"))
+print(b"abc".startswith(b"ab"), b"abc".startswith(b"b"))
+print(b"abc".endswith(b"bc"), b"abc".endswith(99))
+
+# --- hashing takes bytes now ----------------------------------------------------------
+
+# The digest of text is the digest of its UTF-8, so these two agree.
+print(crypto.sha256("abc") == crypto.sha256(b"abc"))
+print(crypto.sha256(b"abc"))
+# ...and bytes that are not valid text can be hashed at all, which is the point.
+print(crypto.md5(b"\x00\x01\x02"))
+
+# --- round trip through a file ---------------------------------------------------------
+
+path = fs.temp_path(".bin")
+fs.write_bytes(path, b"\x00\x01\xfe\xff")
+back = fs.read_bytes(path)
+print(back, back == b"\x00\x01\xfe\xff", len(back))
+fs.remove(path)
+
+# --- refusals ------------------------------------------------------------------------
+
+try { print(b"\xff\xfe".decode()) } catch e { print("caught:", e) }
+try { print(bytes(5)) } catch e { print("caught:", e) }
+try { print(bytes([300])) } catch e { print("caught:", e) }
+try { print(b"a" + "b") } catch e { print("caught:", e) }
+try { print(b"abc"[9]) } catch e { print("caught:", e) }

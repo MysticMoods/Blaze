@@ -291,6 +291,7 @@ fn scan_suspensions(expr: &Expr, found: &mut (bool, bool)) {
         | Expr::BigInt(_)
         | Expr::Float(_)
         | Expr::String(_)
+        | Expr::Bytes(_)
         | Expr::Bool(_)
         | Expr::Nil
         | Expr::Variable(_)
@@ -1331,6 +1332,8 @@ fn element_of(seq: &BlazeType) -> BlazeType {
     match seq {
         BlazeType::List(t) | BlazeType::Set(t) => (**t).clone(),
         BlazeType::Str => BlazeType::Str,
+        // Bytes iterate as integers, not as one-byte slices.
+        BlazeType::Bytes => BlazeType::Int,
         // A dict iterates its keys, and `range` is not a distinct static type.
         BlazeType::Dict(k, _) => (**k).clone(),
         _ => BlazeType::Any,
@@ -1344,6 +1347,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         Expr::Int(_) | Expr::BigInt(_) => T::Int,
         Expr::Float(_) => T::Float,
         Expr::String(_) => T::Str,
+        Expr::Bytes(_) => T::Bytes,
         Expr::Bool(_) => T::Bool,
         // `nil` is its own type, not `Any`. It was `Any` until unions existed,
         // because without one there was nowhere for "int or nil" to go and
@@ -1753,7 +1757,7 @@ fn is_setwise(l: &BlazeType, r: &BlazeType) -> bool {
 /// arithmetic, so that a genuine mistake is still reported.
 fn is_repetition(l: &BlazeType, r: &BlazeType) -> bool {
     use BlazeType as T;
-    let sequence = |t: &T| matches!(t, T::Str | T::List(_) | T::Tuple(_));
+    let sequence = |t: &T| matches!(t, T::Str | T::Bytes | T::List(_) | T::Tuple(_));
     let count = |t: &T| matches!(t, T::Int | T::Bool | T::Any);
     (sequence(l) && count(r)) || (sequence(r) && count(l))
 }
@@ -1761,7 +1765,7 @@ fn is_repetition(l: &BlazeType, r: &BlazeType) -> bool {
 /// Repetition yields the sequence's own type.
 fn repeated(l: &BlazeType, r: &BlazeType) -> BlazeType {
     use BlazeType as T;
-    let sequence = |t: &BlazeType| matches!(t, T::Str | T::List(_) | T::Tuple(_));
+    let sequence = |t: &BlazeType| matches!(t, T::Str | T::Bytes | T::List(_) | T::Tuple(_));
     if sequence(l) {
         l.clone()
     } else {
@@ -1817,6 +1821,7 @@ fn binary_result(
         Add => match (l, r) {
             // `+` is also concatenation, for strings and for sequences.
             (T::Str, T::Str) => T::Str,
+            (T::Bytes, T::Bytes) => T::Bytes,
             (T::List(a), T::List(b)) => T::List(Box::new(a.join(b))),
             // Two tuples concatenate into one whose element types are theirs in
             // order, which the runtime has always done and the checker used to

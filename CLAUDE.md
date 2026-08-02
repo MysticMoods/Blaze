@@ -486,6 +486,56 @@ the two together; keep it.
 through to `==`, because that fallthrough is what would make the two operators
 mean the same thing.
 
+### Bytes
+
+`Value::Bytes(Rc<Vec<u8>>)` is an immutable sequence of octets, written
+`b"..."`. It is a separate type from `Str` because `Value::Str` holds a Rust
+`String`, which is *guaranteed* UTF-8 — so it cannot represent a PNG header, a
+digest, or a protocol frame at all.
+
+**Indexing yields an integer; slicing yields bytes.** Python 3's asymmetry, and
+the point of the type: `b"ab"[0]` is `97` while `"ab"[0]` is `"a"`, so a length
+in bytes can never be mistaken for a length in characters. `b[0:1]` is how one
+byte comes back *as* bytes.
+
+`Rc<Vec<u8>>`, not `Rc<RefCell<..>>` — bytes are immutable, so there is no
+in-place mutation to observe. That is also why they need **no entry in the GC
+registries**: an immutable byte string cannot reference a container, so it can
+never be part of a cycle. Same reasoning as `Set`.
+
+Three things that had to happen together, each a silent failure on its own:
+
+1. **`Key::Bytes` needs its own hash tag.** Without one it fell into the numeric
+   catch-all in `Hash` and hit
+   `unreachable!("only a non-integral float reaches here")` — an abort, not an
+   error. It also needs its own `PartialEq` arm, or `b"k"` hashes to a bucket
+   where nothing compares equal to it and the entry is stranded.
+2. **`b"a"` and `"a"` must be different keys**, because they are different types.
+   `key_tests::value_equality_agrees_with_key_equality` covers the pair.
+3. **`make_iterator` needs the arm as well as `sequence_items`.** The first is
+   what a `for` loop uses; having only the second made `list(b"ab")` work while
+   `for x in b"ab"` reported that bytes are not iterable.
+
+`b"..."` is lexed by `cook_bytes`, which is `cook_string` plus `\xNN` — the only
+way to write a non-printable byte, and the reason a byte string needs its own
+cooker. A non-ASCII character written literally contributes its **UTF-8 bytes**;
+Python 3 rejects that outright, and accepting it cannot be ambiguous because the
+source is already UTF-8.
+
+`str.encode()` and `bytes.decode()` are the conversions, UTF-8 only — a Rust
+`String` is already UTF-8, so no other encoding could be produced without a table
+this interpreter does not carry. **`decode` refuses invalid UTF-8 rather than
+replacing it**, because a replacement character is a corrupted string that looks
+fine until something downstream compares it. `encode` was the one missing `str`
+method, and it was missing precisely because there was no type for it to return.
+
+`crypto`'s digests take text *or* bytes, which is what makes hashing a file
+possible; the result stays a hex string, since that is the form a digest is
+compared and logged in. `fs.read_bytes` returns real bytes rather than the list
+of boxed integers it used to — a 10 MB file was ten million `Value::Int`s —
+while `fs.write_bytes` still accepts either, because scripts were written
+against the old return type.
+
 ### Dict keys: `instructions::Key`
 
 `Value::Dict` is `HashMap<Key, Value>`, not `HashMap<String, Value>`. `Value` cannot
@@ -1112,7 +1162,7 @@ Three notes on the native ones that were filled in:
 - `time` is UTC only and has no `strftime`. `time.utc(ts)` returns a dict of fields and `time.iso(ts)` gives ISO 8601; both use Hinnant's civil-date algorithm and are verified against CPython's `datetime` at 15 timestamps including pre-epoch, leap days, and year boundaries. Pre-epoch stamps are negative, so the time of day needs `div_euclid`/`rem_euclid` — plain `%` yields a negative hour.
 - `random` draws everything from one thread-local `StdRng`, so `random.seed(n)` makes a whole run reproducible. That is what lets `tests/cases/time_random.bl` be a golden case at all. Note rand 0.10 renamed the convenience trait to `RngExt`, and it must be imported at *module* scope — a `use` inside `load_random` does not reach the items `entry!` expands into.
 
-The **methods on the primitive types** are separate, in [builtins.rs](john/blaze/src/builtins.rs), and are likewise complete against CPython: 46 of `str`'s 47 (`encode` needs a bytes type), and all 11 each on `list` and `dict`. The module doc lists the handful of deliberate divergences (`maketrans` maps strings not ordinals, `format` is positional-only, `popitem` has no insertion order to honour).
+The **methods on the primitive types** are separate, in [builtins.rs](john/blaze/src/builtins.rs), and are likewise complete against CPython: all 47 of `str`'s, and all 11 each on `list` and `dict`. The module doc lists the handful of deliberate divergences (`maketrans` maps strings not ordinals, `format` is positional-only, `popitem` has no insertion order to honour).
 
 The **cross-type builtins** are split by whether they need the VM. `len`, `sum`, `abs`,
 the conversions are plain `NativeFunction`s registered in `VM::new`; `sorted`, `min`,

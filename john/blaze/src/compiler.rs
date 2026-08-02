@@ -233,6 +233,7 @@ pub fn const_value(expr: &Expr) -> Option<Value> {
         Expr::BigInt(text) => Some(big_literal(text)),
         Expr::Float(f) => Some(Value::Float(*f)),
         Expr::String(s) => Some(Value::Str(s.clone())),
+        Expr::Bytes(b) => Some(Value::Bytes(std::rc::Rc::new(b.clone()))),
         Expr::Bool(b) => Some(Value::Bool(*b)),
         Expr::Nil => Some(Value::Nil),
         Expr::UnaryOp { operator: Operator::Neg, operand } => match const_value(operand)? {
@@ -1545,6 +1546,10 @@ pub fn compile_expr(
         }
         Expr::String(s) => {
             program.push(Instruction::Push(Value::Str(s.clone())));
+            spans.push(current_span.clone());
+        }
+        Expr::Bytes(b) => {
+            program.push(Instruction::Push(Value::Bytes(std::rc::Rc::new(b.clone()))));
             spans.push(current_span.clone());
         }
         Expr::Bool(b) => {
