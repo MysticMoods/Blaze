@@ -1,0 +1,82 @@
+# `f(*xs)` — calling with a computed argument list.
+#
+# A call's operand count is otherwise fixed when it is compiled, which is why
+# this needed `Args::Spread`: the length of `xs` is not known until it exists.
+
+def triple(a, b, c) { return [a, b, c] }
+
+# The whole argument list at once, and in any position.
+print(triple(*[1, 2, 3]))
+print(triple(1, *[2], 3))
+print(triple(*[1], *[2, 3]))
+
+# Any iterable, not just a list -- a tuple, a set, or a string's characters.
+print(triple(*(4, 5, 6)))
+print(triple(*"xyz"))
+
+# The spread is copied, so the caller's list is not aliased into the call and
+# mutating it afterwards changes nothing that already happened.
+shared = [7, 8, 9]
+print(triple(*shared))
+shared[0] = 100
+print(shared)
+
+# Keyword arguments still bind by name after a spread.
+def label(a, b, sep=" ") { return a + sep + b }
+print(label(*["left", "right"]))
+print(label(*["left", "right"], sep="-"))
+
+# A vararg parameter collects whatever is left over.
+def head_tail(first, *rest) { return [first, rest] }
+print(head_tail(*[1, 2, 3]))
+print(head_tail(*[1]))
+
+# Empty spreads contribute nothing.
+def two(a, b) { return a + b }
+print(two(*[], 1, *[], 2))
+
+# Constructors, both spellings, and bound methods.
+class Point {
+    def init(self, x, y) {
+        self.x = x
+        self.y = y
+    }
+
+    def shifted(self, dx, dy) { return [self.x + dx, self.y + dy] }
+}
+
+coords = [3, 4]
+print(new Point(*coords).x)
+print(Point(*coords).y)
+p = new Point(1, 1)
+print(p.shifted(*[10, 20]))
+
+# A closure captures a name used only inside a spread -- the resolver has to
+# walk into one, or the nested `def` below resolves `nums` as a global.
+def outer() {
+    nums = [5, 6, 7]
+    def inner() { return triple(*nums) }
+    return inner()
+}
+print(outer())
+
+# Spreading a generator's output works, because a generator is iterable.
+def counter(n) {
+    i = 0
+    while i < n {
+        yield i
+        i = i + 1
+    }
+}
+print(triple(*counter(3)))
+
+# ...and so is a lazy `map`, for the same reason.
+def double(n) { return n * 2 }
+print(triple(*map(double, [1, 2, 3])))
+
+# A value that is not iterable is refused rather than silently passed along.
+try {
+    print(triple(*5))
+} catch e {
+    print("refused:", e)
+}

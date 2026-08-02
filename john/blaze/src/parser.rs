@@ -241,6 +241,11 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .then_ignore(just(Token::Assign))
             .then(expr.clone())
             .map(|(name, value)| Arg::Kw(name, value))
+            // `f(*xs)`. Tried before a plain expression, since `*` cannot start
+            // one and would otherwise fail as an unexpected token.
+            .or(just(Token::Multiply)
+                .ignore_then(expr.clone())
+                .map(|e| Arg::Pos(Expr::Spread(Box::new(e)))))
             .or(expr.clone().map(Arg::Pos))
             .separated_by(just(Token::Comma))
             .allow_trailing()

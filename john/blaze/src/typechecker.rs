@@ -295,6 +295,9 @@ fn scan_suspensions(expr: &Expr, found: &mut (bool, bool)) {
         | Expr::Nil
         | Expr::Variable(_)
         | Expr::Super => {}
+        // `f(*await xs)` is legitimate, so the spread's operand is scanned like
+        // any other subexpression.
+        Expr::Spread(inner) => go(inner, found),
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
             items.iter().for_each(|e| go(e, found))
         }
@@ -1353,6 +1356,13 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         // What a coroutine hands back is not tracked, so `await` is `Any`.
         Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Await(_) => T::Any,
         Expr::Variable(name) => env.get(name),
+        // A spread contributes an unknown number of arguments, so the call it
+        // sits in has no arity to check and no argument positions to line types
+        // up against. `check_call_arity` skips such calls for that reason.
+        Expr::Spread(inner) => {
+            infer(inner, env, out);
+            T::Any
+        }
 
         Expr::List(items) => T::List(Box::new(join_all(items, env, out))),
         Expr::Set(items) => T::Set(Box::new(join_all(items, env, out))),
@@ -1474,11 +1484,17 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                 infer(v, env, out);
             }
 
+            // `f(*xs)` contributes an unknown number of operands, so neither
+            // the count nor the position of any argument is known. Every check
+            // below is about one or the other, so all of them stand down --
+            // guessing here would report correct programs.
+            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread(_)));
+
             // A class is callable: `Rect(3, 4)` builds one, exactly as
             // `new Rect(3, 4)` does. Its `init` is what the arguments have to fit.
             if let Expr::Variable(name) = &**callee {
                 if env.classes.contains_key(name) {
-                    check_construction(name, &args, keywords.is_empty(), env, out);
+                    check_construction(name, &args, keywords.is_empty() && !spreads, env, out);
                     return T::Custom(name.clone());
                 }
             }
@@ -1509,7 +1525,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                     .unwrap_or((0, None));
                 let too_few = args.len() < required;
                 let too_many = max.is_some_and(|m| args.len() > m);
-                if keywords.is_empty() && (too_few || too_many) {
+                if keywords.is_empty() && !spreads && (too_few || too_many) {
                     let expected = match max {
                         Some(m) if m == required => format!("{}", required),
                         Some(m) => format!("{} to {}", required, m),
@@ -1523,7 +1539,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                             args.len()
                         ),
                     });
-                } else {
+                } else if !spreads {
                     for (i, (actual, expected)) in args.iter().zip(params).enumerate() {
                         if !actual.consistent_with(expected) {
                             out.push(Warning {
@@ -1551,7 +1567,8 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                 // Could be imported, so this is not reported.
                 return T::Any;
             }
-            check_construction(class_name, &args, keywords.is_empty(), env, out);
+            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread(_)));
+            check_construction(class_name, &args, keywords.is_empty() && !spreads, env, out);
             T::Custom(class_name.clone())
         }
 
@@ -2181,6 +2198,29 @@ for s in xs { y: int = s }
         assert!(list_int.consistent_with(&list_int));
         assert!(!list_int.consistent_with(&list_str));
         assert!(list_int.consistent_with(&list_any));
+    }
+
+    /// `f(*xs)` contributes an unknown number of operands, so neither the count
+    /// nor the position of any argument is known. Every arity and argument-type
+    /// check has to stand down, or correct programs get reported.
+    #[test]
+    fn a_spread_suspends_the_arity_and_argument_checks() {
+        for src in [
+            "def f(a, b) { return a }\nf(*[1, 2])\n",
+            "def f(a, b) { return a }\nf(1, *[2])\n",
+            "def f(a: int) { return a }\nf(*[\"s\"])\n",
+            "class P {\n    def init(self, x, y) { self.x = x }\n}\np = new P(*[1, 2])\n",
+            "class P {\n    def init(self, x, y) { self.x = x }\n}\np = P(*[1, 2])\n",
+        ] {
+            let w = warnings_for(src);
+            assert!(w.is_empty(), "{:?} for {:?}", w, src);
+        }
+
+        // A call with no spread is still checked exactly as before.
+        let w = warnings_for("def f(a, b) { return a }
+f(1)
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
     }
 
     /// The runtime concatenates two tuples; the checker used to call it an

@@ -266,6 +266,8 @@ impl Scan {
                     Expr::Yield(_) => "`yield` (generators need suspendable frames)",
                     Expr::YieldFrom(_) => "`yield from` (generators need suspendable frames)",
                     Expr::Await(_) => "`await` (coroutines need an event loop)",
+                    // A C call's argument count is fixed where it is written.
+                    Expr::Spread(_) => "argument unpacking (`f(*xs)`)",
                     // The C runtime's `Value` holds an `int64_t`; an arbitrary-
                     // precision literal has nowhere to go.
                     Expr::BigInt(_) => "an integer too large for 64 bits",

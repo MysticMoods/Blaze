@@ -438,9 +438,13 @@ fn collect_expr_names(expr: &Expr, out: &mut Vec<String>) {
         // analysis called it a global and a generator closure lost it.
         // `await` too: a name used only inside one is still a reference, and
         // missing it would make a closure over it capture the wrong thing.
-        Expr::Yield(value) | Expr::YieldFrom(value) | Expr::Await(value) => {
-            collect_expr_names(value, out)
-        }
+        // `*xs` too, and it failed in exactly the way described above: `g(*xs)`
+        // inside a nested `def` resolved `xs` as a global and died with
+        // `Var xs not found`.
+        Expr::Yield(value)
+        | Expr::YieldFrom(value)
+        | Expr::Await(value)
+        | Expr::Spread(value) => collect_expr_names(value, out),
         _ => {}
     }
 }

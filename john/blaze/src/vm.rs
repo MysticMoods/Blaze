@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use crate::compiler::MethodKind;
-use crate::instructions::{format_value, Instruction, IterState, Key, MatchOp, Value};
+use crate::instructions::{format_value, Args, Instruction, IterState, Key, MatchOp, Value};
 use num_bigint::BigInt;
 use crate::compiler::CompiledProgram;
 use std::cell::RefCell;
@@ -1342,14 +1342,35 @@ impl VM {
                             self.frames.truncate(base_depth);
                             return Ok(());
                         }
-                        Instruction::CallDynamic(arg_count, ref kw_names) => {
+                        Instruction::CallDynamic(how, ref kw_names) => {
                             let callee = self.stack.pop().ok_or("Stack underflow")?;
 
                             let mut args = Vec::new();
-                            for _ in 0..arg_count {
+                            let keyword_count = match how {
+                                Args::Fixed(n) => n,
+                                Args::Spread(n) => n,
+                            };
+                            for _ in 0..keyword_count {
                                 args.push(self.stack.pop().ok_or("Stack underflow")?);
                             }
-                            args.reverse();
+                            if let Args::Fixed(_) = how {
+                                args.reverse();
+                            } else {
+                                // The positional arguments were gathered into one
+                                // list, because `f(*xs)` cannot know how many
+                                // there are until `xs` exists.
+                                args.reverse();
+                                let packed = self.stack.pop().ok_or("Stack underflow")?;
+                                let Value::List(items) = packed else {
+                                    return Err(format!(
+                                        "argument unpacking expects a list, got {}",
+                                        type_name(&packed)
+                                    ));
+                                };
+                                let mut positional = items.borrow().clone();
+                                positional.append(&mut args);
+                                args = positional;
+                            }
                             let kw: Option<&[String]> = kw_names.as_ref().map(|n| n.as_slice());
 
                             match callee {
@@ -1918,9 +1939,13 @@ impl VM {
                         }
                         Instruction::ToList => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
-                            let items = sequence_items(&value).ok_or_else(|| {
-                                format!("Cannot build a list from {}", type_name(&value))
-                            })?;
+                            // The full definition of iterable, not
+                            // `sequence_items` — this backs `f(*xs)`, and a
+                            // generator or a lazy `map` is exactly what gets
+                            // spread. The match-pattern `...rest` that also
+                            // emits this only ever holds a slice, so nothing is
+                            // lost by taking the wider route there.
+                            let items = self.iterable_to_vec(&value)?;
                             self.stack.push(Value::new_list(items));
                         }
                         Instruction::ToSet => {

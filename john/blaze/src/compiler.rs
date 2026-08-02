@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use crate::ast::{Expr, Operator, Pattern, Statement, StatementNode, Program};
-use crate::instructions::{Instruction, Key, MatchOp, Value};
+use crate::instructions::{Args, Instruction, Key, MatchOp, Value};
 use crate::resolver::FnScope;
 
 /// Where the code being compiled stores its variables.
@@ -1451,7 +1451,7 @@ pub fn compile_statement_in(
             // Innermost-first, as in Python.
             for decorator in decorators.iter().rev() {
                 compile_expr(decorator, program, spans, &span, scope, pending);
-                program.push(Instruction::CallDynamic(1, None));
+                program.push(Instruction::CallDynamic(Args::Fixed(1), None));
                 spans.push(span.clone());
             }
             program.push(scope.store(&name));
@@ -1612,6 +1612,14 @@ pub fn compile_expr(
             spans.push(current_span.clone());
 
             program[send_idx] = Instruction::SendIter(program.len());
+        }
+        // The parser only builds one inside a call's argument list, where
+        // `compile_spread_arguments` consumes it before reaching here. Anywhere
+        // else it is unreachable, and an `unreachable!` would abort the process
+        // rather than report — so it pushes nil and says nothing, matching how
+        // every other impossible shape is handled.
+        Expr::Spread(inner) => {
+            compile_expr(inner, program, spans, current_span, scope, pending);
         }
         Expr::Variable(name) => {
             program.push(scope.load(name));
@@ -1834,6 +1842,24 @@ pub fn compile_expr(
             }
         }
         Expr::Instantiate { class_name, arguments, keywords } => {
+            // `new P(*args)` goes through the callable-class path instead, which
+            // `P(*args)` already uses. `Instantiate` bakes its operand count into
+            // the instruction, and both routes converge on `new_instance`, so
+            // this costs a global load and changes nothing about the result.
+            if arguments.iter().any(|a| matches!(a, Expr::Spread(_))) {
+                compile_spread_arguments(arguments, program, spans, current_span, scope, pending);
+                for (_, value) in keywords {
+                    compile_expr(value, program, spans, current_span, scope, pending);
+                }
+                program.push(scope.load(class_name));
+                spans.push(current_span.clone());
+                program.push(Instruction::CallDynamic(
+                    Args::Spread(keywords.len()),
+                    keyword_names(keywords),
+                ));
+                spans.push(current_span.clone());
+                return;
+            }
             for arg in arguments {
                 compile_expr(arg, program, spans, current_span, scope, pending);
             }
@@ -1918,25 +1944,103 @@ pub fn compile_expr(
             // need no help from the compiler: they reach the VM themselves, so
             // `__str__` works on a nested object and through `map(str, xs)` too.
 
+            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread(_)));
+
             // Positional operands first, then the named ones in source order —
             // `keyword_names` labels exactly that trailing run.
-            for arg in arguments {
-                compile_expr(arg, program, spans, current_span, scope, pending);
+            if spreads {
+                compile_spread_arguments(arguments, program, spans, current_span, scope, pending);
+            } else {
+                for arg in arguments {
+                    compile_expr(arg, program, spans, current_span, scope, pending);
+                }
             }
             for (_, value) in keywords {
                 compile_expr(value, program, spans, current_span, scope, pending);
             }
-            let arg_count = arguments.len() + keywords.len();
+            let how = if spreads {
+                Args::Spread(keywords.len())
+            } else {
+                Args::Fixed(arguments.len() + keywords.len())
+            };
 
-            if builtin == Some("len") && arguments.len() == 1 {
+            if builtin == Some("len") && arguments.len() == 1 && !spreads {
                 program.push(Instruction::Len);
                 spans.push(current_span.clone());
                 return;
             }
             compile_expr(callee, program, spans, current_span, scope, pending);
-            program.push(Instruction::CallDynamic(arg_count, keyword_names(keywords)));
+            program.push(Instruction::CallDynamic(how, keyword_names(keywords)));
             spans.push(current_span.clone());
         }
+    }
+}
+
+/// Leave the positional arguments of a call that spreads as a single list.
+///
+/// Runs of ordinary arguments become one `MakeList` each and every `*xs` becomes
+/// a `ToList`, folded together with the `Add` that already concatenates lists.
+/// `ToList` is what makes `f(*some_tuple)` and `f(*a_set)` work, and it also
+/// copies, so a spread list cannot be aliased into the callee's arguments.
+fn compile_spread_arguments(
+    arguments: &[Expr],
+    program: &mut Vec<Instruction>,
+    spans: &mut Vec<std::ops::Range<usize>>,
+    current_span: &std::ops::Range<usize>,
+    scope: &mut Scope,
+    pending: &mut Vec<PendingFn>,
+) {
+    let mut segments = 0usize;
+    let mut run = 0usize;
+
+    // Close a run of ordinary arguments, then fold it onto what came before.
+    fn flush(
+        run: &mut usize,
+        segments: &mut usize,
+        program: &mut Vec<Instruction>,
+        spans: &mut Vec<std::ops::Range<usize>>,
+        current_span: &std::ops::Range<usize>,
+    ) {
+        if *run == 0 {
+            return;
+        }
+        program.push(Instruction::MakeList(*run));
+        spans.push(current_span.clone());
+        *run = 0;
+        *segments += 1;
+        if *segments > 1 {
+            program.push(Instruction::Add);
+            spans.push(current_span.clone());
+            *segments = 1;
+        }
+    }
+
+    for arg in arguments {
+        match arg {
+            Expr::Spread(inner) => {
+                flush(&mut run, &mut segments, program, spans, current_span);
+                compile_expr(inner, program, spans, current_span, scope, pending);
+                program.push(Instruction::ToList);
+                spans.push(current_span.clone());
+                segments += 1;
+                if segments > 1 {
+                    program.push(Instruction::Add);
+                    spans.push(current_span.clone());
+                    segments = 1;
+                }
+            }
+            other => {
+                compile_expr(other, program, spans, current_span, scope, pending);
+                run += 1;
+            }
+        }
+    }
+    flush(&mut run, &mut segments, program, spans, current_span);
+
+    // `f(*xs)` with nothing else still has to leave exactly one list.
+    if segments == 0 {
+        program.push(Instruction::MakeList(0));
+        spans.push(current_span.clone());
     }
 }
 

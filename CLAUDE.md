@@ -626,6 +626,32 @@ receiver into the first parameter — `self` is positional), `Closure`, or
 `Value::Function` (a name looked up in `self.functions`). Anything else reports
 `'<type>' object is not callable`.
 
+**`f(*xs)` is `Args::Spread`, not a second call instruction.** A call's operand
+count is baked into `CallDynamic` at compile time, which is the whole reason
+spread needed anything new. Rather than duplicate the ~250 lines of callee
+dispatch, `CallDynamic`'s first operand became `Args::Fixed(n)` or
+`Args::Spread(keywords)`; only the handful of lines that gather the operands
+differ. Under `Spread` the positional arguments arrive as **one list**, built by
+`compile_spread_arguments` from a `MakeList` per run of ordinary arguments, a
+`ToList` per `*xs`, and the `Add` that already concatenates lists.
+
+Four things about it:
+
+1. **`ToList` uses `iterable_to_vec`, not `sequence_items`.** Spreading a
+   generator or a lazy `map` is exactly what people write, and the narrow
+   definition of iterable cannot drain either. The match-pattern `...rest` that
+   also emits `ToList` only ever holds a slice, so nothing is lost there.
+2. **`new P(*args)` compiles to the callable-class path.** `Instantiate` bakes
+   its own count in too, and both routes converge on `new_instance`, so
+   rewriting costs a global load and changes nothing.
+3. **The resolver has to walk into a spread.** Its `collect_expr_names` ends in a
+   `_ => {}`, so `g(*xs)` inside a nested `def` resolved `xs` as a global and
+   died with `Var xs not found` — the same failure the `yield` arm exists to
+   prevent, and just as remote from its cause.
+4. **Every arity and argument-type check stands down when a call spreads.**
+   Neither the count nor the position of any argument is known, so checking
+   either would report correct programs.
+
 ### The class model in the typechecker
 
 `collect_warnings` runs `build_classes` first, so every class's shape is known
@@ -1111,12 +1137,9 @@ ones — the whole point of a lock is that another thread can reach it.
 Treat these as pre-existing, not as things you broke:
 
 - The typechecker reports, never blocks: every finding is a warning, so a gap in inference cannot break a working script. It knows class shapes, field types, unions, and optionals, and narrows on `!= nil` and `type(x) == "..."`. It has **no generics**, so a container's element type comes from its literal or its annotation and never from a call; and narrowing sees only the conditions listed above — a helper like `is_present(x)` proves nothing.
-- **There is no call-site spread**: `f(*args)` does not parse, because
-  `CallDynamic(argc)` fixes an argument count at compile time. `apply(f, args)`
-  in [callbacks.rs](john/blaze/src/callbacks.rs) is the way to call with a
-  computed argument list, and it is what makes `functools.partial` and
-  `itertools.starmap` expressible in Blaze at all. Note the asymmetry: `def
-  f(*rest)` in a *parameter* list works fine.
+- **`f(*xs)` spreads a computed argument list.** `apply(f, args)` in
+  [callbacks.rs](john/blaze/src/callbacks.rs) predates it and still works — it is
+  what `functools.partial` and `itertools.starmap` are written against.
 - `@property`, `@<name>.setter`, `@staticmethod`, and `@classmethod` work on methods;
   a *wrapping* decorator is a hard error there (see above). Decorators on plain and
   nested functions work as before. You cannot add a method to an existing type. Multiple inheritance works via a C3 MRO (`VM::mro`); a cyclic or inconsistent `extends` degrades to a best-effort order instead of erroring as CPython does. `__str__` **nests**: `print([obj])` runs it, because `format_value` takes a callback for objects (`format_with`) and the VM supplies one that re-enters. `__repr__` is preferred when nested and `__str__` at the top level, each falling back to the other — CPython's nested fallback is the default `<object ...>`, but with one dunder for both positions, falling back is the more useful rule.

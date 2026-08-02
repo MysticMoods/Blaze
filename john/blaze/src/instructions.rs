@@ -1119,6 +1119,24 @@ impl std::fmt::Debug for Value {
     }
 }
 
+/// How `CallDynamic` finds its operands on the stack.
+///
+/// A call's argument count is fixed at compile time, which is the whole reason
+/// `f(*xs)` needed anything new: the length of `xs` is not known until it
+/// exists. `Spread` moves the positional arguments into a single list built at
+/// run time, leaving only the keyword count static.
+///
+/// Splitting this out rather than adding a second call instruction keeps the
+/// ~250 lines of callee dispatch — native, closure, bound method, class — in one
+/// place. Only the few lines that gather the operands differ.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Args {
+    /// This many operands, pushed in order. Every call that does not spread.
+    Fixed(usize),
+    /// A list of the positional arguments sits below this many keyword values.
+    Spread(usize),
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum Instruction {
@@ -1172,13 +1190,13 @@ pub enum Instruction {
     JumpIfTrue(usize),
     Halt,
     Call(String, usize),
-    /// Total operand count, and — when the call had keyword arguments — the
-    /// names of the trailing operands.
+    /// Where the operands are, and — when the call had keyword arguments — the
+    /// names of the trailing ones.
     ///
     /// The instruction is cloned on every dispatch, so the common keyword-free
     /// call must stay allocation-free: `None` costs nothing and `Some` is a
     /// refcount bump.
-    CallDynamic(usize, Option<Rc<Vec<String>>>),
+    CallDynamic(Args, Option<Rc<Vec<String>>>),
     Return,
     MakeList(usize),
     MakeTuple(usize),

@@ -230,6 +230,10 @@ pub enum Expr {
     /// and no way to see its return value at the end.
     YieldFrom(Box<Expr>),
     Variable(String),
+    /// `*xs` in a call's argument list, and nowhere else. The parser only ever
+    /// builds one inside `Call::arguments`, so no other position has to handle
+    /// it; `compile_expr` rejects it outright for that reason.
+    Spread(Box<Expr>),
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     /// `{1, 2, 3}`. `{}` stays the empty dict, so a set literal needs an element.

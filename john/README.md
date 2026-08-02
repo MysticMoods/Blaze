@@ -695,9 +695,11 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   works around it: `str.encode` is the one missing `str` method, `crypto` speaks
   hex and base64 instead of digests, and `fs.read_bytes` hands back a list of
   integers. This is the largest remaining hole.
-- **No call-site spread.** `f(*args)` does not parse — a call's argument count is
-  fixed at compile time. Use `apply(f, args)`, which takes the list. (`def
-  f(*rest)` in a parameter list does work.)
+- **`f(*xs)` works, but not `f(**kwargs)`.** A computed *positional* list can be
+  spread into any call, including constructors and methods, and it may be mixed
+  with ordinary and keyword arguments. There is no equivalent for spreading a
+  dict into keyword arguments. (`apply(f, args)` predates the syntax and still
+  works.)
 - **A thread sees none of the caller's state.** `thread.spawn` re-compiles the
   program in the new thread and skips the top-level statements, so pass what it
   needs as arguments. Those and queued values travel as JSON, so the receiver
