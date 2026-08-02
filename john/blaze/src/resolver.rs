@@ -444,7 +444,7 @@ fn collect_expr_names(expr: &Expr, out: &mut Vec<String>) {
         Expr::Yield(value)
         | Expr::YieldFrom(value)
         | Expr::Await(value)
-        | Expr::Spread(value) => collect_expr_names(value, out),
+        | Expr::Spread { value, .. } => collect_expr_names(value, out),
         _ => {}
     }
 }

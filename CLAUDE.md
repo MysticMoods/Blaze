@@ -651,6 +651,14 @@ Four things about it:
 4. **Every arity and argument-type check stands down when a call spreads.**
    Neither the count nor the position of any argument is known, so checking
    either would report correct programs.
+5. **`f(**d)` is `Args::SpreadMap`, and its keyword *names* come from the dict
+   at run time** — so they cannot come from the instruction, which is where
+   every other call's names live. The dict is popped above the literal keyword
+   values, its entries are appended in sorted key order (a `HashMap` has no
+   order, and a call's behaviour must not depend on one), and a name already
+   given literally is an error rather than a silent overwrite. A `**d` is
+   required to be the **last** argument written, because it contributes to the
+   keyword set whatever follows it.
 
 ### The class model in the typechecker
 
@@ -693,7 +701,7 @@ re-implementing C3: the two differ only in which of several *equally named*
 members wins, and a slightly wrong type in a warning is cheaper than a second MRO
 drifting from the real one in `vm.rs`.
 
-The 13 standard-library modules in `src/bl/` are the regression corpus — they are
+The 21 standard-library modules in `src/bl/` are the regression corpus — they are
 class-heavy Blaze written without any of this, and they produce **zero**
 warnings.
 
@@ -1054,10 +1062,31 @@ the VM).
 **Embedded modules are written in Blaze**, in [src/bl/](john/blaze/src/bl/), and
 compiled into the binary with `include_str!`: `collections`, `itertools`,
 `functools`, `statistics`, `textwrap`, `csv`, `urllib`, `io`, `enum`, `copy`,
-`datetime`, `argparse`, and `logging`. None of them touches the OS, and
+`datetime`, `argparse`, `logging`, `bisect`, `heapq`, `operator`, `string`,
+`fractions`, `shlex`, `pprint`, and `unittest`. None of them touches the OS, and
 expressing them in Blaze costs about a fifth of the Rust and makes the language
 exercise itself — `collections` is where classes and the dunder protocol get
-used the way a user would, `itertools` where generators do.
+used the way a user would, `itertools` where generators do, and `fractions`
+where arbitrary-precision integers earn their keep (a denominator can grow
+without bound, so `Fraction(1, 3) * 3` is exactly 1).
+
+Three of the newer ones are worth a note:
+
+- **`operator` has no `attrgetter` or `methodcaller`**, deliberately. Both need
+  a `getattr`, and there is none: the `GetProperty` dispatch runs inside the VM
+  loop and can re-enter to call a `@property`, so it is not a function a builtin
+  can borrow. `itemgetter` works, and an object and a dict share one
+  representation, but offering the attribute forms under CPython's names would
+  miss properties and methods — a half-truth is worse than an absence.
+- **`unittest` registers tests by passing the function**, not by naming methods
+  `test_*`. There is no reflection, so a `TestCase` cannot enumerate its own
+  methods.
+- **`fractions.from_float` is a continued-fraction expansion**, not a
+  Stern-Brocot walk. The walk approaches from one side and, stopped by a
+  denominator limit, returns whatever it had reached — `33/100` for `0.333333`
+  where the answer is `1/3`. Each continued-fraction term jumps a whole run of
+  those steps, and its convergents are the best approximations for their
+  denominator.
 
 They load through **exactly the same path a user's `.bl` module does**
 (`VM::build_module`), so there is no second module system to keep in step.
@@ -1137,9 +1166,12 @@ ones — the whole point of a lock is that another thread can reach it.
 Treat these as pre-existing, not as things you broke:
 
 - The typechecker reports, never blocks: every finding is a warning, so a gap in inference cannot break a working script. It knows class shapes, field types, unions, and optionals, and narrows on `!= nil` and `type(x) == "..."`. It has **no generics**, so a container's element type comes from its literal or its annotation and never from a call; and narrowing sees only the conditions listed above — a helper like `is_present(x)` proves nothing.
-- **`f(*xs)` spreads a computed argument list.** `apply(f, args)` in
-  [callbacks.rs](john/blaze/src/callbacks.rs) predates it and still works — it is
-  what `functools.partial` and `itertools.starmap` are written against.
+- **`f(*xs)` and `f(**d)` both spread**, into any call including constructors and
+  methods, and may be mixed with ordinary and keyword arguments. A `**d` must be
+  written last, since it contributes to the keyword set whatever follows it.
+  `apply(f, args)` in [callbacks.rs](john/blaze/src/callbacks.rs) predates the
+  syntax and still works — it is what `functools.partial` and
+  `itertools.starmap` are written against.
 - `@property`, `@<name>.setter`, `@staticmethod`, and `@classmethod` work on methods;
   a *wrapping* decorator is a hard error there (see above). Decorators on plain and
   nested functions work as before. You cannot add a method to an existing type. Multiple inheritance works via a C3 MRO (`VM::mro`); a cyclic or inconsistent `extends` degrades to a best-effort order instead of erroring as CPython does. `__str__` **nests**: `print([obj])` runs it, because `format_value` takes a callback for objects (`format_with`) and the VM supplies one that re-enters. `__repr__` is preferred when nested and `__str__` at the top level, each falling back to the other — CPython's nested fallback is the default `<object ...>`, but with one dunder for both positions, falling back is the more useful rule.

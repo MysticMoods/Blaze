@@ -1,0 +1,94 @@
+# bisect, heapq, operator, string, fractions.
+
+import bisect
+import heapq
+import operator
+import string
+import fractions
+
+# --- bisect: which side of the equal run ---------------------------------------
+
+xs = [1, 3, 3, 5, 7]
+print(bisect.bisect_left(xs, 3), bisect.bisect_right(xs, 3), bisect.bisect(xs, 4))
+print(bisect.bisect_left(xs, 0), bisect.bisect_right(xs, 9))
+print(bisect.contains(xs, 5), bisect.contains(xs, 6), bisect.index(xs, 7))
+
+sorted_list = [1, 4, 9]
+bisect.insort(sorted_list, 5)
+bisect.insort(sorted_list, 0)
+print(sorted_list)
+
+# Bounds confine the search to a region of a larger list.
+print(bisect.bisect_left([9, 1, 3, 5, 9], 3, 1, 4))
+
+# --- heapq ---------------------------------------------------------------------
+
+heap = []
+for value in [5, 1, 8, 3, 9] { heapq.heappush(heap, value) }
+print(heapq.heappop(heap), heapq.heappop(heap), heapq.heappop(heap))
+
+print(heapq.heapify([5, 2, 8, 1, 9, 3]))
+print(heapq.nsmallest(3, [9, 1, 7, 3, 5]), heapq.nlargest(2, [9, 1, 7, 3, 5]))
+print(heapq.nsmallest(0, [1]), heapq.nlargest(99, [2, 1]))
+print(heapq.merge([1, 4, 9], [2, 3], [], [0]))
+
+# `heappushpop` hands back an item smaller than everything present without
+# disturbing the heap; `heapreplace` always pops first.
+print(heapq.heappushpop([2, 4], 1), heapq.heapreplace([2, 4], 9))
+
+# A tuple of (-priority, item) is how a max-heap is spelled.
+tasks = []
+heapq.heappush(tasks, (-1, "low"))
+heapq.heappush(tasks, (-9, "high"))
+print(heapq.heappop(tasks)[1])
+
+# --- operator ------------------------------------------------------------------
+
+print(reduce(operator.add, [1, 2, 3, 4]))
+print(operator.mul(6, 7), operator.floordiv(7, 2), operator.mod(7, 2), operator.pow(2, 10))
+print(operator.lt(1, 2), operator.ge(2, 2), operator.ne(1, 2))
+print(operator.not_(false), operator.truth(""), operator.contains([1, 2], 2))
+print(operator.abs(-5), operator.neg(3))
+print(operator.and_(6, 3), operator.or_(6, 3), operator.xor(6, 3), operator.lshift(1, 4))
+
+rows = [[2, "b"], [1, "a"], [3, "c"]]
+print(sorted(rows, key=operator.itemgetter(0)))
+print(operator.itemgetter(1, 0)([10, 20]))
+print(list(map(operator.neg, [1, 2, 3])))
+
+# --- string --------------------------------------------------------------------
+
+print(string.ascii_lowercase[0:5], string.ascii_uppercase[0:3])
+print(string.digits, string.octdigits, len(string.punctuation))
+print(string.capwords("  hello   wide world  "))
+print(string.capwords("a-b-c", "-"))
+print(string.only("abc", string.ascii_letters), string.only("ab1", string.ascii_letters))
+print(string.only("", string.digits))
+
+# --- fractions: exact where floats are not ---------------------------------------
+
+third = fractions.Fraction(1, 3)
+sixth = fractions.Fraction(1, 6)
+print(third, sixth)
+print(third + sixth, third - sixth, third * sixth, third / sixth)
+print(third == fractions.Fraction(2, 6), third < sixth, third > sixth)
+
+# The sign is normalized onto the numerator, so these are one value.
+print(fractions.Fraction(4, -8), fractions.Fraction(-4, 8))
+print(fractions.gcd(12, 18), fractions.lcm(4, 6), fractions.gcd(0, 5))
+
+# The point of the module: this is exactly 1, where 1 / 3 * 3 is not.
+print(third * 3, (third * 3) == 1)
+print(third.reciprocal(), third.negated())
+print(fractions.Fraction(7, 2).to_int(), fractions.Fraction(1, 4).to_float())
+
+# Best rational approximation for a bounded denominator.
+print(fractions.from_float(0.333333, 100))
+print(fractions.from_float(3.14159265, 1000))
+print(fractions.from_float(-0.75, 100), fractions.from_float(2.0, 100))
+
+# Arbitrary precision means a denominator can grow without overflowing.
+big = fractions.Fraction(1, 2 ** 70)
+print(big.denominator)
+
+try { fractions.Fraction(1, 0) } catch e { print("caught:", e) }

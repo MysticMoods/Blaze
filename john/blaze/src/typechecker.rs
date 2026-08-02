@@ -297,7 +297,7 @@ fn scan_suspensions(expr: &Expr, found: &mut (bool, bool)) {
         | Expr::Super => {}
         // `f(*await xs)` is legitimate, so the spread's operand is scanned like
         // any other subexpression.
-        Expr::Spread(inner) => go(inner, found),
+        Expr::Spread { value, .. } => go(value, found),
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
             items.iter().for_each(|e| go(e, found))
         }
@@ -1359,8 +1359,8 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         // A spread contributes an unknown number of arguments, so the call it
         // sits in has no arity to check and no argument positions to line types
         // up against. `check_call_arity` skips such calls for that reason.
-        Expr::Spread(inner) => {
-            infer(inner, env, out);
+        Expr::Spread { value, .. } => {
+            infer(value, env, out);
             T::Any
         }
 
@@ -1488,7 +1488,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             // the count nor the position of any argument is known. Every check
             // below is about one or the other, so all of them stand down --
             // guessing here would report correct programs.
-            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread(_)));
+            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread { .. }));
 
             // A class is callable: `Rect(3, 4)` builds one, exactly as
             // `new Rect(3, 4)` does. Its `init` is what the arguments have to fit.
@@ -1567,7 +1567,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                 // Could be imported, so this is not reported.
                 return T::Any;
             }
-            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread(_)));
+            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread { .. }));
             check_construction(class_name, &args, keywords.is_empty() && !spreads, env, out);
             T::Custom(class_name.clone())
         }

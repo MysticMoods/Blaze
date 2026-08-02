@@ -609,28 +609,35 @@ impl NativeVmDef {
         let split = args.len() - names.len();
         let supplied: Vec<Value> = args.split_off(split);
 
-        if let Some(rest) = self.params.last().and_then(|p| p.strip_prefix('*')) {
+        // The variadic marker need not be last. Anything declared after it is
+        // **keyword-only**, exactly as in Python, because a positional argument
+        // in that position would have been swallowed by the vararg instead.
+        // `max(a, b, c)` needs that: without it the second and third operands
+        // would silently bind to `key` and `default`.
+        if let Some(at) = self.params.iter().position(|p| p.starts_with('*')) {
+            let rest = &self.params[at][1..];
             if let Some(name) = names.iter().find(|n| n.as_str() == rest) {
                 return Err(format!(
                     "{}() got an unexpected keyword argument '{}'",
                     self.name, name
                 ));
             }
-            let fixed = self.params.len() - 1;
-            if args.len() < fixed {
-                args.resize(fixed, Value::Nil);
+            if args.len() < at {
+                args.resize(at, Value::Nil);
             }
             // `print(...)` has no fixed parameters at all, and `split_off(0)` would
             // copy the whole vector to hand it back. Taking it is free.
-            let tail = if fixed == 0 {
+            let tail = if at == 0 {
                 std::mem::take(&mut args)
             } else {
-                args.split_off(fixed)
+                args.split_off(at)
             };
             args.push(Value::Tuple(tail));
-            // The fixed parameters may still be filled by keyword.
+            // Everything else may still be filled by keyword: the parameters
+            // ahead of the vararg, and the keyword-only ones behind it.
+            args.resize(self.params.len(), Value::Nil);
             for (name, value) in names.iter().zip(supplied) {
-                let Some(i) = self.params[..fixed].iter().position(|p| *p == name) else {
+                let Some(i) = self.params.iter().position(|p| *p == name) else {
                     return Err(format!(
                         "{}() got an unexpected keyword argument '{}'",
                         self.name, name
@@ -1135,6 +1142,9 @@ pub enum Args {
     Fixed(usize),
     /// A list of the positional arguments sits below this many keyword values.
     Spread(usize),
+    /// As `Spread`, and above the keyword values sits a dict of further keyword
+    /// arguments — `f(**d)`, whose *names* are not known until it runs.
+    SpreadMap(usize),
 }
 
 #[derive(Debug, Clone)]

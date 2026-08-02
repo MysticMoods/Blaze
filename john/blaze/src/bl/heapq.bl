@@ -1,0 +1,147 @@
+# A binary min-heap kept in an ordinary list, as CPython's `heapq` is.
+#
+# The heap is not a type — it is a list obeying the invariant
+# `heap[k] <= heap[2*k+1]` and `heap[k] <= heap[2*k+2]`. That is deliberate and
+# is why `heappop` is O(log n) while the list stays printable, sliceable, and
+# passable to anything that takes a list.
+#
+# For a max-heap or a custom order, push tuples: `(-priority, item)` reverses
+# the comparison, and `(priority, counter, item)` keeps insertion order among
+# equal priorities without ever comparing `item` itself.
+
+# Move the item at `pos` up until its parent is no larger.
+def _sift_up(heap, start, pos) {
+    item = heap[pos]
+    while pos > start {
+        parent = (pos - 1) // 2
+        if item < heap[parent] {
+            heap[pos] = heap[parent]
+            pos = parent
+        } else {
+            break
+        }
+    }
+    heap[pos] = item
+}
+
+# Move the item at `pos` down along the smaller child.
+def _sift_down(heap, pos) {
+    size = len(heap)
+    start = pos
+    item = heap[pos]
+    child = 2 * pos + 1
+    while child < size {
+        right = child + 1
+        if right < size and not (heap[child] < heap[right]) { child = right }
+        heap[pos] = heap[child]
+        pos = child
+        child = 2 * pos + 1
+    }
+    heap[pos] = item
+    # CPython's trick: drop the item to the bottom, then sift it back up. It
+    # halves the comparisons, because on the way down only one child is
+    # inspected per level.
+    _sift_up(heap, start, pos)
+}
+
+# Push `item`, keeping the invariant.
+def heappush(heap, item) {
+    heap.append(item)
+    _sift_up(heap, 0, len(heap) - 1)
+    return heap
+}
+
+# Pop and return the smallest item.
+def heappop(heap) {
+    if len(heap) == 0 { throw "pop from an empty heap" }
+    last = heap.pop()
+    if len(heap) == 0 { return last }
+    smallest = heap[0]
+    heap[0] = last
+    _sift_down(heap, 0)
+    return smallest
+}
+
+# Pop the smallest and push `item`, in one pass. Faster than a pop then a push,
+# and the heap is never empty in between.
+def heapreplace(heap, item) {
+    if len(heap) == 0 { throw "pop from an empty heap" }
+    smallest = heap[0]
+    heap[0] = item
+    _sift_down(heap, 0)
+    return smallest
+}
+
+# Push `item`, then pop the smallest. Note the order differs from
+# `heapreplace`: if `item` is smaller than everything present it comes straight
+# back, and the heap is untouched.
+def heappushpop(heap, item) {
+    if len(heap) > 0 and heap[0] < item {
+        smallest = heap[0]
+        heap[0] = item
+        _sift_down(heap, 0)
+        return smallest
+    }
+    return item
+}
+
+# Rearrange `data` into a heap, in place and in linear time.
+def heapify(data) {
+    # Leaves are already heaps, so only the internal nodes need sifting -- which
+    # is what makes this O(n) rather than n pushes at O(n log n).
+    i = len(data) // 2 - 1
+    while i >= 0 {
+        _sift_down(data, i)
+        i = i - 1
+    }
+    return data
+}
+
+# The `n` smallest items, sorted. Copies, so the input is untouched.
+def nsmallest(n, data) {
+    items = list(data)
+    if n <= 0 { return [] }
+    heapify(items)
+    out = []
+    while len(out) < n and len(items) > 0 {
+        out.append(heappop(items))
+    }
+    return out
+}
+
+# The `n` largest items, in descending order.
+def nlargest(n, data) {
+    items = sorted(list(data))
+    if n <= 0 { return [] }
+    out = []
+    i = len(items) - 1
+    while i >= 0 and len(out) < n {
+        out.append(items[i])
+        i = i - 1
+    }
+    return out
+}
+
+# Merge sorted inputs into one sorted list.
+def merge(*sources) {
+    # A heap of (value, which source, position) keeps the next candidate from
+    # every source, so the cost is log(number of sources) per item rather than
+    # a scan across all of them.
+    heap = []
+    lists = []
+    for source in sources {
+        lists.append(list(source))
+    }
+    for i in range(len(lists)) {
+        if len(lists[i]) > 0 { heappush(heap, (lists[i][0], i, 0)) }
+    }
+    out = []
+    while len(heap) > 0 {
+        entry = heappop(heap)
+        out.append(entry[0])
+        which = entry[1]
+        at = entry[2] + 1
+        if at < len(lists[which]) { heappush(heap, (lists[which][at], which, at)) }
+    }
+    return out
+}

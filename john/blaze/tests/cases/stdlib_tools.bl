@@ -1,0 +1,102 @@
+# shlex, pprint, unittest -- and the call-site spread forms they lean on.
+
+import shlex
+import pprint
+import unittest
+
+# --- shlex: quotes group, `split` does not ---------------------------------------
+
+print(shlex.split("a 'b c' d"))
+print(shlex.split("echo \"hello world\" --flag=1"))
+print(shlex.split("   spaced   out   "))
+print(shlex.split(""))
+
+# Single quotes are literal; double quotes honour a backslash.
+print(shlex.split("'a\\nb'"))
+print(shlex.split("\"a\\\"b\""))
+
+# An empty quoted string is still a field.
+print(shlex.split("a '' b"))
+print(shlex.split("keep # dropped", true))
+
+print(shlex.quote("plain"), shlex.quote("has space"), shlex.quote(""))
+print(shlex.quote("it's"))
+print(shlex.join(["ls", "-l", "my file"]))
+
+# Round trip.
+fields = ["a b", "c'd", "plain"]
+print(shlex.split(shlex.join(fields)) == fields)
+
+try { shlex.split("unbalanced 'quote") } catch e { print("caught:", e) }
+
+# --- pprint: break only what does not fit ----------------------------------------
+
+deep = {"a": [1, 2, 3], "b": {"c": "a fairly long string value here", "d": [4, 5]}}
+print(pprint.pformat(deep, 30))
+print(pprint.pformat([1, 2], 30))
+print(pprint.pformat("just a string", 5))
+print(pprint.pformat([], 1), pprint.pformat({}, 1))
+print(pprint.fits([1, 2], 80), pprint.fits([1, 2], 3))
+
+# --- unittest --------------------------------------------------------------------
+
+suite = unittest.TestSuite("demo")
+
+def arithmetic_holds() {
+    unittest.assert_equal(1 + 1, 2)
+    unittest.assert_not_equal(1, 2)
+    unittest.assert_true(true)
+    unittest.assert_false(false)
+}
+
+def containers_hold() {
+    unittest.assert_in(2, [1, 2, 3])
+    unittest.assert_not_in(9, [1, 2, 3])
+    unittest.assert_nil(nil)
+    unittest.assert_not_nil(0)
+}
+
+def floats_compare_loosely() {
+    unittest.assert_close(0.1 + 0.2, 0.3)
+}
+
+def a_throw_is_caught() {
+    def boom() { throw "kaboom" }
+    error = unittest.assert_throws(boom)
+    unittest.assert_in("kaboom", str(error))
+}
+
+def this_one_fails() {
+    unittest.assert_equal(1 + 1, 3, "arithmetic")
+}
+
+suite.add("arithmetic", arithmetic_holds)
+suite.add("containers", containers_hold)
+suite.add("floats", floats_compare_loosely)
+suite.add("throws", a_throw_is_caught)
+suite.add("failing", this_one_fails)
+print(suite.run())
+print(suite.summary())
+
+# A suite whose tests all pass reports true.
+clean = unittest.TestSuite("clean")
+clean.add("trivial", arithmetic_holds)
+print(clean.run(false), clean.summary())
+
+# --- variadic min/max, and both spread forms -------------------------------------
+
+print(max(3, 9, 4), min(3, 9, 4))
+print(max([3, 9, 4]), min([3, 9, 4]))
+print(max("a", "bb", "c", key=len))
+print(max([], default="none"))
+print(min(2.5, 1))
+
+def describe(name, kind="thing", mood="fine") {
+    return name + " is a " + mood + " " + kind
+}
+print(describe(*["cat"], **{"kind": "animal", "mood": "sleepy"}))
+print(describe(**{"name": "rock"}))
+print(describe("dog", **{"kind": "animal"}))
+
+try { print(describe("a", **{"name": "b"})) } catch e { print("caught:", e) }
+try { print(describe("a", **[1])) } catch e { print("caught:", e) }

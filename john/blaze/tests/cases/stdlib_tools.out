@@ -1,0 +1,43 @@
+["a", "b c", "d"]
+["echo", "hello world", "--flag=1"]
+["spaced", "out"]
+[]
+["a\\nb"]
+["a\"b"]
+["a", "", "b"]
+["keep"]
+plain 'has space' ''
+'it'\''s'
+ls -l 'my file'
+true
+caught: No closing quotation
+{
+  a: [1, 2, 3],
+  b: {
+    c: a fairly long string value here,
+    d: [4, 5]
+  }
+}
+[1, 2]
+just a string
+[] {}
+true false
+  ok   arithmetic
+  ok   containers
+  ok   floats
+  ok   throws
+  FAIL failing -- AssertionFailed: arithmetic: 2 != 3
+5 test(s), 4 passed, 1 failed
+false
+5 test(s), 4 passed, 1 failed
+true 1 test(s), 1 passed, 0 failed
+9 3
+9 3
+bb
+none
+1
+cat is a sleepy animal
+rock is a fine thing
+dog is a fine animal
+caught: describe got multiple values for parameter 'name'
+caught: keyword unpacking expects a dict, got list

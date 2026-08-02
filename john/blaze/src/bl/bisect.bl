@@ -1,0 +1,69 @@
+# Binary search over a sorted list, and insertion that keeps it sorted.
+#
+# Every function takes optional `lo` and `hi` bounds, so a sorted region inside a
+# larger list can be searched without slicing it out.
+#
+# The two halves of the module answer different questions about equal elements:
+# `bisect_left` returns the position *before* any equal entries and
+# `bisect_right` the position after, which is what makes `insort_left` stable
+# with respect to items that compare equal.
+
+# Where `value` would go to keep `data` sorted, before any equal entries.
+def bisect_left(data, value, lo=0, hi=nil) {
+    if hi == nil { hi = len(data) }
+    if lo < 0 { throw "lo must not be negative" }
+    while lo < hi {
+        # The midpoint is computed with `//` so a long list cannot land on a
+        # float index.
+        mid = (lo + hi) // 2
+        if data[mid] < value { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
+
+# Where `value` would go, after any equal entries.
+def bisect_right(data, value, lo=0, hi=nil) {
+    if hi == nil { hi = len(data) }
+    if lo < 0 { throw "lo must not be negative" }
+    while lo < hi {
+        mid = (lo + hi) // 2
+        if value < data[mid] { hi = mid } else { lo = mid + 1 }
+    }
+    return lo
+}
+
+# CPython's alias: plain `bisect` is the right-hand form.
+def bisect(data, value, lo=0, hi=nil) {
+    return bisect_right(data, value, lo, hi)
+}
+
+# Insert in place, before any equal entries.
+def insort_left(data, value, lo=0, hi=nil) {
+    data.insert(bisect_left(data, value, lo, hi), value)
+    return data
+}
+
+# Insert in place, after any equal entries.
+def insort_right(data, value, lo=0, hi=nil) {
+    data.insert(bisect_right(data, value, lo, hi), value)
+    return data
+}
+
+def insort(data, value, lo=0, hi=nil) {
+    return insort_right(data, value, lo, hi)
+}
+
+# True when `value` is present. A membership test in log time, which `in` cannot
+# do because it does not know the list is sorted.
+def contains(data, value) {
+    i = bisect_left(data, value)
+    return i < len(data) and data[i] == value
+}
+
+# Index of the first entry equal to `value`, or -1. Distinct from `list.index`
+# in the same way `contains` is distinct from `in`.
+def index(data, value) {
+    i = bisect_left(data, value)
+    if i < len(data) and data[i] == value { return i }
+    return -1
+}

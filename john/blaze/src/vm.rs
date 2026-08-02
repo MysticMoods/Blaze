@@ -1345,21 +1345,50 @@ impl VM {
                         Instruction::CallDynamic(how, ref kw_names) => {
                             let callee = self.stack.pop().ok_or("Stack underflow")?;
 
+                            // `f(**d)` names its keywords at run time, so they
+                            // cannot come from the instruction. This holds them
+                            // for as long as `kw` borrows them.
+                            let mut runtime_kw: Option<Vec<String>> = None;
+
+                            // The dict sits above the keyword values, so it comes
+                            // off first.
+                            let mut extra: Vec<(String, Value)> = Vec::new();
+                            if let Args::SpreadMap(_) = how {
+                                let packed = self.stack.pop().ok_or("Stack underflow")?;
+                                let Value::Dict(map) = packed else {
+                                    return Err(format!(
+                                        "keyword unpacking expects a dict, got {}",
+                                        type_name(&packed)
+                                    ));
+                                };
+                                let borrowed = map.borrow();
+                                let mut pairs: Vec<(&Key, &Value)> = borrowed.iter().collect();
+                                // Sorted, so a call's behaviour does not depend on
+                                // a HashMap's iteration order.
+                                pairs.sort_by(|a, b| a.0.cmp(b.0));
+                                for (key, value) in pairs {
+                                    let Key::Str(name) = key else {
+                                        return Err(format!(
+                                            "keywords must be strings, got {:?}",
+                                            key
+                                        ));
+                                    };
+                                    extra.push((name.clone(), value.clone()));
+                                }
+                            }
+
                             let mut args = Vec::new();
                             let keyword_count = match how {
-                                Args::Fixed(n) => n,
-                                Args::Spread(n) => n,
+                                Args::Fixed(n) | Args::Spread(n) | Args::SpreadMap(n) => n,
                             };
                             for _ in 0..keyword_count {
                                 args.push(self.stack.pop().ok_or("Stack underflow")?);
                             }
-                            if let Args::Fixed(_) = how {
-                                args.reverse();
-                            } else {
+                            args.reverse();
+                            if !matches!(how, Args::Fixed(_)) {
                                 // The positional arguments were gathered into one
                                 // list, because `f(*xs)` cannot know how many
                                 // there are until `xs` exists.
-                                args.reverse();
                                 let packed = self.stack.pop().ok_or("Stack underflow")?;
                                 let Value::List(items) = packed else {
                                     return Err(format!(
@@ -1371,7 +1400,26 @@ impl VM {
                                 positional.append(&mut args);
                                 args = positional;
                             }
-                            let kw: Option<&[String]> = kw_names.as_ref().map(|n| n.as_slice());
+
+                            if !extra.is_empty() {
+                                let mut names: Vec<String> =
+                                    kw_names.as_ref().map(|n| (**n).clone()).unwrap_or_default();
+                                for (name, value) in extra {
+                                    if names.contains(&name) {
+                                        return Err(format!(
+                                            "got multiple values for keyword argument '{}'",
+                                            name
+                                        ));
+                                    }
+                                    names.push(name);
+                                    args.push(value);
+                                }
+                                runtime_kw = Some(names);
+                            }
+                            let kw: Option<&[String]> = match &runtime_kw {
+                                Some(names) => Some(names.as_slice()),
+                                None => kw_names.as_ref().map(|n| n.as_slice()),
+                            };
 
                             match callee {
                                 Value::NativeFunction(func) => {

@@ -1,0 +1,146 @@
+# A small xUnit-style test framework.
+#
+# `blaze test` runs whole script files and calls a file that printed nothing
+# unusual a pass. That is enough for the interpreter's own suite and too coarse
+# for a program's: it cannot say *which* assertion failed, cannot keep going
+# after the first failure, and cannot report a count.
+#
+# The one structural difference from CPython's: there is no reflection, so a
+# `TestCase` cannot discover its own `test_*` methods. Tests are registered by
+# passing the function to `add`, which is why `TestSuite` here takes functions
+# rather than classes.
+
+class AssertionFailed {
+    def init(self, message) {
+        self.message = message
+        self.kind = "AssertionFailed"
+    }
+
+    def __str__(self) { return "AssertionFailed: " + self.message }
+}
+
+def fail(message) {
+    throw AssertionFailed(message)
+}
+
+def assert_true(value, message="") {
+    if not value {
+        fail(_with(message, "expected a true value, got " + str(value)))
+    }
+}
+
+def assert_false(value, message="") {
+    if value {
+        fail(_with(message, "expected a false value, got " + str(value)))
+    }
+}
+
+def assert_equal(actual, expected, message="") {
+    if not (actual == expected) {
+        fail(_with(message, str(actual) + " != " + str(expected)))
+    }
+}
+
+def assert_not_equal(actual, expected, message="") {
+    if actual == expected {
+        fail(_with(message, str(actual) + " == " + str(expected)))
+    }
+}
+
+def assert_in(item, container, message="") {
+    if not (item in container) {
+        fail(_with(message, str(item) + " not in " + str(container)))
+    }
+}
+
+def assert_not_in(item, container, message="") {
+    if item in container {
+        fail(_with(message, str(item) + " unexpectedly in " + str(container)))
+    }
+}
+
+def assert_nil(value, message="") {
+    if value != nil {
+        fail(_with(message, "expected nil, got " + str(value)))
+    }
+}
+
+def assert_not_nil(value, message="") {
+    if value == nil {
+        fail(_with(message, "expected a value, got nil"))
+    }
+}
+
+# Within `tolerance`, for floats -- exact equality on a computed float is
+# almost always the wrong test.
+def assert_close(actual, expected, tolerance=0.000001, message="") {
+    gap = actual - expected
+    if gap < 0 { gap = -gap }
+    if gap > tolerance {
+        fail(_with(message, str(actual) + " is not within " + str(tolerance) + " of " + str(expected)))
+    }
+}
+
+# Run `body` and require that it throws. Returns what was thrown, so the caller
+# can inspect it.
+def assert_throws(body, message="") {
+    try {
+        body()
+    } catch e {
+        return e
+    }
+    fail(_with(message, "expected a throw, but nothing was thrown"))
+}
+
+def _with(message, detail) {
+    if message == "" { return detail }
+    return message + ": " + detail
+}
+
+# A collection of named tests, run together with a report at the end.
+class TestSuite {
+    def init(self, name="tests") {
+        self.name = name
+        self.tests = []
+        self.failures = []
+        self.passed = 0
+    }
+
+    # Register a test. `body` takes no arguments and throws to fail.
+    def add(self, name, body) {
+        self.tests.append((name, body))
+        return self
+    }
+
+    # Run every test, printing one line each. Returns true when all passed, so
+    # a script can end with `sys.exit(0 if suite.run() else 1)`.
+    def run(self, verbose=true) {
+        self.failures = []
+        self.passed = 0
+        for entry in self.tests {
+            name = entry[0]
+            body = entry[1]
+            try {
+                body()
+                self.passed = self.passed + 1
+                if verbose { print("  ok   " + name) }
+            } catch e {
+                # A failed assertion and an unexpected error are both failures;
+                # only the wording differs, and `str` already knows which.
+                self.failures.append((name, str(e)))
+                if verbose { print("  FAIL " + name + " -- " + str(e)) }
+            }
+        }
+        if verbose { print(self.summary()) }
+        return len(self.failures) == 0
+    }
+
+    def summary(self) {
+        total = self.passed + len(self.failures)
+        line = str(total) + " test(s), " + str(self.passed) + " passed"
+        if len(self.failures) > 0 {
+            return line + ", " + str(len(self.failures)) + " failed"
+        }
+        return line + ", 0 failed"
+    }
+}

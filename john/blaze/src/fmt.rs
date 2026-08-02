@@ -477,7 +477,10 @@ fn brace_is_literal(prev: Option<&Token>, stack: &[Delim]) -> bool {
 fn is_prefix_use(t: &Token, after_a_value: bool) -> bool {
     match t {
         Token::Tilde => true,
-        Token::Minus | Token::Multiply => !after_a_value,
+        // `*` and `**` are binary between two values (`a * b`, `2 ** 3`) and
+        // prefixes where no value precedes them (`*args`, `f(**opts)`). Position
+        // is the only thing that tells them apart, exactly as in Python.
+        Token::Minus | Token::Multiply | Token::Power => !after_a_value,
         _ => false,
     }
 }
@@ -730,6 +733,23 @@ mod tests {
         // Already tight? Left tight -- the formatter does not add the space.
         assert_eq!(fmt("def typed(who(str)) { return who }"),
                    "def typed(who(str)) { return who }\n");
+    }
+
+    /// `**` is exponentiation between two values and a keyword spread where no
+    /// value precedes it. Nothing but position distinguishes them.
+    #[test]
+    fn a_double_star_is_a_prefix_only_where_no_value_precedes_it() {
+        assert_eq!(fmt("f(**opts)"), "f(**opts)
+");
+        assert_eq!(fmt("f(a, **opts)"), "f(a, **opts)
+");
+        assert_eq!(fmt("x = 2 ** 3"), "x = 2 ** 3
+");
+        assert_eq!(fmt("x = 2**3"), "x = 2 ** 3
+");
+        // Both spreads in one call, neither spaced.
+        assert_eq!(fmt("f(*xs, **opts)"), "f(*xs, **opts)
+");
     }
 
     /// An optional or a union is still a type, so the annotation rule has to see

@@ -26,8 +26,12 @@
 //! depends on, and the two have to coexist: `map(f, a, b)` is variadic while
 //! `sorted(xs, key=f)` still binds by name.
 //!
-//! **One deliberate divergence remains:** `min`/`max` take an iterable rather than
-//! CPython's alternative `max(a, b, c)` spelling — which they never accepted.
+//! `min`/`max` accept both of CPython's spellings — one iterable, or two or more
+//! values compared against each other. That is what made the variadic marker
+//! general: `key` and `default` have to be **keyword-only**, or the second and
+//! third operands of `max(a, b, c)` would bind to them instead. `bind` therefore
+//! allows `*rest` anywhere in the list and treats everything after it as
+//! keyword-only, exactly as Python does.
 //!
 //! `reduce` is a global here rather than living in `functools`, because Blaze has
 //! no `functools` module to put it in.
@@ -191,14 +195,27 @@ pub static SORT: NativeVmDef = NativeVmDef {
 
 /// `min` and `max` share everything but a direction.
 fn extremum(vm: &mut VM, args: Vec<Value>, want_max: bool, who: &str) -> Result<Value, String> {
-    let items = items_of(vm, &args[0], who)?;
+    // Two calls in one, as in CPython: a single iterable, or two or more values
+    // compared against each other. `max([1, 2])` is 2 and `max(1, 2)` is also 2,
+    // and `max([1, 2], [3])` compares the two *lists*.
+    let more = match &args[1] {
+        Value::Tuple(rest) => rest.clone(),
+        _ => Vec::new(),
+    };
+    let items = if more.is_empty() {
+        items_of(vm, &args[0], who)?
+    } else {
+        let mut all = vec![args[0].clone()];
+        all.extend(more);
+        all
+    };
     if items.is_empty() {
-        return match optional(&args[2]) {
+        return match optional(&args[3]) {
             Some(d) => Ok(d.clone()),
             None => Err(format!("{}() of an empty sequence", who)),
         };
     }
-    let keys = key_all(vm, &items, optional(&args[1]))?;
+    let keys = key_all(vm, &items, optional(&args[2]))?;
     let mut best = 0;
     for i in 1..items.len() {
         let ord = compare_values(&keys[i], &keys[best], who)?;
@@ -213,13 +230,13 @@ fn extremum(vm: &mut VM, args: Vec<Value>, want_max: bool, who: &str) -> Result<
 
 pub static MIN: NativeVmDef = NativeVmDef {
     name: "min",
-    params: &["iterable", "key", "default"],
+    params: &["iterable", "*rest", "key", "default"],
     func: |vm, args| extremum(vm, args, false, "min"),
 };
 
 pub static MAX: NativeVmDef = NativeVmDef {
     name: "max",
-    params: &["iterable", "key", "default"],
+    params: &["iterable", "*rest", "key", "default"],
     func: |vm, args| extremum(vm, args, true, "max"),
 };
 

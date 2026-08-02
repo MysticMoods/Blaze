@@ -1,0 +1,103 @@
+# The operators as functions, so they can be passed to `map`, `reduce`, `sorted`
+# and friends.
+#
+# `reduce(add, xs)` is the whole reason this exists: an operator is syntax and
+# cannot be passed around, so every one of them needs a function that spells it.
+#
+# Names follow CPython, including the trailing underscores on `not_`, `and_`,
+# `or_`, and `is_`, which avoid the keywords of the same name -- and here they
+# are not merely convention: `and`, `or`, `not`, and `is` are Blaze keywords too,
+# so the bare spellings would not parse.
+
+# --- arithmetic ---------------------------------------------------------------
+
+def add(a, b) { return a + b }
+def sub(a, b) { return a - b }
+def mul(a, b) { return a * b }
+def truediv(a, b) { return a / b }
+def floordiv(a, b) { return a // b }
+def mod(a, b) { return a % b }
+def pow(a, b) { return a ** b }
+def neg(a) { return -a }
+def pos(a) { return a }
+def abs(a) {
+    if a < 0 { return -a }
+    return a
+}
+
+# --- comparison ---------------------------------------------------------------
+
+def eq(a, b) { return a == b }
+def ne(a, b) { return a != b }
+def lt(a, b) { return a < b }
+def le(a, b) { return a <= b }
+def gt(a, b) { return a > b }
+def ge(a, b) { return a >= b }
+def is_(a, b) { return a is b }
+def is_not(a, b) { return a is not b }
+
+# --- logical ------------------------------------------------------------------
+
+# Note these do **not** short-circuit: both operands are already evaluated by the
+# time the call happens. That is true of CPython's too, and is the reason the
+# syntax cannot be replaced by these functions in general.
+def not_(a) { return not a }
+def truth(a) { return bool(a) }
+
+# --- bitwise ------------------------------------------------------------------
+
+def and_(a, b) { return a & b }
+def or_(a, b) { return a | b }
+def xor(a, b) { return a ^ b }
+def invert(a) { return ~a }
+def lshift(a, b) { return a << b }
+def rshift(a, b) { return a >> b }
+
+# --- sequences ----------------------------------------------------------------
+
+def concat(a, b) { return a + b }
+def contains(container, item) { return item in container }
+def countOf(container, item) { return container.count(item) }
+def indexOf(container, item) { return container.index(item) }
+def getitem(container, key) { return container[key] }
+
+def setitem(container, key, value) {
+    container[key] = value
+    return container
+}
+
+def delitem(container, key) {
+    del container[key]
+    return container
+}
+
+def length_hint(container, default=0) {
+    try { return len(container) } catch e { return default }
+}
+
+# --- the getters --------------------------------------------------------------
+
+# `itemgetter(1)` is a function that reads index 1. With several indices it
+# reads a tuple of them, which is what makes it useful as a `sorted` key:
+# `sorted(rows, key=itemgetter(2, 0))`.
+def itemgetter(*keys) {
+    if len(keys) == 0 { throw "itemgetter expects at least one index" }
+    if len(keys) == 1 {
+        only = keys[0]
+        def one(obj) { return obj[only] }
+        return one
+    }
+    wanted = list(keys)
+    def several(obj) {
+        out = []
+        for key in wanted { out.append(obj[key]) }
+        return tuple(out)
+    }
+    return several
+}
+
+# `attrgetter` and `methodcaller` are deliberately absent: both need a
+# `getattr`, and Blaze has no way to reach a property by computed name. Reading
+# a field of a plain object works through `itemgetter` -- an object and a dict
+# share one representation -- but that misses `@property` and methods, so
+# offering it under CPython's name would be a half-truth.

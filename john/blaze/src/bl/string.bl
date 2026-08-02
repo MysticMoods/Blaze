@@ -1,0 +1,40 @@
+# The character-class constants, and the few helpers that go with them.
+#
+# ASCII only, as CPython's are. `ascii_letters` is not `str.isalpha()`: the
+# constants name a fixed set of characters, so they behave the same whatever
+# the text contains.
+
+ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
+ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+ascii_letters = ascii_lowercase + ascii_uppercase
+digits = "0123456789"
+hexdigits = "0123456789abcdefABCDEF"
+octdigits = "01234567"
+punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+whitespace = " \t\n\r"
+printable = digits + ascii_letters + punctuation + whitespace
+
+# Capitalize each word, collapsing runs of whitespace to a single separator.
+# CPython's `string.capwords` does exactly this, and the collapsing is the part
+# people are surprised by.
+def capwords(text, sep=nil) {
+    if sep == nil {
+        words = text.split()
+        out = []
+        for word in words { out.append(word.capitalize()) }
+        return " ".join(out)
+    }
+    parts = text.split(sep)
+    out = []
+    for part in parts { out.append(part.capitalize()) }
+    return sep.join(out)
+}
+
+# Whether every character of `text` is drawn from `allowed`. Empty text is
+# vacuously true, matching how `all` treats an empty sequence.
+def only(text, allowed) {
+    for ch in text {
+        if not (ch in allowed) { return false }
+    }
+    return true
+}

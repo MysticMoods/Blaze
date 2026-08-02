@@ -1618,8 +1618,8 @@ pub fn compile_expr(
         // else it is unreachable, and an `unreachable!` would abort the process
         // rather than report — so it pushes nil and says nothing, matching how
         // every other impossible shape is handled.
-        Expr::Spread(inner) => {
-            compile_expr(inner, program, spans, current_span, scope, pending);
+        Expr::Spread { value, .. } => {
+            compile_expr(value, program, spans, current_span, scope, pending);
         }
         Expr::Variable(name) => {
             program.push(scope.load(name));
@@ -1846,17 +1846,26 @@ pub fn compile_expr(
             // `P(*args)` already uses. `Instantiate` bakes its operand count into
             // the instruction, and both routes converge on `new_instance`, so
             // this costs a global load and changes nothing about the result.
-            if arguments.iter().any(|a| matches!(a, Expr::Spread(_))) {
+            if arguments.iter().any(|a| matches!(a, Expr::Spread { .. })) {
+                let kw_map = arguments.iter().find_map(|a| match a {
+                    Expr::Spread { value, map: true } => Some(value),
+                    _ => None,
+                });
                 compile_spread_arguments(arguments, program, spans, current_span, scope, pending);
                 for (_, value) in keywords {
                     compile_expr(value, program, spans, current_span, scope, pending);
                 }
+                if let Some(map) = kw_map {
+                    compile_expr(map, program, spans, current_span, scope, pending);
+                }
                 program.push(scope.load(class_name));
                 spans.push(current_span.clone());
-                program.push(Instruction::CallDynamic(
-                    Args::Spread(keywords.len()),
-                    keyword_names(keywords),
-                ));
+                let how = if kw_map.is_some() {
+                    Args::SpreadMap(keywords.len())
+                } else {
+                    Args::Spread(keywords.len())
+                };
+                program.push(Instruction::CallDynamic(how, keyword_names(keywords)));
                 spans.push(current_span.clone());
                 return;
             }
@@ -1944,7 +1953,15 @@ pub fn compile_expr(
             // need no help from the compiler: they reach the VM themselves, so
             // `__str__` works on a nested object and through `map(str, xs)` too.
 
-            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread(_)));
+            let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread { .. }));
+            // The parser guarantees `**d` is written last, so there is at most
+            // one and it is the final argument.
+            let kw_map = arguments
+                .iter()
+                .find_map(|a| match a {
+                    Expr::Spread { value, map: true } => Some(value),
+                    _ => None,
+                });
 
             // Positional operands first, then the named ones in source order —
             // `keyword_names` labels exactly that trailing run.
@@ -1958,10 +1975,14 @@ pub fn compile_expr(
             for (_, value) in keywords {
                 compile_expr(value, program, spans, current_span, scope, pending);
             }
-            let how = if spreads {
-                Args::Spread(keywords.len())
-            } else {
-                Args::Fixed(arguments.len() + keywords.len())
+            // Pushed above the literal keyword values, so the VM pops it first.
+            if let Some(map) = kw_map {
+                compile_expr(map, program, spans, current_span, scope, pending);
+            }
+            let how = match (spreads, kw_map.is_some()) {
+                (_, true) => Args::SpreadMap(keywords.len()),
+                (true, false) => Args::Spread(keywords.len()),
+                (false, false) => Args::Fixed(arguments.len() + keywords.len()),
             };
 
             if builtin == Some("len") && arguments.len() == 1 && !spreads {
@@ -2017,7 +2038,9 @@ fn compile_spread_arguments(
 
     for arg in arguments {
         match arg {
-            Expr::Spread(inner) => {
+            // `**d` is compiled by the caller, after the keyword values.
+            Expr::Spread { map: true, .. } => {}
+            Expr::Spread { value: inner, map: false } => {
                 flush(&mut run, &mut segments, program, spans, current_span);
                 compile_expr(inner, program, spans, current_span, scope, pending);
                 program.push(Instruction::ToList);

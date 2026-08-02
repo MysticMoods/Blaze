@@ -1,0 +1,94 @@
+# Splitting and quoting text the way a POSIX shell does.
+#
+# `"a 'b c' d".split()` gives four fields; this gives three, because the quotes
+# group `b c` into one. That is the whole point -- any time a command line, a
+# config value, or a search query is parsed, plain `split` gets quoted text
+# wrong.
+
+# Split `text` into fields, honouring quotes and backslash escapes.
+#
+# Inside double quotes a backslash escapes the next character; inside single
+# quotes nothing does, which is POSIX's rule and the reason `'\n'` and `"\n"`
+# differ in a shell.
+def split(text, comments=false) {
+    fields = []
+    current = ""
+    started = false
+    quote = ""
+    escaped = false
+
+    for ch in text {
+        if escaped {
+            current = current + ch
+            escaped = false
+            started = true
+        } else {
+            if quote == "'" {
+                # Single quotes are literal all the way to the closing quote.
+                if ch == "'" { quote = "" } else { current = current + ch }
+            } else {
+                if quote == "\"" {
+                    if ch == "\\" {
+                        escaped = true
+                    } else {
+                        if ch == "\"" { quote = "" } else { current = current + ch }
+                    }
+                } else {
+                    if ch == "\\" {
+                        escaped = true
+                        started = true
+                    } else {
+                        if ch == "'" or ch == "\"" {
+                            quote = ch
+                            # An empty quoted string is still a field, so the
+                            # quote itself is what marks the field as begun.
+                            started = true
+                        } else {
+                            if comments and ch == "#" { break }
+                            if ch == " " or ch == "\t" or ch == "\n" or ch == "\r" {
+                                if started {
+                                    fields.append(current)
+                                    current = ""
+                                    started = false
+                                }
+                            } else {
+                                current = current + ch
+                                started = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if quote != "" { throw "No closing quotation" }
+    if escaped { throw "No escaped character" }
+    if started { fields.append(current) }
+    return fields
+}
+
+# Characters that mean something to a shell, and so force quoting.
+_UNSAFE = " \t\n\r\"'\\$`<>|;&(){}[]*?!~#="
+
+# Quote `text` so a shell would read it back as one literal field.
+#
+# Single quotes, because they suppress every kind of expansion. The one
+# character they cannot contain is a single quote, which is why an embedded one
+# is spelled by closing, escaping, and reopening.
+def quote(text) {
+    if text == "" { return "''" }
+    needs = false
+    for ch in text {
+        if ch in _UNSAFE { needs = true }
+    }
+    if not needs { return text }
+    return "'" + text.replace("'", "'\\''") + "'"
+}
+
+# Quote each field and join with spaces -- the inverse of `split`.
+def join(fields) {
+    out = []
+    for field in fields { out.append(quote(field)) }
+    return " ".join(out)
+}

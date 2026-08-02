@@ -3,10 +3,10 @@
 A scripting language with Python's syntax, implemented in Rust.
 
 Blaze compiles to bytecode and runs on a stack VM, with a second backend that
-transpiles to C. It ships with a twenty-eight module standard library —
-regex, collections, itertools, datetime, csv, argparse, logging, filesystem,
-JSON, HTTP, sockets, SQLite, crypto, threads, and C FFI — plus a small GUI
-editor. Half of those modules are written in Blaze itself.
+transpiles to C. It ships with a thirty-six module standard library —
+regex, collections, itertools, heapq, fractions, datetime, csv, argparse,
+logging, filesystem, JSON, HTTP, sockets, SQLite, crypto, threads, and C FFI —
+plus a small GUI editor. Most of those modules are written in Blaze itself.
 
 > **Status: early alpha.** Blaze is usable for small scripts, but the language has
 > significant gaps — see [Known limitations](#known-limitations). Semantics may
@@ -513,7 +513,7 @@ Free functions: `print`, `input`, `len`, `range`, `str`, `int`, `float`, `bool`,
 
 ### Standard library
 
-Twenty-eight modules, in two kinds. **Native** ones are Rust, for anything that
+Thirty-six modules, in two kinds. **Native** ones are Rust, for anything that
 touches the OS; **embedded** ones are written in Blaze and compiled into the
 binary, for anything that is pure logic. Both are imported the same way and you
 cannot tell them apart from a script.
@@ -537,12 +537,21 @@ cannot tell them apart from a script.
 | `thread` | spawn with arguments, join, locks, queues |
 | `net` | HTTP with methods/headers/status, TCP client **and server** |
 | `enum`, `io`, `copy` | named constants and bit flags; StringIO; deepcopy |
+| `heapq` | a binary min-heap in a plain list: push/pop/replace, heapify, merge, nlargest/nsmallest |
+| `bisect` | binary search and sorted insertion, with `lo`/`hi` bounds |
+| `fractions` | exact rationals over arbitrary-precision integers; best approximation of a float |
+| `operator` | the operators as functions, plus `itemgetter` |
+| `string` | the ASCII character classes, `capwords` |
+| `shlex` | shell-style splitting and quoting — quotes group where `split` does not |
+| `pprint` | nested data across lines, broken only where it does not fit |
+| `unittest` | assertions and a suite that keeps going after a failure and reports a count |
 | `sys`, `time`, `random`, `json` | argv/env/exit; UTC clock; seedable RNG; parse/stringify |
 | `sqlite`, `ffi`, `process`, `aio`, `tkinter` | database, C calls, subprocesses, event loop, Windows GUI |
 
 Still missing: a **bytes type** (so `str.encode`, `struct`, and binary protocols
-are out of reach), an exception hierarchy, `dataclasses`, and TLS for raw
-sockets. `time` and `datetime` are UTC-only.
+are out of reach), an exception hierarchy, `getattr` (and so `operator.attrgetter`
+and `methodcaller`), `dataclasses`, and TLS for raw sockets. `time` and
+`datetime` are UTC-only.
 
 Modules written in Blaze live in [blaze/src/bl/](blaze/src/bl/) and are worth
 reading if you want to see what the language looks like in anger.
@@ -695,10 +704,9 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   works around it: `str.encode` is the one missing `str` method, `crypto` speaks
   hex and base64 instead of digests, and `fs.read_bytes` hands back a list of
   integers. This is the largest remaining hole.
-- **`f(*xs)` works, but not `f(**kwargs)`.** A computed *positional* list can be
-  spread into any call, including constructors and methods, and it may be mixed
-  with ordinary and keyword arguments. There is no equivalent for spreading a
-  dict into keyword arguments. (`apply(f, args)` predates the syntax and still
+- **Both spread forms work: `f(*xs)` and `f(**d)`.** Either can go into any call,
+  including constructors and methods, mixed with ordinary and keyword arguments.
+  A `**d` must be written last. (`apply(f, args)` predates the syntax and still
   works.)
 - **A thread sees none of the caller's state.** `thread.spawn` re-compiles the
   program in the new thread and skips the top-level statements, so pass what it

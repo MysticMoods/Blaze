@@ -1,0 +1,54 @@
+# Rendering nested data across several lines, so a deep structure can be read.
+#
+# `print` puts a whole structure on one line, which stops being legible at about
+# two levels. This breaks a container across lines *only when it does not fit*,
+# so small pieces stay compact and the shape of the large ones is visible.
+
+# The rendered form of `value`, wrapped to `width`.
+def pformat(value, width=80, indent=2) {
+    return _render(value, width, indent, 0)
+}
+
+# Print the rendered form.
+def pprint(value, width=80, indent=2) {
+    print(pformat(value, width, indent))
+}
+
+def _render(value, width, indent, depth) {
+    flat = str(value)
+    kind = type(value)
+    # A leaf, or something already short enough, is left alone. `depth * indent`
+    # is charged against the budget because that much is already spent on the
+    # left margin.
+    if not (kind == "list" or kind == "dict" or kind == "tuple" or kind == "set") {
+        return flat
+    }
+    if len(flat) + depth * indent <= width { return flat }
+    if len(value) == 0 { return flat }
+
+    pad = " " * ((depth + 1) * indent)
+    closing = " " * (depth * indent)
+
+    if kind == "dict" {
+        parts = []
+        for key in sorted(value.keys()) {
+            rendered = _render(value[key], width, indent, depth + 1)
+            parts.append(pad + str(key) + ": " + rendered)
+        }
+        return "{\n" + ",\n".join(parts) + "\n" + closing + "}"
+    }
+
+    parts = []
+    for item in value {
+        parts.append(pad + _render(item, width, indent, depth + 1))
+    }
+    if kind == "list" { return "[\n" + ",\n".join(parts) + "\n" + closing + "]" }
+    if kind == "tuple" { return "(\n" + ",\n".join(parts) + "\n" + closing + ")" }
+    return "{\n" + ",\n".join(parts) + "\n" + closing + "}"
+}
+
+# `true` when the value renders on one line at this width -- the test `pformat`
+# itself uses, exposed because callers often want to decide for themselves.
+def fits(value, width=80) {
+    return len(str(value)) <= width
+}

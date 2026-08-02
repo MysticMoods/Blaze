@@ -1,0 +1,171 @@
+# Exact rational arithmetic.
+#
+# Worth having in Blaze specifically: integers promote to arbitrary precision
+# rather than overflowing, so a numerator and denominator can grow without
+# bound and `Fraction(1, 3) * 3` is exactly 1 where `1 / 3 * 3` is not.
+#
+# Every Fraction is kept in lowest terms with a positive denominator, and that
+# invariant is what lets `==` compare the two fields directly instead of
+# cross-multiplying.
+
+def gcd(a, b) {
+    if a < 0 { a = -a }
+    if b < 0 { b = -b }
+    while b != 0 {
+        both = [b, a % b]
+        a = both[0]
+        b = both[1]
+    }
+    return a
+}
+
+def lcm(a, b) {
+    if a == 0 or b == 0 { return 0 }
+    product = a * b
+    if product < 0 { product = -product }
+    return product // gcd(a, b)
+}
+
+class Fraction {
+    def init(self, numerator=0, denominator=1) {
+        if denominator == 0 { throw "Fraction with a zero denominator" }
+        # The sign lives on the numerator, so `-1/2` and `1/-2` are one value.
+        if denominator < 0 {
+            numerator = -numerator
+            denominator = -denominator
+        }
+        divisor = gcd(numerator, denominator)
+        if divisor == 0 { divisor = 1 }
+        self.numerator = numerator // divisor
+        self.denominator = denominator // divisor
+    }
+
+    def __str__(self) {
+        if self.denominator == 1 { return str(self.numerator) }
+        return str(self.numerator) + "/" + str(self.denominator)
+    }
+
+    def __repr__(self) {
+        return "Fraction(" + str(self.numerator) + ", " + str(self.denominator) + ")"
+    }
+
+    def __add__(self, other) {
+        other = _coerce(other)
+        return Fraction(
+            self.numerator * other.denominator + other.numerator * self.denominator,
+            self.denominator * other.denominator
+        )
+    }
+
+    def __sub__(self, other) {
+        other = _coerce(other)
+        return Fraction(
+            self.numerator * other.denominator - other.numerator * self.denominator,
+            self.denominator * other.denominator
+        )
+    }
+
+    def __mul__(self, other) {
+        other = _coerce(other)
+        return Fraction(
+            self.numerator * other.numerator,
+            self.denominator * other.denominator
+        )
+    }
+
+    def __div__(self, other) {
+        other = _coerce(other)
+        if other.numerator == 0 { throw "division by zero" }
+        return Fraction(
+            self.numerator * other.denominator,
+            self.denominator * other.numerator
+        )
+    }
+
+    def __eq__(self, other) {
+        other = _coerce(other)
+        # Both are in lowest terms, so equal values have identical fields.
+        return self.numerator == other.numerator and self.denominator == other.denominator
+    }
+
+    def __lt__(self, other) {
+        other = _coerce(other)
+        # Denominators are positive, so cross-multiplying cannot flip the
+        # comparison the way it would if either could be negative.
+        return self.numerator * other.denominator < other.numerator * self.denominator
+    }
+
+    def __le__(self, other) {
+        other = _coerce(other)
+        return self.numerator * other.denominator <= other.numerator * self.denominator
+    }
+
+    # The reciprocal. Named as CPython 3.11's `Fraction` does.
+    def reciprocal(self) {
+        if self.numerator == 0 { throw "reciprocal of zero" }
+        return Fraction(self.denominator, self.numerator)
+    }
+
+    def negated(self) {
+        return Fraction(-self.numerator, self.denominator)
+    }
+
+    # Truncated toward zero, as `int()` is.
+    def to_int(self) {
+        return self.numerator // self.denominator
+    }
+
+    def to_float(self) {
+        return float(self.numerator) / float(self.denominator)
+    }
+}
+
+# An int is a Fraction over 1; a Fraction is itself.
+def _coerce(value) {
+    if type(value) == "int" { return Fraction(value, 1) }
+    return value
+}
+
+# The closest Fraction to `value` with a denominator no larger than `limit`.
+#
+# This is how a float becomes a readable rational: `from_float(0.333333, 100)`
+# is 1/3, not the exact binary value 6004799503160661/18014398509481984.
+#
+# Continued-fraction expansion, not a Stern-Brocot walk. The walk converges on
+# the target one mediant at a time and so approaches from a single side; run
+# against a denominator limit it stops at whatever it had reached, which for
+# 0.333333 is 33/100 rather than 1/3. Each continued-fraction term jumps a whole
+# run of those steps, and its convergents are provably the best rational
+# approximations for their denominator.
+def from_float(value, limit=1000000) {
+    negative = value < 0
+    if negative { value = -value }
+
+    # The last two convergents, as numerator/denominator pairs.
+    prev_n = 0
+    prev_d = 1
+    curr_n = 1
+    curr_d = 0
+
+    x = value
+    for step in range(64) {
+        # `int` truncates toward zero, which is the floor here because x >= 0.
+        term = int(x)
+        next_n = term * curr_n + prev_n
+        next_d = term * curr_d + prev_d
+        if next_d > limit { break }
+        prev_n = curr_n
+        prev_d = curr_d
+        curr_n = next_n
+        curr_d = next_d
+
+        remainder = x - float(term)
+        # An exact hit: the expansion terminates rather than dividing by zero.
+        if remainder == 0.0 { break }
+        x = 1.0 / remainder
+    }
+
+    if curr_d == 0 { return Fraction(0, 1) }
+    if negative { curr_n = -curr_n }
+    return Fraction(curr_n, curr_d)
+}

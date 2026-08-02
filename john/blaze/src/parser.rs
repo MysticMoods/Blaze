@@ -241,11 +241,16 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .then_ignore(just(Token::Assign))
             .then(expr.clone())
             .map(|(name, value)| Arg::Kw(name, value))
-            // `f(*xs)`. Tried before a plain expression, since `*` cannot start
-            // one and would otherwise fail as an unexpected token.
-            .or(just(Token::Multiply)
-                .ignore_then(expr.clone())
-                .map(|e| Arg::Pos(Expr::Spread(Box::new(e)))))
+            // `f(*xs)` and `f(**d)`. Tried before a plain expression, since
+            // neither can start one and both would otherwise fail as an
+            // unexpected token. `**` is one token and must be tried first, or
+            // `Multiply` claims its first half.
+            .or(just(Token::Power).ignore_then(expr.clone()).map(|e| {
+                Arg::Pos(Expr::Spread { value: Box::new(e), map: true })
+            }))
+            .or(just(Token::Multiply).ignore_then(expr.clone()).map(|e| {
+                Arg::Pos(Expr::Spread { value: Box::new(e), map: false })
+            }))
             .or(expr.clone().map(Arg::Pos))
             .separated_by(just(Token::Comma))
             .allow_trailing()
@@ -253,12 +258,34 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .try_map(|args, span: std::ops::Range<usize>| {
                 let mut positional = Vec::new();
                 let mut keywords: Vec<(String, Expr)> = Vec::new();
+                let mut seen_map_spread = false;
                 for arg in args {
+                    // `**d` contributes to the keyword set whatever follows it,
+                    // so allowing anything after would make the call read in one
+                    // order and bind in another. Python refuses it too.
+                    if seen_map_spread {
+                        return Err(Simple::custom(
+                            span,
+                            "Argument follows '**' unpacking, which must come last",
+                        ));
+                    }
                     match arg {
                         Arg::Pos(e) => {
+                            let is_map = matches!(e, Expr::Spread { map: true, .. });
+                            let is_spread = matches!(e, Expr::Spread { .. });
                             // Otherwise the operand order on the stack would no
-                            // longer match the names attached to the call.
-                            if !keywords.is_empty() {
+                            // longer match the names attached to the call. A
+                            // spread is exempt: `f(k=1, **d)` is legitimate, and
+                            // `**d` binds by name like the keywords beside it.
+                            if !keywords.is_empty() && !is_spread {
+                                return Err(Simple::custom(
+                                    span,
+                                    "Positional argument follows keyword argument",
+                                ));
+                            }
+                            if is_map {
+                                seen_map_spread = true;
+                            } else if !keywords.is_empty() {
                                 return Err(Simple::custom(
                                     span,
                                     "Positional argument follows keyword argument",

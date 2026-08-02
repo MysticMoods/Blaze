@@ -71,6 +71,14 @@ pub fn embedded_source(name: &str) -> Option<&'static str> {
         "enum" => include_str!("bl/enum.bl"),
         "copy" => include_str!("bl/copy.bl"),
         "datetime" => include_str!("bl/datetime.bl"),
+        "bisect" => include_str!("bl/bisect.bl"),
+        "heapq" => include_str!("bl/heapq.bl"),
+        "operator" => include_str!("bl/operator.bl"),
+        "string" => include_str!("bl/string.bl"),
+        "fractions" => include_str!("bl/fractions.bl"),
+        "shlex" => include_str!("bl/shlex.bl"),
+        "pprint" => include_str!("bl/pprint.bl"),
+        "unittest" => include_str!("bl/unittest.bl"),
         _ => return None,
     };
     Some(source)
@@ -165,6 +173,14 @@ pub const EMBEDDED_MODULES: &[&str] = &[
     "enum",
     "copy",
     "datetime",
+    "bisect",
+    "heapq",
+    "operator",
+    "string",
+    "fractions",
+    "shlex",
+    "pprint",
+    "unittest",
 ];
 
 pub fn load_module(name: &str) -> Option<Value> {
