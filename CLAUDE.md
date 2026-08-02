@@ -158,7 +158,7 @@ building outside `Temp` avoids it entirely.
 
 1. **[lexer.rs](john/blaze/src/lexer.rs)** — `logos` derive macro on `enum Token`. Whitespace and `#` comments are `logos::skip`ed, so **the language is whitespace-insensitive**; blocks are `{ }`, and `:` before a block is optional (`.or_not()` everywhere in the parser).
 2. **[parser.rs](john/blaze/src/parser.rs)** — `chumsky` combinators over the token stream, producing [ast.rs](john/blaze/src/ast.rs) types. `statement_parser()` is one big `recursive(...)`; precedence is the hand-rolled ladder `unary → power → mul_div → add_sub → comparison → and → or`. `program_parser()` sorts top-level items into `Program { classes, functions, statements }`.
-3. **[typechecker.rs](john/blaze/src/typechecker.rs)** — a real gradual checker. `check_program` raises the few *hard* errors (a class field initializer must be constant); `collect_warnings` infers and reports findings that `main` prints and then **ignores**. Type findings never stop a program running, by design. `BlazeType::consistent_with` is gradual typing's consistency relation: `Any ~ T` both ways, and deliberately not transitive, so unannotated code passes through without unifying unrelated types. There is still no narrowing, no generics, and no unions.
+3. **[typechecker.rs](john/blaze/src/typechecker.rs)** — a real gradual checker. `check_program` raises the few *hard* errors (a class field initializer must be constant); `collect_warnings` infers and reports findings that `main` prints and then **ignores**. Type findings never stop a program running, by design. `BlazeType::consistent_with` is gradual typing's consistency relation: `Any ~ T` both ways, and deliberately not transitive, so unannotated code passes through without unifying unrelated types. Unions (`int | str`, `int?`) and flow-sensitive narrowing exist; there are still no generics.
 4. **[compiler.rs](john/blaze/src/compiler.rs)** — flattens the AST to a `Vec<Instruction>` (`CompiledProgram`).
 5. **[vm.rs](john/blaze/src/vm.rs)** — stack machine over that vector.
 
@@ -671,6 +671,67 @@ The 13 standard-library modules in `src/bl/` are the regression corpus — they 
 class-heavy Blaze written without any of this, and they produce **zero**
 warnings.
 
+### Unions, optionals, and narrowing
+
+`BlazeType::Union(Vec<BlazeType>)` is what `join` used to collapse to `Any`.
+Written `int | str`, and `int?` for the overwhelmingly common `T | nil`.
+
+**The invariant everything rests on: a union is flat, deduplicated, canonically
+ordered, contains no `Any`, and has at least two members.** `BlazeType::union` is
+the only constructor and enforces all five. `PartialEq` on a `Vec` is
+order-sensitive, so without a canonical order `int | str` and `str | int` would
+be different types — they would fail `consistent_with`'s equality fallback and
+produce a warning saying a type is not consistent with itself. Ordering is by
+`render()`, with `Nil` forced last so an optional reads `int?` rather than
+putting the nil first.
+
+Consistency follows subtyping's two rules, and **the asymmetry is the point**: a
+union *supplied* must fit on every branch, since any of them may be the value
+that arrives; a union *wanted* needs only one branch to accept. So `int` fits
+`int | str` and `int | str` does not fit `int`.
+
+`join` still merges structurally first — two lists join to a list of the joined
+element, not to `list[int] | list[str]` — because the merged form is the one a
+caller can keep indexing. Only types with no shared shape become a union.
+
+**`nil` is its own type now**, where it used to infer as `Any`. That single line
+is what makes any of this reachable by inference rather than only by annotation,
+and it was `Any` before precisely because there was nowhere for "int or nil" to
+go.
+
+Narrowing (`narrowings` in typechecker.rs) reads a condition for what it proves,
+and applies it to the `if` body, the `else` arm, and both operands of a
+short-circuit. Recognised: `x != nil` and `x == nil` in either operand order,
+`type(x) == "int"`, a bare `if x`, `not`, and `and`/`or`. Five rules:
+
+1. **An unrecognised condition narrows nothing.** No guessing — an unfamiliar
+   guard leaves the checker exactly as imprecise as it was before narrowing
+   existed.
+2. **`and` proves both branches where it held and nothing where it failed**;
+   `or` is the mirror. Either operand may have been the cause of a failure.
+3. **A bare `if x` proves non-nil only on the true side.** `0`, `""`, and `[]`
+   are falsy without being nil.
+4. **A guard clause keeps its negative.** `if x == nil { return }` — checked by
+   `always_exits` — means everything below is reached only where the test
+   failed, so the refinement outlives the block rather than being undone with
+   it.
+5. **A name the branch reassigned keeps what the branch gave it.** `unrefine`
+   restores only where the narrowed type is still in place, because a real
+   binding is more recent than either the narrowed or the original type.
+
+`self.x = nil`, in a class body or in `init`, is how a language with no field
+declarations spells an optional field. It declares the field *may* be absent,
+not that it is always nil, so whatever is stored later is the other half of the
+type. This is the **one** case where an assignment from outside the class may
+widen a field, and it is safe for the reason the general rule is not: the result
+is `T?` rather than `Any`, so a later assignment of an unrelated type is still
+reported. Without it every `node.next = other` on a nil-initialized field reads
+as a type error.
+
+The `src/bl/` corpus still produces **zero** warnings, which is the evidence
+there are no false positives — it is 4,600 lines of linked structures and
+optional fields written years before any of this existed.
+
 ### Properties and method decorators
 
 Classes are built **entirely at compile time** — `program.classes` holds finished
@@ -1049,7 +1110,7 @@ ones — the whole point of a lock is that another thread can reach it.
 
 Treat these as pre-existing, not as things you broke:
 
-- The typechecker reports, never blocks: every finding is a warning, so a gap in inference cannot break a working script. It does not know field types — `PropertyAccess` infers `Any` — and has no narrowing, generics, or unions.
+- The typechecker reports, never blocks: every finding is a warning, so a gap in inference cannot break a working script. It knows class shapes, field types, unions, and optionals, and narrows on `!= nil` and `type(x) == "..."`. It has **no generics**, so a container's element type comes from its literal or its annotation and never from a call; and narrowing sees only the conditions listed above — a helper like `is_present(x)` proves nothing.
 - **There is no call-site spread**: `f(*args)` does not parse, because
   `CallDynamic(argc)` fixes an argument count at compile time. `apply(f, args)`
   in [callbacks.rs](john/blaze/src/callbacks.rs) is the way to call with a

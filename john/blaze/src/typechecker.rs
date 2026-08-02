@@ -649,9 +649,30 @@ fn build_classes(program: &Program, base: &Env) -> HashMap<String, ClassInfo> {
         for (class, fields) in source {
             if let Some(info) = classes.get_mut(&class) {
                 for (name, ty) in fields {
-                    // A class-level initializer already said what this is; an
-                    // assignment only adds what was not declared.
-                    info.fields.entry(name).or_insert(ty);
+                    match info.fields.get(&name) {
+                        // `x = nil`, whether in the class body or in `init`, is
+                        // how a language with no field declarations declares an
+                        // optional field. It says the field may be absent, not
+                        // that it is always nil, so whatever is stored later is
+                        // the other half of the type. Without this, every
+                        // `node.next = other` on a nil-initialized field reads
+                        // as a type error.
+                        //
+                        // This is the one case where an assignment from *outside*
+                        // the class may widen a field, and it is safe for the
+                        // reason the general rule is not: the result is `T?`
+                        // rather than `Any`, so a later assignment of an
+                        // unrelated type is still reported.
+                        Some(BlazeType::Nil) if ty != BlazeType::Nil => {
+                            info.fields.insert(name, BlazeType::optional(ty));
+                        }
+                        // Otherwise a class-level initializer already said what
+                        // this is; an assignment only adds what was not declared.
+                        Some(_) => {}
+                        None => {
+                            info.fields.insert(name, ty);
+                        }
+                    }
                 }
             }
         }
@@ -954,14 +975,33 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
         }
         StatementNode::IfBlock { condition, body, else_body } => {
             infer(condition, env, out);
+            let narrowed = narrowings(condition, env);
+
+            let saved = refine(env, &narrowed.positive);
             check_body(body, env, out);
+            unrefine(env, &narrowed.positive, saved);
+
             if let Some(e) = else_body {
+                let saved = refine(env, &narrowed.negative);
                 check_body(e, env, out);
+                unrefine(env, &narrowed.negative, saved);
+            }
+
+            // The guard clause: `if x == nil { return }` means everything below
+            // is reached only when the test failed, so the negative stays in
+            // force rather than being undone with the branch.
+            if else_body.is_none() && always_exits(body) {
+                for (name, ty) in &narrowed.negative {
+                    env.set(name, ty.clone());
+                }
             }
         }
         StatementNode::WhileBlock { condition, body } => {
             infer(condition, env, out);
+            let narrowed = narrowings(condition, env);
+            let saved = refine(env, &narrowed.positive);
             check_body(body, env, out);
+            unrefine(env, &narrowed.positive, saved);
         }
         StatementNode::ForBlock { loop_variable, iterable, body } => {
             let seq = infer(iterable, env, out);
@@ -1075,6 +1115,214 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
     }
 }
 
+/// What a condition proves about the names it tests.
+///
+/// Both arms are carried because an `else` learns the opposite of what its `if`
+/// learned, and a guard clause (`if x == nil { return }`) leaves the *negative*
+/// in force for everything after it.
+#[derive(Default)]
+struct Narrowing {
+    /// Types names take where the condition held.
+    positive: Vec<(String, BlazeType)>,
+    /// Types they take where it did not.
+    negative: Vec<(String, BlazeType)>,
+}
+
+impl Narrowing {
+    fn flipped(self) -> Narrowing {
+        Narrowing { positive: self.negative, negative: self.positive }
+    }
+}
+
+/// Read a condition for what it proves about the types of the names in it.
+///
+/// Deliberately conservative: a test this does not recognise yields nothing
+/// rather than a guess, so an unrecognised guard leaves the checker exactly as
+/// imprecise as it was before narrowing existed.
+fn narrowings(cond: &Expr, env: &Env) -> Narrowing {
+    match cond {
+        Expr::UnaryOp { operator: Operator::Not, operand } => narrowings(operand, env).flipped(),
+
+        // `a and b` holds only when both do, so both refinements apply where it
+        // held. Where it failed, either one may have been the cause, so nothing
+        // is proved. `or` is the mirror image.
+        Expr::BinaryOp { left, operator: Operator::And, right } => {
+            let mut a = narrowings(left, env);
+            a.positive.extend(narrowings(right, env).positive);
+            a.negative.clear();
+            a
+        }
+        Expr::BinaryOp { left, operator: Operator::Or, right } => {
+            let mut a = narrowings(left, env);
+            a.negative.extend(narrowings(right, env).negative);
+            a.positive.clear();
+            a
+        }
+
+        // Only an unchained comparison narrows. `a == b == c` is a conjunction
+        // whose parts share operands, and reading it correctly is not worth the
+        // complexity for how rarely it guards anything.
+        Expr::Compare { first, rest } if rest.len() == 1 => {
+            let (op, second) = &rest[0];
+            let equal = match op {
+                Operator::Eq | Operator::Is => true,
+                Operator::NotEq | Operator::IsNot => false,
+                _ => return Narrowing::default(),
+            };
+            // Either order: `x != nil` and `nil != x` prove the same thing.
+            let found = compare_narrowing(first, second, env)
+                .or_else(|| compare_narrowing(second, first, env));
+            match found {
+                Some(n) if equal => n,
+                Some(n) => n.flipped(),
+                None => Narrowing::default(),
+            }
+        }
+
+        // A bare `if x` proves x is not nil where it holds. It proves nothing
+        // where it fails: 0, "", and [] are falsy without being nil.
+        Expr::Variable(name) => {
+            let ty = env.get(name);
+            if ty.admits_nil() {
+                Narrowing {
+                    positive: vec![(name.clone(), ty.without_nil())],
+                    negative: Vec::new(),
+                }
+            } else {
+                Narrowing::default()
+            }
+        }
+
+        _ => Narrowing::default(),
+    }
+}
+
+/// The narrowing of `subject <op> probe` read as an equality, or `None` when the
+/// pair is not a test this understands. The caller flips it for `!=`.
+fn compare_narrowing(subject: &Expr, probe: &Expr, env: &Env) -> Option<Narrowing> {
+    // `x == nil`.
+    if matches!(probe, Expr::Nil) {
+        let Expr::Variable(name) = subject else { return None };
+        let ty = env.get(name);
+        if !ty.admits_nil() {
+            return None;
+        }
+        return Some(Narrowing {
+            positive: vec![(name.clone(), BlazeType::Nil)],
+            negative: vec![(name.clone(), ty.without_nil())],
+        });
+    }
+
+    // `type(x) == "int"`.
+    let Expr::String(wanted) = probe else { return None };
+    let Expr::Call { callee, arguments, .. } = subject else { return None };
+    if !matches!(&**callee, Expr::Variable(f) if f == "type") || arguments.len() != 1 {
+        return None;
+    }
+    let Expr::Variable(name) = &arguments[0] else { return None };
+    let named = type_named(wanted)?;
+
+    let current = env.get(name);
+    // A test that cannot succeed is left alone rather than narrowed to a type
+    // the value provably is not: reporting the dead branch is the honest
+    // complaint, and there is nowhere here to make it.
+    if !named.consistent_with(&current) {
+        return None;
+    }
+    Some(Narrowing {
+        positive: vec![(name.clone(), named.clone())],
+        // Removing the branch only works on a union. Elsewhere, failing the test
+        // leaves every other type still possible, which is what we already had.
+        negative: match &current {
+            BlazeType::Union(members) => vec![(
+                name.clone(),
+                BlazeType::union(members.iter().filter(|t| **t != named).cloned().collect()),
+            )],
+            _ => Vec::new(),
+        },
+    })
+}
+
+/// The type a `type(x)` string names.
+///
+/// These are the strings `vm::type_name` actually produces, which is why `str`
+/// appears as `"string"`. Both spellings are accepted, because the annotation
+/// syntax uses the other one and a reader will reach for either.
+fn type_named(name: &str) -> Option<BlazeType> {
+    Some(match name {
+        "int" => BlazeType::Int,
+        "float" => BlazeType::Float,
+        "string" | "str" => BlazeType::Str,
+        "bool" => BlazeType::Bool,
+        "nil" => BlazeType::Nil,
+        "list" => BlazeType::List(Box::new(BlazeType::Any)),
+        "set" => BlazeType::Set(Box::new(BlazeType::Any)),
+        "dict" => BlazeType::Dict(Box::new(BlazeType::Any), Box::new(BlazeType::Any)),
+        _ => return None,
+    })
+}
+
+/// A copy of `env` with refinements applied, for checking an expression that is
+/// reached only under a condition. Expressions are checked against a shared
+/// `&Env`, so they cannot narrow in place the way a statement can.
+///
+/// Borrows rather than copying when there is nothing to apply, which is the
+/// common case — every `and` in a program asks.
+fn refined<'a>(env: &'a Env, changes: &[(String, BlazeType)]) -> std::borrow::Cow<'a, Env> {
+    if changes.is_empty() {
+        return std::borrow::Cow::Borrowed(env);
+    }
+    let mut copy = env.clone();
+    for (name, ty) in changes {
+        copy.set(name, ty.clone());
+    }
+    std::borrow::Cow::Owned(copy)
+}
+
+/// Apply refinements, handing back the types they displaced.
+fn refine(env: &mut Env, changes: &[(String, BlazeType)]) -> Vec<BlazeType> {
+    changes
+        .iter()
+        .map(|(name, ty)| {
+            let old = env.get(name);
+            env.set(name, ty.clone());
+            old
+        })
+        .collect()
+}
+
+/// Put back what a narrowing displaced, now that its branch has been left.
+///
+/// A name the branch *reassigned* keeps what the branch gave it: that is a real
+/// binding, and more recent than either the narrowed or the original type.
+fn unrefine(env: &mut Env, changes: &[(String, BlazeType)], saved: Vec<BlazeType>) {
+    for ((name, narrowed), old) in changes.iter().zip(saved) {
+        if env.get(name) == *narrowed {
+            env.set(name, old);
+        }
+    }
+}
+
+/// Whether control can reach the end of `body`.
+///
+/// This is what makes a guard clause work: if the `if` never falls through, the
+/// code after it is reached only when the condition failed.
+fn always_exits(body: &[Statement]) -> bool {
+    let Some(last) = body.last() else { return false };
+    match &last.node {
+        StatementNode::Return(_)
+        | StatementNode::Throw(_)
+        | StatementNode::Break
+        | StatementNode::Continue => true,
+        // Both arms have to leave, and an `if` with no `else` always can fall
+        // through.
+        StatementNode::IfBlock { body, else_body, .. } => else_body
+            .as_ref()
+            .is_some_and(|e| always_exits(body) && always_exits(e)),
+        _ => false,
+    }
+}
+
 /// The element type a `for` loop draws from a sequence.
 fn element_of(seq: &BlazeType) -> BlazeType {
     match seq {
@@ -1094,9 +1342,12 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         Expr::Float(_) => T::Float,
         Expr::String(_) => T::Str,
         Expr::Bool(_) => T::Bool,
-        // Gradual typing's bottom-ish value: nil is consistent with anything,
-        // which is what `Any` already means here.
-        Expr::Nil => T::Any,
+        // `nil` is its own type, not `Any`. It was `Any` until unions existed,
+        // because without one there was nowhere for "int or nil" to go and
+        // calling it `Nil` would have reported every optional value as a
+        // mistake. Now `x = nil` followed by `x = 5` joins to `int?`, which is
+        // what makes a missing nil check reportable at all.
+        Expr::Nil => T::Nil,
         // What a `yield` evaluates to is whatever `send` passes back, which is not
         // knowable from the generator's own body.
         // What a coroutine hands back is not tracked, so `await` is `Any`.
@@ -1138,8 +1389,9 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         }
         Expr::Conditional { condition, then_val, else_val } => {
             infer(condition, env, out);
-            let a = infer(then_val, env, out);
-            let b = infer(else_val, env, out);
+            let narrowed = narrowings(condition, env);
+            let a = infer(then_val, &refined(env, &narrowed.positive), out);
+            let b = infer(else_val, &refined(env, &narrowed.negative), out);
             a.join(&b)
         }
         Expr::UnaryOp { operator, operand } => {
@@ -1155,7 +1407,20 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         }
         Expr::BinaryOp { left, operator, right } => {
             let l = infer(left, env, out);
-            let r = infer(right, env, out);
+            // Both operators short-circuit, so the right side is evaluated only
+            // where the left one settled the question: `x != nil and x.field`
+            // reaches the field access having already proved x is there.
+            let r = match operator {
+                Operator::And | Operator::Or => {
+                    let narrowed = narrowings(left, env);
+                    let side = match operator {
+                        Operator::And => &narrowed.positive,
+                        _ => &narrowed.negative,
+                    };
+                    infer(right, &refined(env, side), out)
+                }
+                _ => infer(right, env, out),
+            };
             binary_result(operator, &l, &r, out)
         }
 
@@ -1536,6 +1801,12 @@ fn binary_result(
             // `+` is also concatenation, for strings and for sequences.
             (T::Str, T::Str) => T::Str,
             (T::List(a), T::List(b)) => T::List(Box::new(a.join(b))),
+            // Two tuples concatenate into one whose element types are theirs in
+            // order, which the runtime has always done and the checker used to
+            // report as a mistake.
+            (T::Tuple(a), T::Tuple(b)) => {
+                T::Tuple(a.iter().chain(b).cloned().collect())
+            }
             (T::Any, _) | (_, T::Any) => T::Any,
             (T::Custom(_), _) | (_, T::Custom(_)) => T::Any,
             (T::Str, other) | (other, T::Str) => {
@@ -1854,9 +2125,13 @@ c = a + b
 ").len(), 0);
         assert_eq!(warnings_for("x: list[int] = [\"a\"]
 ").len(), 1);
-        // A mixed list joins to `any`, which is consistent with anything.
-        assert_eq!(warnings_for("x: list[int] = [1, \"a\"]
-").len(), 0);
+        // A mixed list joins to `list[int | str]`, which does not fit
+        // `list[int]` — the `str` branch would not. Before unions existed this
+        // joined to `list[any]` and the mistake went unreported.
+        let w = warnings_for("x: list[int] = [1, \"a\"]
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("list[int | str]"), "{:?}", w);
     }
 
     #[test]
@@ -1908,9 +2183,203 @@ for s in xs { y: int = s }
         assert!(list_int.consistent_with(&list_any));
     }
 
+    /// The runtime concatenates two tuples; the checker used to call it an
+    /// error, which is the worst thing a warning-only checker can do.
     #[test]
-    fn join_falls_back_to_any_rather_than_inventing_a_union() {
+    fn tuples_concatenate() {
+        assert_eq!(warnings_for("t = (1, 2) + (3,)
+").len(), 0);
+        let w = warnings_for("t: tuple[int, int, int] = (1, 2) + (3,)
+");
+        assert_eq!(w.len(), 0, "{:?}", w);
+        // The element types are carried across in order, so a wrong shape is
+        // still caught.
+        let w = warnings_for("t: tuple[int, int] = (1, 2) + (3,)
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+    }
+
+    #[test]
+    fn an_optional_is_only_usable_once_it_is_checked() {
+        let w = warnings_for("a: int? = 5
+b: int = a
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("declared int but assigned int?"), "{:?}", w);
+
+        // The same assignment inside a `!= nil` test is fine.
+        assert_eq!(
+            warnings_for("a: int? = 5
+if a != nil { b: int = a }
+")
+            .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn an_else_arm_learns_the_opposite() {
+        let w = warnings_for("a: int? = 5
+if a == nil { bad: int = a } else { fine: int = a }
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("'bad' is declared int but assigned nil"), "{:?}", w);
+    }
+
+    /// The guard clause. Its `if` never falls through, so everything after it is
+    /// reached only where the test failed.
+    #[test]
+    fn a_returning_guard_narrows_the_rest_of_the_body() {
+        assert_eq!(
+            warnings_for("def f(v: int?) {
+    if v == nil { return 0 }
+    n: int = v
+    return n
+}
+")
+            .len(),
+            0
+        );
+        // Without the `return` the branch falls through, so nothing is proved.
+        let w = warnings_for("def f(v: int?) {
+    if v == nil { v = nil }
+    n: int = v
+    return n
+}
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+    }
+
+    #[test]
+    fn a_short_circuit_narrows_its_right_operand() {
+        assert_eq!(
+            warnings_for("a: int? = 5
+ok = a != nil and a > 3
+")
+            .len(),
+            0
+        );
+        // `or` narrows the other way: the right side runs where the left failed.
+        assert_eq!(
+            warnings_for("a: int? = 5
+ok = a == nil or a > 3
+")
+            .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_type_test_selects_one_branch_of_a_union() {
+        assert_eq!(
+            warnings_for("def f(n: int | str) {
+    if type(n) == \"string\" { s: str = n } else { i: int = n }
+}
+")
+            .len(),
+            0
+        );
+    }
+
+    /// A field set to nil is being declared optional, not declared to be nil.
+    /// Every linked structure in the standard library is written this way.
+    #[test]
+    fn a_nil_initialized_field_becomes_optional() {
+        assert_eq!(
+            warnings_for("class Node {
+    def init(self) { self.next = nil }
+}
+a = new Node()
+a.next = new Node()
+")
+            .len(),
+            0
+        );
+        // It widens to `Node?` and no further, so reading it without a nil check
+        // is still reported -- which is the whole point of tracking it.
+        let w = warnings_for("class Node {
+    def init(self) { self.next = nil }
+}
+a = new Node()
+a.next = new Node()
+b: Node = a.next
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+        assert!(w[0].contains("assigned Node?"), "{:?}", w);
+    }
+
+    /// A condition the reader of conditions does not understand must leave the
+    /// checker exactly as it was, never guess.
+    #[test]
+    fn an_unrecognised_guard_narrows_nothing() {
+        let w = warnings_for("a: int? = 5
+if len(\"x\") > 0 { b: int = a }
+");
+        assert_eq!(w.len(), 1, "{:?}", w);
+    }
+
+    #[test]
+    fn join_builds_a_union_only_where_no_shape_is_shared() {
+        // Numbers and containers still merge, because the merged form is the one
+        // a caller can keep using.
         assert_eq!(BlazeType::Int.join(&BlazeType::Float), BlazeType::Float);
-        assert_eq!(BlazeType::Int.join(&BlazeType::Str), BlazeType::Any);
+        assert_eq!(
+            BlazeType::List(Box::new(BlazeType::Int))
+                .join(&BlazeType::List(Box::new(BlazeType::Float))),
+            BlazeType::List(Box::new(BlazeType::Float))
+        );
+        // Unrelated types no longer collapse to `any`.
+        assert_eq!(
+            BlazeType::Int.join(&BlazeType::Str),
+            BlazeType::union(vec![BlazeType::Int, BlazeType::Str])
+        );
+    }
+
+    /// A `Vec`'s equality is order-sensitive, so without a canonical order two
+    /// spellings of one union would be different types — and `consistent_with`'s
+    /// equality fallback would report a type as inconsistent with itself.
+    #[test]
+    fn a_union_is_normalized_however_it_is_written() {
+        let a = BlazeType::union(vec![BlazeType::Int, BlazeType::Str]);
+        let b = BlazeType::union(vec![BlazeType::Str, BlazeType::Int]);
+        assert_eq!(a, b);
+        assert!(a.consistent_with(&b));
+
+        // Nested unions flatten, and duplicates fold away.
+        let nested = BlazeType::union(vec![a.clone(), BlazeType::Int]);
+        assert_eq!(nested, a);
+
+        // One member is not a union, and `Any` absorbs.
+        assert_eq!(BlazeType::union(vec![BlazeType::Int]), BlazeType::Int);
+        assert_eq!(
+            BlazeType::union(vec![BlazeType::Int, BlazeType::Any]),
+            BlazeType::Any
+        );
+    }
+
+    #[test]
+    fn a_union_fits_what_every_branch_fits_and_no_more() {
+        let int_or_str = BlazeType::union(vec![BlazeType::Int, BlazeType::Str]);
+        // Wanted: one branch has to accept what is supplied.
+        assert!(BlazeType::Int.consistent_with(&int_or_str));
+        assert!(BlazeType::Str.consistent_with(&int_or_str));
+        assert!(!BlazeType::Bool.consistent_with(&int_or_str));
+        // Supplied: every branch has to fit, since any of them may arrive.
+        assert!(!int_or_str.consistent_with(&BlazeType::Int));
+        assert!(int_or_str.consistent_with(&BlazeType::Any));
+    }
+
+    #[test]
+    fn an_optional_renders_with_a_question_mark_and_drops_its_nil() {
+        let opt = BlazeType::optional(BlazeType::Int);
+        assert_eq!(opt.render(), "int?");
+        assert!(opt.admits_nil());
+        assert_eq!(opt.without_nil(), BlazeType::Int);
+        assert!(!BlazeType::Int.admits_nil());
+        // Narrowing a type that was never optional leaves it alone.
+        assert_eq!(BlazeType::Str.without_nil(), BlazeType::Str);
+        // Three members are written out rather than abbreviated.
+        let wide = BlazeType::union(vec![BlazeType::Int, BlazeType::Str, BlazeType::Nil]);
+        assert_eq!(wide.render(), "int | str | nil");
     }
 }

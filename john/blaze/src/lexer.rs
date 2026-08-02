@@ -156,6 +156,10 @@ pub enum Token {
     #[token("^")] Caret,
     #[token("~")] Tilde,
 
+    // Only ever a type annotation's `int?`. It is not an operator, so it appears
+    // nowhere in the expression grammar.
+    #[token("?")] Question,
+
 
 
     // --- Values ---

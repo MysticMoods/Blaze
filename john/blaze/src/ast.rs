@@ -16,12 +16,92 @@ pub enum BlazeType {
     /// Parameter types and return type.
     Func(Vec<BlazeType>, Box<BlazeType>),
     Custom(String), // For class names
+    /// A value that is one of several types. **Always built by `BlazeType::union`,
+    /// never by this variant directly** — see that constructor for the invariant.
+    Union(Vec<BlazeType>),
     /// The gradual-typing dynamic type. Compatible with everything in both
     /// directions, which is *not* subtyping — see `BlazeType::consistent_with`.
     Any,
 }
 
 impl BlazeType {
+    /// The union of `members`, normalized.
+    ///
+    /// **The invariant everything else rests on: a `Union` is flat, deduplicated,
+    /// canonically ordered, contains no `Any`, and has at least two members.**
+    /// `PartialEq` on a `Vec` is order-sensitive, so without a canonical order
+    /// `int | str` and `str | int` would be different types — they would fail
+    /// `consistent_with`'s equality fallback and produce a warning saying a type
+    /// is not consistent with itself. Anything that cannot satisfy the invariant
+    /// is not a union: one member collapses to that member, and `Any` absorbs
+    /// everything, since a union containing the dynamic type says nothing.
+    pub fn union(members: Vec<BlazeType>) -> BlazeType {
+        let mut flat: Vec<BlazeType> = Vec::new();
+        for member in members {
+            match member {
+                // Flattening is what makes `(a|b)|c` and `a|(b|c)` the same type.
+                BlazeType::Union(inner) => {
+                    for t in inner {
+                        if !flat.contains(&t) {
+                            flat.push(t);
+                        }
+                    }
+                }
+                BlazeType::Any => return BlazeType::Any,
+                other => {
+                    if !flat.contains(&other) {
+                        flat.push(other);
+                    }
+                }
+            }
+        }
+
+        // Sorting by the rendered form gives a canonical order without an `Ord`
+        // impl to keep in step. `Nil` sorts last regardless, so an optional type
+        // reads `int?` rather than putting the nil first.
+        flat.sort_by(|a, b| {
+            let rank = |t: &BlazeType| u8::from(matches!(t, BlazeType::Nil));
+            rank(a).cmp(&rank(b)).then_with(|| a.render().cmp(&b.render()))
+        });
+
+        match flat.len() {
+            // An empty union is the type with no values. Nothing produces one,
+            // and `Any` keeps the checker quiet if anything ever does.
+            0 => BlazeType::Any,
+            1 => flat.remove(0),
+            _ => BlazeType::Union(flat),
+        }
+    }
+
+    /// `T | nil`, the type of a value that may be absent.
+    pub fn optional(inner: BlazeType) -> BlazeType {
+        BlazeType::union(vec![inner, BlazeType::Nil])
+    }
+
+    /// The same type with `nil` removed, which is what a `!= nil` test proves.
+    /// A type that was never optional comes back unchanged.
+    pub fn without_nil(&self) -> BlazeType {
+        match self {
+            BlazeType::Nil => BlazeType::Any,
+            BlazeType::Union(members) => BlazeType::union(
+                members
+                    .iter()
+                    .filter(|t| !matches!(t, BlazeType::Nil))
+                    .cloned()
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    /// Whether `nil` is one of the values this type admits.
+    pub fn admits_nil(&self) -> bool {
+        match self {
+            BlazeType::Nil | BlazeType::Any => true,
+            BlazeType::Union(members) => members.iter().any(|t| t.admits_nil()),
+            _ => false,
+        }
+    }
     /// Gradual typing's consistency relation, written `~` in the literature.
     ///
     /// It is deliberately not an ordering: `Any ~ Int` and `Int ~ Any` both
@@ -32,6 +112,16 @@ impl BlazeType {
         use BlazeType::*;
         match (self, other) {
             (Any, _) | (_, Any) => true,
+
+            // Unions follow subtyping's two rules, and the asymmetry is the
+            // point. A union *supplied* has to fit whatever is wanted on every
+            // one of its branches, because any of them may be the value that
+            // actually arrives. A union *wanted* needs only one branch to
+            // accept what is supplied. So `int` fits `int | str` but
+            // `int | str` does not fit `int`.
+            (Union(ours), _) => ours.iter().all(|t| t.consistent_with(other)),
+            (_, Union(theirs)) => theirs.iter().any(|t| self.consistent_with(t)),
+
             // An int is accepted where a float is wanted, matching the runtime's
             // arithmetic promotion. Not the reverse.
             (Int, Float) => true,
@@ -51,19 +141,24 @@ impl BlazeType {
     }
 
     /// The most precise type describing both, used for a collection literal's
-    /// elements and for the two arms of a conditional. Falls back to `Any`
-    /// rather than inventing a union.
+    /// elements and for the two arms of a conditional.
+    ///
+    /// Unlike `union`, this keeps merging structural: two lists join to a list
+    /// of the joined element rather than to `list[int] | list[str]`, because the
+    /// merged form is the one a caller can still index usefully. Only types with
+    /// no common shape fall through to a union.
     pub fn join(&self, other: &BlazeType) -> BlazeType {
         use BlazeType::*;
         if self == other {
             return self.clone();
         }
         match (self, other) {
+            (Any, _) | (_, Any) => Any,
             (Int, Float) | (Float, Int) => Float,
             (List(a), List(b)) => List(Box::new(a.join(b))),
             (Set(a), Set(b)) => Set(Box::new(a.join(b))),
             (Dict(ak, av), Dict(bk, bv)) => Dict(Box::new(ak.join(bk)), Box::new(av.join(bv))),
-            _ => Any,
+            (a, b) => BlazeType::union(vec![a.clone(), b.clone()]),
         }
     }
 
@@ -90,6 +185,12 @@ impl BlazeType {
                 r.render()
             ),
             Custom(n) => n.clone(),
+            // `T?` is the spelling for the overwhelmingly common two-member case;
+            // anything wider reads better written out.
+            Union(ms) => match ms.as_slice() {
+                [inner, Nil] => format!("{}?", inner.render()),
+                _ => ms.iter().map(|t| t.render()).collect::<Vec<_>>().join(" | "),
+            },
         }
     }
 }

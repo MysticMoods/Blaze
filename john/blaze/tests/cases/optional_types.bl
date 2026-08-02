@@ -1,0 +1,77 @@
+# Optional and union annotations, and the narrowing that makes them usable.
+#
+# Every finding here is a warning, which goes to stderr and so is absent from
+# this file's expected output. What the case pins is that the syntax parses and
+# that the annotations change nothing about how the program runs.
+
+# A `?` marks a value that may be absent. The annotation is erased at runtime.
+name (str?) = nil
+print(name)
+name = "blaze"
+print(name)
+
+# The guard clause: everything after it runs only when the value is there.
+def length_of(text (str?)) {
+    if text == nil { return 0 }
+    return len(text)
+}
+print(length_of(nil))
+print(length_of("hello"))
+
+# A `!= nil` test proves it the other way round.
+def greet(who (str?)) {
+    if who != nil { return "hi " + who }
+    return "hi nobody"
+}
+print(greet(nil))
+print(greet("ada"))
+
+# `and` short-circuits, so the right operand only runs where the left held.
+def initial(who (str?)) {
+    if who != nil and len(who) > 0 { return who[0] }
+    return "?"
+}
+print(initial(nil))
+print(initial("grace"))
+
+# A union of two ordinary types, selected apart by `type`.
+def describe(v (int | str)) {
+    if type(v) == "string" { return "str:" + v }
+    return "int:" + str(v)
+}
+print(describe(7))
+print(describe("x"))
+
+# The idiom the checker had to learn: a field set to nil is optional, not nil.
+class Node {
+    def init(self, value) {
+        self.value = value
+        self.next = nil
+    }
+}
+
+def chain(values) {
+    head = nil
+    for v in values {
+        node = new Node(v)
+        node.next = head
+        head = node
+    }
+    return head
+}
+
+total = 0
+cursor = chain([1, 2, 3])
+while cursor != nil {
+    total = total + cursor.value
+    cursor = cursor.next
+}
+print(total)
+
+# A wider union still renders and runs.
+def kind(v (int | str | bool)) -> str {
+    return type(v)
+}
+print(kind(1))
+print(kind("s"))
+print(kind(true))

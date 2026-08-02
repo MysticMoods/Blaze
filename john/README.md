@@ -146,6 +146,15 @@ def shout(who: str) -> str {
 counts: dict[str, int] = {"a": 1}
 names: list[str] = ["blaze"]
 
+# `int?` is a value that may be nil, and `A | B` is either. The checker tracks
+# where a nil has been ruled out, so the guard below is what makes `len(text)`
+# legitimate -- without it, the call is reported.
+def length_of(text: str?) -> int {
+    if text == nil { return 0 }
+    return len(text)
+}
+print(length_of(nil), length_of("hello"))
+
 # Tuples and conditional expressions
 point = (3, 4)
 print(point, len(point), point[-1])
@@ -728,8 +737,12 @@ Blaze is early and these are real. They are being worked on in roughly this orde
 - **The typechecker is advisory.** It infers types strictly and reports mismatches as
   warnings, never errors, so it cannot block a working script. It now models classes
   — fields, methods, properties, and inheritance — so `obj.typo`, a wrong argument
-  count, and writing to a read-only property are all reported. Still missing:
-  narrowing (`if x != nil`), generics, unions, and ADTs.
+  count, and writing to a read-only property are all reported. It also understands
+  unions and optionals (`int | str`, `int?`) and narrows them: after
+  `if x == nil { return }`, or inside `if x != nil { ... }`, or on the right of
+  `x != nil and ...`, the value is known to be there. Still missing: generics and
+  ADTs, and narrowing only reads conditions it recognises — a helper such as
+  `is_present(x)` proves nothing.
 - **`/` truncates on integers.** `10 / 4` is `2`, while `10 / 4.0` is `2.5`. Use `//`
   when you mean floor division explicitly — though note the two are not the same
   operation on negatives: `/` truncates toward zero (`-7 / 2` is `-3`) where `//`

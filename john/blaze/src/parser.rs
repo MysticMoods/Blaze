@@ -1307,6 +1307,30 @@ pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + C
             _ => BlazeType::Custom(s),
         });
 
-        parameterized.or(simple).boxed()
+        // `int?` is `int | nil`. Postfix, and it may repeat harmlessly — the
+        // union constructor deduplicates, so `int??` is still `int?`.
+        let atom = parameterized
+            .or(simple)
+            .then(just(Token::Question).repeated())
+            .map(|(inner, marks)| {
+                if marks.is_empty() {
+                    inner
+                } else {
+                    BlazeType::optional(inner)
+                }
+            });
+
+        // `int | str | nil`. Lowest precedence, so `list[int] | nil` groups the
+        // way it reads.
+        atom.separated_by(just(Token::Pipe))
+            .at_least(1)
+            .map(|mut parts| {
+                if parts.len() == 1 {
+                    parts.remove(0)
+                } else {
+                    BlazeType::union(parts)
+                }
+            })
+            .boxed()
     })
 }

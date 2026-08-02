@@ -355,6 +355,10 @@ impl<'a> Emitter<'a> {
         if matches!(cur, Colon) {
             return false;
         }
+        // `int?` — a postfix marker on a type, so it binds to the name before it.
+        if matches!(cur, Question) {
+            return false;
+        }
 
         // Nothing between a delimiter and its own closer: `()`, `[]`, `{}`.
         if is_opener(prev) && is_closer(cur) {
@@ -442,6 +446,8 @@ fn ends_value(t: &Token) -> bool {
             | KwFalse
             | KwNil
             | KwSuper
+            // `int?` ends a type, so a `(` after it is not a call: `f(x (int?))`.
+            | Question
     )
 }
 
@@ -511,7 +517,15 @@ fn find_annotations(items: &[Item]) -> Vec<bool> {
                     depth -= 1;
                     body += 1;
                 }
-                Some(Token::Identifier(_)) | Some(Token::Comma) => body += 1,
+                // `?` and `|` are type-shaped too, so `n (int?)` and
+                // `n (int | str)` are annotations rather than calls. `|` is also
+                // an operator, but `(a | b)` of *identifiers* is bitwise-or on
+                // two names, which nobody writes with a space before the paren —
+                // and if they do, the space is preserved, not introduced.
+                Some(Token::Identifier(_))
+                | Some(Token::Comma)
+                | Some(Token::Question)
+                | Some(Token::Pipe) => body += 1,
                 Some(_) => break,
                 None => break,
             }
@@ -716,6 +730,20 @@ mod tests {
         // Already tight? Left tight -- the formatter does not add the space.
         assert_eq!(fmt("def typed(who(str)) { return who }"),
                    "def typed(who(str)) { return who }\n");
+    }
+
+    /// An optional or a union is still a type, so the annotation rule has to see
+    /// through the `?` and the `|` that spell them.
+    #[test]
+    fn optional_and_union_annotations_are_not_read_as_calls() {
+        assert_eq!(fmt("x (int?) = nil"), "x (int?) = nil\n");
+        assert_eq!(fmt("x (int | str) = 1"), "x (int | str) = 1\n");
+        assert_eq!(
+            fmt("def f(v (list[int]?)) { return v }"),
+            "def f(v (list[int]?)) { return v }\n"
+        );
+        // The `?` binds to the type it marks, however it was written.
+        assert_eq!(fmt("x (int ?) = nil"), "x (int?) = nil\n");
     }
 
     // --- comments --------------------------------------------------------------
