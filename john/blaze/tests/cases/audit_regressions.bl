@@ -1,0 +1,370 @@
+# Regression tests for the audit findings V-BLZ-001..010 and BLZ-REV-001..003.
+# Each section throws on a wrong answer and prints PASSED; the golden output
+# pins both, so a regression fails `cargo test` on every platform.
+
+def assert_true(cond, msg) {
+    if not cond {
+        throw f"Assertion failed: {msg}"
+    }
+}
+
+# -------------------------------------------------------------
+# V-BLZ-001: GC Captured Cells
+# -------------------------------------------------------------
+print("Testing V-BLZ-001: GC captured cells...")
+def make_closure() {
+    captured_list = [10, 20]
+    captured_dict = {"count": 100}
+    def inner(delta) {
+        captured_list.append(delta)
+        captured_dict["count"] = captured_dict["count"] + delta
+        return (captured_list, captured_dict["count"])
+    }
+    return inner
+}
+
+fn = make_closure()
+# Allocate cyclic memory pressure
+for i in range(500) {
+    l = [i]
+    l.append(l)
+}
+res = fn(5)
+assert_true(len(res[0]) == 3, "captured list should have 3 items after mutation")
+assert_true(res[0][2] == 5, "captured list item should be 5")
+assert_true(res[1] == 105, "captured dict count should be 105")
+
+# Nested closure sharing cell
+def make_nested() {
+    x = 1
+    def mid() {
+        def inner() {
+            return x + 10
+        }
+        return inner
+    }
+    return mid()
+}
+nested_fn = make_nested()
+for i in range(200) {
+    _ = [j for j in range(20)]
+}
+assert_true(nested_fn() == 11, "nested closure captured cell should survive")
+print("V-BLZ-001: PASSED")
+
+# -------------------------------------------------------------
+# V-BLZ-002: Comprehensions Iterator Protocol
+# -------------------------------------------------------------
+print("Testing V-BLZ-002: Comprehensions...")
+def counter_gen() {
+    for i in range(4) {
+        yield i * i
+    }
+}
+gen_list = [x for x in counter_gen()]
+assert_true(gen_list == [0, 1, 4, 9], f"generator comprehension failed: {gen_list}")
+
+set_res = {x for x in [1, 2, 2, 3, 3, 3]}
+assert_true(set_res == {1, 2, 3}, f"set comprehension failed: {set_res}")
+
+dict_res = {x: x * 2 for x in [1, 2, 3]}
+assert_true(dict_res == {1: 2, 2: 4, 3: 6}, f"dict comprehension failed: {dict_res}")
+
+filtered_list = [x for x in range(10) if x % 2 == 1]
+assert_true(filtered_list == [1, 3, 5, 7, 9], f"filtered comprehension failed: {filtered_list}")
+print("V-BLZ-002: PASSED")
+
+# -------------------------------------------------------------
+# V-BLZ-004: != Dunder Dispatch Asymmetry
+# -------------------------------------------------------------
+print("Testing V-BLZ-004: != dunder dispatch...")
+class BoxEq {
+    def init(self, val) {
+        self.val = val
+    }
+    def __eq__(self, other) {
+        return self.val == other.val
+    }
+}
+
+b1 = BoxEq(42)
+b2 = BoxEq(42)
+b3 = BoxEq(99)
+
+assert_true(b1 == b2, "b1 == b2 should be true")
+assert_true(not (b1 != b2), "b1 != b2 should be false (negation of __eq__)")
+assert_true(b1 != b3, "b1 != b3 should be true")
+assert_true(not (b1 == b3), "b1 == b3 should be false")
+
+class BoxNe {
+    def init(self, val) {
+        self.val = val
+    }
+    def __ne__(self, other) {
+        return self.val != other.val
+    }
+}
+bn1 = BoxNe(1)
+bn2 = BoxNe(1)
+bn3 = BoxNe(2)
+assert_true(not (bn1 != bn2), "bn1 != bn2 should be false via __ne__")
+assert_true(bn1 != bn3, "bn1 != bn3 should be true via __ne__")
+print("V-BLZ-004: PASSED")
+
+# -------------------------------------------------------------
+# V-BLZ-005: Set Identity
+# -------------------------------------------------------------
+print("Testing V-BLZ-005: Set identity...")
+s1 = {1, 2, 3}
+s2 = {1, 2, 3}
+s3 = s1
+
+assert_true(s1 == s2, "s1 == s2 should be true")
+assert_true(not (s1 is s2), "distinct sets s1 and s2 must not be identical")
+assert_true(s1 is s3, "aliased set s3 must be identical to s1")
+assert_true(not (set([]) is set([])), "distinct empty sets must not be identical")
+print("V-BLZ-005: PASSED")
+
+# -------------------------------------------------------------
+# V-BLZ-006: Dictionary Equality
+# -------------------------------------------------------------
+print("Testing V-BLZ-006: Dictionary equality...")
+d1 = {"a": 1, "b": [1, 2]}
+d2 = {"a": 1, "b": [1, 2]}
+d3 = {"a": 1, "b": [1, 3]}
+d4 = {"a": 1, "c": [1, 2]}
+
+assert_true(d1 == d2, "d1 == d2 should be true")
+assert_true(not (d1 != d2), "d1 != d2 should be false")
+assert_true(d1 != d3, "d1 != d3 should be true")
+assert_true(d1 != d4, "d1 != d4 should be true")
+assert_true({} == {}, "empty dicts should be equal")
+assert_true({} != {"x": 1}, "empty dict != non-empty dict")
+print("V-BLZ-006: PASSED")
+
+# -------------------------------------------------------------
+# V-BLZ-007: Mixed Class Member Ordering
+# -------------------------------------------------------------
+print("Testing V-BLZ-007: Mixed class member ordering...")
+class MixedWidget {
+    name = "widget"
+    def get_name(self) {
+        return self.name
+    }
+    version = 2
+    def get_version(self) {
+        return self.version
+    }
+    enabled = true
+}
+
+w = MixedWidget()
+assert_true(w.get_name() == "widget", "get_name() failed")
+assert_true(w.get_version() == 2, "get_version() failed")
+assert_true(w.enabled == true, "enabled field failed")
+print("V-BLZ-007: PASSED")
+
+# -------------------------------------------------------------
+# V-BLZ-008: Keyword Property Access
+# -------------------------------------------------------------
+print("Testing V-BLZ-008: Keyword property access...")
+class AllKeywords {
+    def init(self) {
+        self.match = "kw_match"
+        self.case = "kw_case"
+        self.async = "kw_async"
+        self.await = "kw_await"
+        self.new = "kw_new"
+        self.nil = "kw_nil"
+        self.def = "kw_def"
+        self.fn = "kw_fn"
+        self.global = "kw_global"
+        self.nonlocal = "kw_nonlocal"
+        self.assert = "kw_assert"
+        self.extends = "kw_extends"
+        self.const = "kw_const"
+        self.let = "kw_let"
+    }
+}
+
+kw_obj = AllKeywords()
+assert_true(kw_obj.match == "kw_match", "kw_obj.match failed")
+assert_true(kw_obj.case == "kw_case", "kw_obj.case failed")
+assert_true(kw_obj.async == "kw_async", "kw_obj.async failed")
+assert_true(kw_obj.await == "kw_await", "kw_obj.await failed")
+assert_true(kw_obj.new == "kw_new", "kw_obj.new failed")
+assert_true(kw_obj.nil == "kw_nil", "kw_obj.nil failed")
+assert_true(kw_obj.def == "kw_def", "kw_obj.def failed")
+assert_true(kw_obj.fn == "kw_fn", "kw_obj.fn failed")
+assert_true(kw_obj.global == "kw_global", "kw_obj.global failed")
+assert_true(kw_obj.nonlocal == "kw_nonlocal", "kw_obj.nonlocal failed")
+assert_true(kw_obj.assert == "kw_assert", "kw_obj.assert failed")
+assert_true(kw_obj.extends == "kw_extends", "kw_obj.extends failed")
+assert_true(kw_obj.const == "kw_const", "kw_obj.const failed")
+assert_true(kw_obj.let == "kw_let", "kw_obj.let failed")
+print("V-BLZ-008: PASSED")
+
+# -------------------------------------------------------------
+# V-BLZ-010: Float Modulo & Floor Division Semantics
+# -------------------------------------------------------------
+print("Testing V-BLZ-010: Float modulo and floor division...")
+# Check signs:
+assert_true(7.0 % 3.0 == 1.0, f"7.0 % 3.0 gave {7.0 % 3.0}")
+assert_true(-7.0 % 3.0 == 2.0, f"-7.0 % 3.0 gave {-7.0 % 3.0}")
+assert_true(7.0 % -3.0 == -2.0, f"7.0 % -3.0 gave {7.0 % -3.0}")
+assert_true(-7.0 % -3.0 == -1.0, f"-7.0 % -3.0 gave {-7.0 % -3.0}")
+
+# Check floor division:
+assert_true(7.0 // 3.0 == 2.0, f"7.0 // 3.0 gave {7.0 // 3.0}")
+assert_true(-7.0 // 3.0 == -3.0, f"-7.0 // 3.0 gave {-7.0 // 3.0}")
+assert_true(7.0 // -3.0 == -3.0, f"7.0 // -3.0 gave {7.0 // -3.0}")
+assert_true(-7.0 // -3.0 == 2.0, f"-7.0 // -3.0 gave {-7.0 // -3.0}")
+
+# Check identity: (a // b) * b + (a % b) == a
+pairs = [
+    (7.0, 3.0),
+    (-7.0, 3.0),
+    (7.0, -3.0),
+    (-7.0, -3.0),
+    (10.5, 3.0),
+    (-10.5, 3.0),
+    (10.5, -3.0),
+    (-10.5, -3.0),
+]
+for p in pairs {
+    a = p[0]
+    b = p[1]
+    reconstructed = (a // b) * b + (a % b)
+    diff = reconstructed - a
+    if diff < 0.0 { diff = -diff }
+    assert_true(diff < 0.0000001, f"identity broken for {a}, {b}")
+}
+
+# Verify integer division preservation: / is truncating integer division, // is floor
+assert_true(7 / 2 == 3, "7 / 2 must remain 3 (integer truncating division)")
+assert_true(-7 / 2 == -3, "-7 / 2 must remain -3 (integer truncating division)")
+assert_true(-7 // 2 == -4, "-7 // 2 must remain -4 (floor division)")
+print("V-BLZ-010: PASSED")
+
+# -------------------------------------------------------------
+# BLZ-REV-001: an error in flight through a finally is a GC root
+# -------------------------------------------------------------
+print("Testing BLZ-REV-001: an error in flight through a finally is a GC root...")
+def throw_list_payload() {
+    payload = [10, 20, 30]
+    throw payload
+}
+
+# 1. List exception payload surviving GC during finally
+caught_list = nil
+try {
+    try {
+        throw_list_payload()
+    } finally {
+        for i in range(5000) {
+            dummy = [i]
+            dummy.append(dummy)
+        }
+    }
+} catch e {
+    caught_list = e
+}
+assert_true(caught_list == [10, 20, 30], f"unwinding list payload corrupted by GC: {caught_list}")
+
+# 2. Dict exception payload surviving GC during finally
+def throw_dict_payload() {
+    d = {"status": "error", "code": 500}
+    throw d
+}
+caught_dict = nil
+try {
+    try {
+        throw_dict_payload()
+    } finally {
+        for i in range(5000) {
+            dummy = [i]
+            dummy.append(dummy)
+        }
+    }
+} catch e {
+    caught_dict = e
+}
+assert_true(caught_dict == {"status": "error", "code": 500}, f"unwinding dict payload corrupted by GC: {caught_dict}")
+
+# 3. Nested finally blocks with GC pressure
+caught_nested = nil
+try {
+    try {
+        try {
+            throw_list_payload()
+        } finally {
+            for i in range(2500) {
+                dummy = [i]
+            }
+        }
+    } finally {
+        for i in range(2500) {
+            dummy = [i]
+        }
+    }
+} catch e {
+    caught_nested = e
+}
+assert_true(caught_nested == [10, 20, 30], f"unwinding payload through nested finally corrupted by GC: {caught_nested}")
+print("BLZ-REV-001: PASSED")
+
+# -------------------------------------------------------------
+# BLZ-REV-002: Function default parameter GC roots
+# -------------------------------------------------------------
+print("Testing BLZ-REV-002: Function default parameter GC roots...")
+def fn_default_list(tags=[1, 2, 3]) {
+    return tags
+}
+
+def fn_default_multiple(a=[10, 20], b=[30, 40], c="static") {
+    return (a, b, c)
+}
+
+def fn_default_nested(data=[[1, 2], [3, 4]]) {
+    return data
+}
+
+# Apply heavy GC pressure before invoking functions with defaults
+for i in range(5000) {
+    garbage = [i]
+    garbage.append(garbage)
+}
+
+res_list = fn_default_list()
+assert_true(res_list == [1, 2, 3], f"function default list cleared by GC: {res_list}")
+
+res_multi = fn_default_multiple()
+assert_true(res_multi[0] == [10, 20], f"function multiple default 0 cleared by GC: {res_multi[0]}")
+assert_true(res_multi[1] == [30, 40], f"function multiple default 1 cleared by GC: {res_multi[1]}")
+assert_true(res_multi[2] == "static", f"function multiple default 2 altered: {res_multi[2]}")
+
+res_nested = fn_default_nested()
+assert_true(res_nested == [[1, 2], [3, 4]], f"function default nested container cleared by GC: {res_nested}")
+print("BLZ-REV-002: PASSED")
+
+# -------------------------------------------------------------
+# BLZ-REV-003: Class field default GC roots
+# -------------------------------------------------------------
+print("Testing BLZ-REV-003: Class field default GC roots...")
+class ConfigService {
+    items = [1, 2, 3]
+    tags = [100, 200, 300]
+    nested = ["root", [10, 20]]
+}
+
+# Trigger heavy GC pressure before instantiating
+for i in range(5000) {
+    garbage = [i]
+    garbage.append(garbage)
+}
+
+svc = ConfigService()
+assert_true(svc.items == [1, 2, 3], f"class field default list cleared by GC: {svc.items}")
+assert_true(svc.tags == [100, 200, 300], f"class field default tags cleared by GC: {svc.tags}")
+assert_true(svc.nested == ["root", [10, 20]], f"class field default nested container cleared by GC: {svc.nested}")
+print("BLZ-REV-003: PASSED")

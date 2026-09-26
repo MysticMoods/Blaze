@@ -269,9 +269,84 @@ pub enum Token {
     Error,
 }
 
+impl Token {
+    /// If this token is a keyword, its spelling.
+    ///
+    /// The parser accepts any keyword as a property name after a `.` — nothing
+    /// else can follow one, so `gen.throw(e)` and `obj.match` are unambiguous —
+    /// and reads the name from here, so a new keyword is spelled in one place.
+    pub fn keyword_name(&self) -> Option<&'static str> {
+        match self {
+            Token::KwDef => Some("def"),
+            Token::KwClass => Some("class"),
+            Token::KwIf => Some("if"),
+            Token::KwElse => Some("else"),
+            Token::KwWhile => Some("while"),
+            Token::KwReturn => Some("return"),
+            Token::KwYield => Some("yield"),
+            Token::KwImport => Some("import"),
+            Token::KwFrom => Some("from"),
+            Token::KwFor => Some("for"),
+            Token::KwIn => Some("in"),
+            Token::KwNil => Some("nil"),
+            Token::KwTrue => Some("true"),
+            Token::KwFalse => Some("false"),
+            Token::KwAnd => Some("and"),
+            Token::KwOr => Some("or"),
+            Token::KwNot => Some("not"),
+            Token::KwTry => Some("try"),
+            Token::KwCatch => Some("catch"),
+            Token::KwNew => Some("new"),
+            Token::KwExtends => Some("extends"),
+            Token::KwBreak => Some("break"),
+            Token::KwContinue => Some("continue"),
+            Token::KwGlobal => Some("global"),
+            Token::KwNonlocal => Some("nonlocal"),
+            Token::KwThrow => Some("throw"),
+            Token::KwFinally => Some("finally"),
+            Token::KwSuper => Some("super"),
+            Token::KwAssert => Some("assert"),
+            Token::KwWith => Some("with"),
+            Token::KwAs => Some("as"),
+            Token::KwDel => Some("del"),
+            Token::KwIs => Some("is"),
+            Token::KwMatch => Some("match"),
+            Token::KwCase => Some("case"),
+            Token::KwAsync => Some("async"),
+            Token::KwAwait => Some("await"),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_keyword_has_its_spelling() {
+        // Read from this file's own `#[token("...")]` attributes, so a keyword
+        // added later is covered without anyone remembering to list it here —
+        // and without `keyword_name`, it would be unreachable after a `.`.
+        let source = include_str!("lexer.rs");
+        let words: Vec<&str> = source
+            .split("#[token(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase()))
+            .collect();
+        assert!(words.len() >= 37, "found only {:?}", words);
+        for word in words {
+            let token = Token::lexer(word).next().and_then(|t| t.ok());
+            assert_eq!(
+                token.as_ref().and_then(|t| t.keyword_name()),
+                Some(word),
+                "keyword {:?} lexed as {:?}",
+                word,
+                token
+            );
+        }
+    }
 
     fn lex(src: &str) -> Vec<Token> {
         Token::lexer(src).filter_map(|t| t.ok()).collect()

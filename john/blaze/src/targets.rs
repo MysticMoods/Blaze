@@ -18,24 +18,118 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A native executable format `blaze run` hands to the operating system rather
+/// than reading as source.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ExecutableFormat {
+    Elf,
+    /// Windows PE — which is also what a bundle built by `blaze compile bundle`
+    /// is on Windows; bundles on the other platforms are ELF or Mach-O.
+    Pe,
+    MachO,
+    /// A universal ("fat") Mach-O holding several architectures.
+    MachOFat,
+}
+
+/// Identify a native executable by its header, or `None` for anything else.
+///
+/// Every check reads a real header structure, not a loose byte pattern, because
+/// the cost of a false positive is refusing to run a valid script: `MZ = 5` is a
+/// legal first line of Blaze, and a NUL can sit in a comment. So PE needs the
+/// `PE\0\0` signature at the offset the DOS header names, ELF needs a sane
+/// identification block, and a fat Mach-O needs a plausible architecture count
+/// (Java class files share its magic, but their next word is a version >= 45).
+///
+/// A path ending in `.bl` is never an executable: the user named a source file,
+/// and that is what it is treated as, whatever its bytes are.
+pub fn executable_format(path: &Path) -> Option<ExecutableFormat> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if is_source_path(path) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut header = [0u8; 64];
+    let mut n = 0;
+    while n < header.len() {
+        match file.read(&mut header[n..]) {
+            Ok(0) => break,
+            Ok(read) => n += read,
+            Err(_) => return None,
+        }
+    }
+    let header = &header[..n];
+    let be32 = |at: usize| u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
+
+    if n >= 7
+        && header[..4] == *b"\x7fELF"
+        && matches!(header[4], 1 | 2) // 32- or 64-bit
+        && matches!(header[5], 1 | 2) // little- or big-endian
+        && header[6] == 1 // ELF version
+    {
+        return Some(ExecutableFormat::Elf);
+    }
+    if n >= 4 && matches!(be32(0), 0xfeed_face | 0xfeed_facf | 0xcefa_edfe | 0xcffa_edfe) {
+        return Some(ExecutableFormat::MachO);
+    }
+    if n >= 8 && be32(0) == 0xcafe_babe && (1..=30).contains(&be32(4)) {
+        return Some(ExecutableFormat::MachOFat);
+    }
+    if n >= 64 && header[..2] == *b"MZ" {
+        let pe_offset = u32::from_le_bytes([header[0x3c], header[0x3d], header[0x3e], header[0x3f]]);
+        let mut signature = [0u8; 4];
+        if file.seek(SeekFrom::Start(u64::from(pe_offset))).is_ok()
+            && file.read_exact(&mut signature).is_ok()
+            && signature == *b"PE\0\0"
+        {
+            return Some(ExecutableFormat::Pe);
+        }
+    }
+    None
+}
+
+/// Whether `path` is a native executable. See [`executable_format`].
+pub fn is_binary_executable(path: &Path) -> bool {
+    executable_format(path).is_some()
+}
+
+/// A path the user spelled as Blaze source.
+pub fn is_source_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "bl")
+}
+
 /// Resolve a positional `<file>` argument to a path that exists.
 ///
 /// `blaze run app` should find `app.bl`, and `blaze run app.bl` should keep
-/// working. The exact string wins if it names a real file, so a file genuinely
-/// called `app` is still reachable and the `.bl` suffix is never forced on.
+/// working. The rules, in order:
+///
+/// 1. A name ending in `.bl` is that file and nothing else.
+/// 2. Otherwise, if `<name>` exists and is a native executable while `<name>.bl`
+///    also exists, the source wins — the usual case being a script and the
+///    binary `blaze compile host` built from it, side by side.
+/// 3. Otherwise the exact name wins if it exists, so a source file genuinely
+///    called `app` is reachable and the suffix is never forced on.
+/// 4. Otherwise `<name>.bl`.
 pub fn resolve_blaze_file(input: &str) -> Result<PathBuf, String> {
     let exact = Path::new(input);
-    if exact.is_file() {
-        return Ok(exact.to_path_buf());
-    }
-
-    // Only one candidate to report when the caller already spelled the suffix,
-    // rather than the nonsense "'app.bl' or 'app.bl.bl'".
     if input.ends_with(".bl") {
+        if exact.is_file() {
+            return Ok(exact.to_path_buf());
+        }
         return Err(format!("Error: Target file '{}' not found.", input));
     }
 
     let suffixed = PathBuf::from(format!("{}.bl", input));
+    if exact.is_file() {
+        if is_binary_executable(exact) && suffixed.is_file() {
+            return Ok(suffixed);
+        }
+        return Ok(exact.to_path_buf());
+    }
+
     if suffixed.is_file() {
         return Ok(suffixed);
     }
@@ -466,6 +560,85 @@ mod tests {
         assert!(resolve_blaze_file("adir").is_err());
 
         std::env::set_current_dir(previous).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn executable_formats_are_read_from_real_headers() {
+        let dir = std::env::temp_dir().join("blaze_executable_format_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            executable_format(&path)
+        };
+
+        // A minimal PE: the DOS header's `e_lfanew` (at 0x3c) names the offset of
+        // the `PE\0\0` signature.
+        let mut pe = vec![0u8; 0x48];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c] = 0x40;
+        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        assert_eq!(probe("pe", &pe), Some(ExecutableFormat::Pe));
+        // `MZ` alone is two letters of text, and `MZ = 5` is valid Blaze.
+        assert_eq!(probe("mz_text", b"MZ = 5\nprint(MZ)\n"), None);
+        let mut no_signature = pe.clone();
+        no_signature[0x40..0x44].copy_from_slice(b"XXXX");
+        assert_eq!(probe("mz_no_pe", &no_signature), None);
+
+        assert_eq!(
+            probe("elf", b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0"),
+            Some(ExecutableFormat::Elf)
+        );
+        assert_eq!(probe("elf_bad_class", b"\x7fELF\x09\x01\x01\0"), None);
+
+        assert_eq!(probe("macho", b"\xcf\xfa\xed\xfe\x07\0\0\x01"), Some(ExecutableFormat::MachO));
+        assert_eq!(probe("fat", b"\xca\xfe\xba\xbe\0\0\0\x02"), Some(ExecutableFormat::MachOFat));
+        // A Java class file shares the fat magic; its next word is a version.
+        assert_eq!(probe("java", b"\xca\xfe\xba\xbe\0\0\0\x34"), None);
+
+        // Text containing a NUL is not an executable either.
+        assert_eq!(probe("nul_text", b"print(1)\n# \0\n"), None);
+        assert_eq!(probe("empty", b""), None);
+
+        // A `.bl` path is source whatever it holds.
+        assert_eq!(probe("disguised.bl", &pe), None);
+
+        // And the real thing: this test binary is a native executable.
+        let me = std::env::current_exe().unwrap();
+        assert!(is_binary_executable(&me), "{}", me.display());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn binary_and_source_collision_prefers_blaze_source() {
+        let dir = std::env::temp_dir().join("blaze_binary_collision_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let app_path = dir.join("app");
+        let app_bl_path = dir.join("app.bl");
+
+        // Write binary executable `app` (e.g. mock ELF)
+        std::fs::write(&app_path, b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0").unwrap();
+        // Write blaze source `app.bl`
+        std::fs::write(&app_bl_path, "print(\"source\")").unwrap();
+
+        // Given "app", resolver must prefer "app.bl" over the binary executable "app"
+        assert_eq!(
+            resolve_blaze_file(app_path.to_str().unwrap()).unwrap(),
+            app_bl_path
+        );
+
+        // If app.bl is removed, binary executable "app" still resolves
+        std::fs::remove_file(&app_bl_path).unwrap();
+        assert_eq!(
+            resolve_blaze_file(app_path.to_str().unwrap()).unwrap(),
+            app_path
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

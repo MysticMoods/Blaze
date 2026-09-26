@@ -31,15 +31,6 @@ pub struct Frame {
     /// Set for constructor calls: `init`'s own return value is thrown away so
     /// that the freshly built object, already beneath it, is the result.
     pub discard_return: bool,
-    /// A `return` that is waiting for this frame's `finally` blocks to run.
-    /// Per-frame, so a call made *inside* a finally cannot clobber it.
-    pub pending_return: Option<Value>,
-    /// Where to resume after a `finally` that a `break` or `continue` triggered.
-    ///
-    /// The counterpart of `pending_return` for the other two ways out of a `try`
-    /// block. An address rather than a value, because there is nothing to carry —
-    /// see `Instruction::ExitTry`.
-    pub pending_jump: Option<usize>,
 }
 
 pub struct VM {
@@ -52,8 +43,6 @@ pub struct VM {
     /// Value carried by a `throw`, or by an error being re-raised out of a
     /// `finally`. The Rust error channel is a String, so the value travels here.
     pub(crate) pending_error: Option<Value>,
-    /// Error being carried through a `finally` block, re-raised at its end.
-    unwinding: Option<Value>,
     pub globals: HashMap<String, Value>,
     pub instructions: Vec<Instruction>,
     pub instruction_spans: Vec<std::ops::Range<usize>>,
@@ -94,6 +83,17 @@ pub struct VM {
     /// that is driving it. `None` means no loop is running, which is what makes
     /// `spawn` outside one an error rather than a silent no-op.
     pub scheduler: Option<crate::aio::Scheduler>,
+    /// Values builtins have rooted for the duration of the current instruction;
+    /// see [`VM::root`].
+    native_roots: Vec<Value>,
+    /// Roots of the VM that is importing a module through this one.
+    ///
+    /// A module runs in a child VM, but the collector's registries are
+    /// thread-local and so *shared*: a collection in the child sees every
+    /// container the importer owns and, without these, none of the importer's
+    /// references to them — so importing a module that allocated enough wiped
+    /// the importer's data.
+    inherited_roots: Rc<Vec<Value>>,
 }
 
 /// Never collect below this many live dicts; below it a collection cannot pay
@@ -605,16 +605,15 @@ impl VM {
                 captured: Vec::new(),
                 func_name: Some("<main>".to_string()),
                 discard_return: false,
-                        pending_return: None,
-                        pending_jump: None,
             }],
             functions: program.functions.clone(),
             function_params: program.function_params.clone(),
             try_handlers: Vec::new(),
             throwing: None,
             scheduler: None,
+            native_roots: Vec::new(),
+            inherited_roots: Rc::new(Vec::new()),
             pending_error: None,
-            unwinding: None,
             native_depth: 0,
             method_kinds: program.method_kinds.clone(),
             yielded: None,
@@ -670,6 +669,9 @@ impl VM {
 
                 let instruction = self.instructions[pc].clone();
                 pc += 1;
+                // Anything a builtin roots during this instruction is released
+                // at its end; see `VM::root`.
+                let roots_mark = self.native_roots.len();
 
                 // Every dispatch arm runs inside a closure, so a `return Ok(())`
                 // inside it means "done with this instruction" — it does *not*
@@ -734,7 +736,7 @@ impl VM {
                                 _ => numeric_binop(a, b, "+",
                                     |x, y| Ok(x.checked_add(y)),
                                     |x, y| Ok(x + y),
-                                    |x, y| x + y)?,
+                                    |x, y| Ok(x + y))?,
                             };
                             self.stack.push(res);
                         }
@@ -757,7 +759,7 @@ impl VM {
                             let res = numeric_binop(a, b, "-",
                                 |x, y| Ok(x.checked_sub(y)),
                                 |x, y| Ok(x - y),
-                                |x, y| x - y)?;
+                                |x, y| Ok(x - y))?;
                             self.stack.push(res);
                         }
                         Instruction::Mul => {
@@ -782,7 +784,7 @@ impl VM {
                             let res = numeric_binop(a, b, "*",
                                 |x, y| Ok(x.checked_mul(y)),
                                 |x, y| Ok(x * y),
-                                |x, y| x * y)?;
+                                |x, y| Ok(x * y))?;
                             self.stack.push(res);
                         }
                         Instruction::Div => {
@@ -803,7 +805,7 @@ impl VM {
                                     if *y == BigInt::from(0) { return Err("Division by zero".to_string()); }
                                     Ok(x / y)
                                 },
-                                |x, y| x / y)?;
+                                float_div)?;
                             self.stack.push(res);
                         }
                         Instruction::FloorDiv => {
@@ -822,7 +824,7 @@ impl VM {
                                     if *y == BigInt::from(0) { return Err("Division by zero".to_string()); }
                                     Ok(big_floor_div(x, y))
                                 },
-                                |x, y| (x / y).floor(),
+                                float_floor_div,
                             )?;
                             self.stack.push(res);
                         }
@@ -842,7 +844,7 @@ impl VM {
                                     if *y == BigInt::from(0) { return Err("Modulo by zero".to_string()); }
                                     Ok(big_mod(x, y))
                                 },
-                                |x, y| x.rem_euclid(y),
+                                float_mod,
                             )?;
                             self.stack.push(res);
                         }
@@ -894,7 +896,7 @@ impl VM {
                                     a, b, "**",
                                     |_, _| unreachable!("two integers are handled above"),
                                     |_, _| unreachable!("two integers are handled above"),
-                                    |x, y| x.powf(y),
+                                    |x, y| Ok(x.powf(y)),
                                 )?,
                             };
                             self.stack.push(res);
@@ -913,6 +915,20 @@ impl VM {
                         Instruction::NotEq => {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
+                            if let Value::Object(ref class_name, _) = a {
+                                if self.find_method(class_name, "__ne__").is_some() {
+                                    if let Some(start) =
+                                        self.dispatch_dunder(&a, "__ne__", vec![b.clone()], pc)?
+                                    {
+                                        pc = start;
+                                        return Ok(());
+                                    }
+                                } else if self.find_method(class_name, "__eq__").is_some() {
+                                    let eq_val = self.call_dunder_value(&a, "__eq__", vec![b.clone()])?;
+                                    self.stack.push(Value::Bool(!is_truthy(&eq_val)));
+                                    return Ok(());
+                                }
+                            }
                             self.stack.push(Value::Bool(a != b));
                         }
                         Instruction::Gt => {
@@ -1527,8 +1543,6 @@ impl VM {
                                         captured: closure.captured.clone(),
                                         func_name: Some(name),
                                         discard_return: false,
-                                        pending_return: None,
-                        pending_jump: None,
                                     };
                                     // A generator function does not run when
                                     // called; the frame becomes the generator.
@@ -1551,6 +1565,11 @@ impl VM {
                                     }
                                     full.extend(args);
                                     let bound = def.bind(full, kw)?;
+                                    // The arguments were popped off the stack, so
+                                    // a literal passed straight in (`sorted([..],
+                                    // key=f)`) is held by nothing else while the
+                                    // builtin calls back into Blaze code.
+                                    self.native_roots.extend(bound.iter().cloned());
                                     // Sync the caller's pc so a traceback raised
                                     // inside the callback points at this call.
                                     if let Some(frame) = self.frames.last_mut() {
@@ -1593,8 +1612,6 @@ impl VM {
                                         captured: Vec::new(),
                                         func_name: Some(func_name.clone()),
                                         discard_return: false,
-                                        pending_return: None,
-                        pending_jump: None,
                                     };
                                     if sig.is_async {
                                         self.stack.push(Self::new_coroutine(frame));
@@ -1651,8 +1668,6 @@ impl VM {
                                         captured: Vec::new(),
                                         func_name: Some(name.clone()),
                                         discard_return: false,
-                                        pending_return: None,
-                        pending_jump: None,
                                     };
                                     if sig.is_async {
                                         self.stack.push(Self::new_coroutine(frame));
@@ -2235,33 +2250,43 @@ impl VM {
                             return Err(self.raise(value));
                         }
                         Instruction::EndFinally => {
-                            // Entered while unwinding: resume propagating.
-                            if let Some(value) = self.unwinding.take() {
-                                let message = crate::instructions::format_value(&value, false);
-                                self.pending_error = Some(value);
-                                return Err(message);
-                            }
-                            // Entered because a `return` was waiting on this
-                            // cleanup: resume it, which may hit another finally.
-                            let resuming = self
-                                .frames
-                                .last_mut()
-                                .and_then(|f| f.pending_return.take());
-                            if let Some(value) = resuming {
-                                self.stack.push(value);
-                                match self.perform_return()? {
-                                    Some(next) => pc = next,
-                                    None => return Ok(()),
+                            use crate::instructions::finally_reason::{JUMP, RAISE, RETURN};
+                            // The reason this block was entered, parked by the
+                            // compiler in the statement's own temporary.
+                            let reason = self.stack.pop().ok_or("Stack underflow")?;
+                            let (kind, payload) = match reason {
+                                // Fallen into from the end of the `try`.
+                                Value::Nil => return Ok(()),
+                                Value::Tuple(mut parts) if parts.len() == 2 => {
+                                    let payload = parts.pop().unwrap_or(Value::Nil);
+                                    match parts.pop() {
+                                        Some(Value::Int(kind)) => (kind, payload),
+                                        _ => return Err("Corrupt finally state".to_string()),
+                                    }
                                 }
-                            } else if let Some(target) = self
-                                .frames
-                                .last_mut()
-                                .and_then(|f| f.pending_jump.take())
-                            {
-                                // Entered because a `break` or `continue` owed
-                                // this cleanup: carry on where it was going,
-                                // which is the next `ExitTry` or the jump itself.
-                                pc = target;
+                                _ => return Err("Corrupt finally state".to_string()),
+                            };
+                            match (kind, payload) {
+                                // An error was in flight: resume propagating it.
+                                (RAISE, value) => {
+                                    let message = crate::instructions::format_value(&value, false);
+                                    self.pending_error = Some(value);
+                                    return Err(message);
+                                }
+                                // A `return` was waiting on this cleanup: resume
+                                // it, which may reach another finally.
+                                (RETURN, value) => {
+                                    self.stack.push(value);
+                                    match self.perform_return()? {
+                                        Some(next) => pc = next,
+                                        None => return Ok(()),
+                                    }
+                                }
+                                // A `break` or `continue` owed this cleanup: carry
+                                // on where it was going, which is the next
+                                // `ExitTry` or the jump itself.
+                                (JUMP, Value::Int(target)) => pc = target as usize,
+                                _ => return Err("Corrupt finally state".to_string()),
                             }
                         }
                         Instruction::ClearTry => {
@@ -2278,10 +2303,13 @@ impl VM {
                             // and so does this: resume at `pc`, which the
                             // dispatch loop has already advanced past this
                             // instruction, so nested blocks chain unaided.
-                            if let Some((_, _, _, Some(finally_pc))) = self.try_handlers.pop() {
-                                let resume = pc;
+                            if let Some((_, stack_depth, _, Some(finally_pc))) = self.try_handlers.pop() {
+                                self.stack.truncate(stack_depth);
+                                self.stack.push(crate::instructions::finally_reason::marker(
+                                    crate::instructions::finally_reason::JUMP,
+                                    Value::Int(pc as i64),
+                                ));
                                 if let Some(frame) = self.frames.last_mut() {
-                                    frame.pending_jump = Some(resume);
                                     frame.pc = finally_pc;
                                 }
                                 pc = finally_pc;
@@ -2343,8 +2371,6 @@ impl VM {
                                         captured: Vec::new(),
                                         func_name: Some(init_name),
                                         discard_return: true,
-                        pending_return: None,
-                        pending_jump: None,
                                     });
                                     pc = start_pc;
                                 }
@@ -2579,6 +2605,7 @@ impl VM {
                     }
                     Ok(())
                 })();
+                self.native_roots.truncate(roots_mark);
 
                 // `Return` and `Halt` signal completion by unwinding to
                 // `base_depth`; error unwinding never truncates below it.
@@ -2616,7 +2643,11 @@ impl VM {
 
                         if catch_pc == crate::instructions::NO_CATCH {
                             // try/finally with no catch: clean up, then rethrow.
-                            self.unwinding = Some(error_value);
+                            // The error travels as the finally's entry reason.
+                            self.stack.push(crate::instructions::finally_reason::marker(
+                                crate::instructions::finally_reason::RAISE,
+                                error_value,
+                            ));
                             pc = finally_pc.unwrap_or(catch_pc);
                         } else {
                             // Reaching a `catch` does not discharge the
@@ -2669,15 +2700,34 @@ impl VM {
         Ok(())
     }
 
-    /// Locate a `.bl` module on disk: alongside the script, in `blaze_packages/`,
-    /// then anywhere on `BLAZE_PATH`.
-    fn resolve_module_path(name: &str) -> Option<std::path::PathBuf> {
-        let mut candidates = vec![
-            std::path::PathBuf::from(format!("{}.bl", name)),
-            std::path::PathBuf::from(format!("blaze_packages/{}.bl", name)),
-            std::path::PathBuf::from(format!("blaze_packages/{}/{}.bl", name, name)),
-        ];
+    /// Locate a `.bl` module on disk: alongside the importing script,
+    /// relative to CWD, in `blaze_packages/`, then anywhere on `BLAZE_PATH`.
+    fn resolve_module_path(&self, name: &str) -> Option<std::path::PathBuf> {
+        let mut candidates = Vec::new();
 
+        // 1. Sibling of the importing file (current module being loaded or the main script)
+        let importing_file = self
+            .loading_modules
+            .last()
+            .map(std::path::PathBuf::from)
+            .or_else(|| GLOBAL_FILE.get().map(std::path::PathBuf::from));
+
+        if let Some(importing_path) = importing_file {
+            if let Some(parent) = importing_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    candidates.push(parent.join(format!("{}.bl", name)));
+                    candidates.push(parent.join(format!("blaze_packages/{}.bl", name)));
+                    candidates.push(parent.join(format!("blaze_packages/{}/{}.bl", name, name)));
+                }
+            }
+        }
+
+        // 2. Relative to current working directory
+        candidates.push(std::path::PathBuf::from(format!("{}.bl", name)));
+        candidates.push(std::path::PathBuf::from(format!("blaze_packages/{}.bl", name)));
+        candidates.push(std::path::PathBuf::from(format!("blaze_packages/{}/{}.bl", name, name)));
+
+        // 3. BLAZE_PATH
         if let Ok(paths_env) = std::env::var("BLAZE_PATH") {
             let sep = if cfg!(windows) { ";" } else { ":" };
             for p in paths_env.split(sep) {
@@ -2720,7 +2770,7 @@ impl VM {
     /// importing the same module twice does not re-parse it or append a second
     /// copy of its bytecode. Cycles are reported instead of recursing forever.
     fn load_user_module(&mut self, name: &str) -> Result<Value, String> {
-        let path = Self::resolve_module_path(name)
+        let path = self.resolve_module_path(name)
             .ok_or_else(|| crate::stdlib::module_not_found(name))?;
         let key = std::fs::canonicalize(&path)
             .unwrap_or_else(|_| path.clone())
@@ -2818,6 +2868,11 @@ impl VM {
             module_vm.globals.keys().cloned().collect();
         // Nested imports inside the module share this VM's cycle stack.
         module_vm.loading_modules = self.loading_modules.clone();
+        // And its collections have to respect everything this VM holds, since
+        // they sweep the same thread-local registries. This VM is paused on the
+        // `Import` instruction for the whole run, so a snapshot stays accurate —
+        // and it includes this VM's own inherited roots, so nesting composes.
+        module_vm.inherited_roots = Rc::new(self.root_snapshot());
         module_vm
             .run()
             .map_err(|e| format!("Runtime error in module {}: {}", name, e))?;
@@ -3041,8 +3096,6 @@ impl VM {
             captured: Vec::new(),
             func_name: Some(mangled),
             discard_return: false,
-                        pending_return: None,
-                        pending_jump: None,
         });
         Ok(Some(start_pc))
     }
@@ -3129,6 +3182,22 @@ impl VM {
                 // walks, so without this every local of every suspended generator
                 // would be collectable.
                 Value::Generator(state) | Value::Coroutine(state) => mark_generator(state, seen),
+                Value::Closure(c) => {
+                    if seen.insert(Rc::as_ptr(c) as usize) {
+                        for cell in &c.captured {
+                            if seen.insert(cell.as_ptr() as usize) {
+                                mark(&cell.borrow(), seen);
+                            }
+                        }
+                    }
+                }
+                // A class's constant field defaults are copied into each new
+                // instance, so the class holds the only reference to them.
+                Value::Class(_, _, _, fields) if seen.insert(Rc::as_ptr(fields) as usize) => {
+                    for (_, val) in fields.iter() {
+                        mark(val, seen);
+                    }
+                }
                 _ => {}
             }
         }
@@ -3154,38 +3223,26 @@ impl VM {
                     mark(slot, seen);
                 }
                 for cell in frame.cells.values() {
-                    mark(&cell.borrow(), seen);
+                    if seen.insert(cell.as_ptr() as usize) {
+                        mark(&cell.borrow(), seen);
+                    }
                 }
                 for cell in &frame.captured {
-                    mark(&cell.borrow(), seen);
-                }
-                if let Some(pending) = &frame.pending_return {
-                    mark(pending, seen);
+                    if seen.insert(cell.as_ptr() as usize) {
+                        mark(&cell.borrow(), seen);
+                    }
                 }
             }
             for operand in &gen.stack {
                 mark(operand, seen);
             }
+            // A finished body's return value, kept for `yield from` and for the
+            // `aio` loop to collect; nothing else holds it.
+            mark(&gen.returned, seen);
         }
 
         let mut reachable = HashSet::new();
-        for value in &self.stack {
-            mark(value, &mut reachable);
-        }
-        // Module-level bindings. These are roots in their own right — they used to
-        // live in frames[0], and omitting them here would let the collector clear
-        // every global dict and object.
-        for value in self.globals.values() {
-            mark(value, &mut reachable);
-        }
-        for frame in &self.frames {
-            for value in &frame.slots {
-                mark(value, &mut reachable);
-            }
-        }
-        for value in self.module_cache.values() {
-            mark(value, &mut reachable);
-        }
+        self.for_each_root(&mut |value| mark(value, &mut reachable));
 
         ALLOCATED_DICTS.with(|dicts| {
             let mut dicts_mut = dicts.borrow_mut();
@@ -3214,23 +3271,123 @@ impl VM {
         });
     }
 
+    /// Visit every value the VM itself holds: the collector's roots.
+    ///
+    /// **Anything that can be the only reference to a container belongs here.**
+    /// A value missing from this list is not leaked — it is *cleared* while still
+    /// in use, which surfaces far from the cause as an empty list or a missing
+    /// key. Each entry below was, at some point, exactly that bug.
+    fn for_each_root(&self, visit: &mut dyn FnMut(&Value)) {
+        fn visit_frame(frame: &Frame, visit: &mut dyn FnMut(&Value)) {
+            for value in &frame.slots {
+                visit(value);
+            }
+            for cell in frame.cells.values() {
+                visit(&cell.borrow());
+            }
+            for cell in &frame.captured {
+                visit(&cell.borrow());
+            }
+        }
+
+        for value in &self.stack {
+            visit(value);
+        }
+        // Module-level bindings. These are roots in their own right — they used to
+        // live in frames[0], and omitting them here would let the collector clear
+        // every global dict and object. Classes live here too, and marking a class
+        // marks its field defaults.
+        for value in self.globals.values() {
+            visit(value);
+        }
+        // Slots, closure cells, and captures of every running frame. A `finally`
+        // block's entry reason — including an error in flight — is a slot too.
+        for frame in &self.frames {
+            visit_frame(frame, visit);
+        }
+        if let Some(pending) = &self.pending_error {
+            visit(pending);
+        }
+        // Parameter defaults are built once at compile time and deep-copied into
+        // each call, so the signature holds the only reference to the original.
+        for sig in self.function_params.values() {
+            for default in sig.defaults.iter().flatten() {
+                visit(default);
+            }
+        }
+        for value in self.module_cache.values() {
+            visit(value);
+        }
+        // Values a builtin holds in Rust across a call back into Blaze code.
+        for value in &self.native_roots {
+            visit(value);
+        }
+        // The importing VM's roots, while this VM runs a module for it.
+        for value in self.inherited_roots.iter() {
+            visit(value);
+        }
+        // A `yield` in flight between the instruction and `resume_generator`.
+        if let Some(value) = &self.yielded {
+            visit(value);
+        }
+        if let Some(frame) = &self.suspended {
+            visit_frame(frame, visit);
+        }
+        // Every task of a running `aio` loop. A coroutine awaiting a child is
+        // suspended, and the scheduler is all that holds it.
+        if let Some(scheduler) = &self.scheduler {
+            scheduler.for_each_value(visit);
+        }
+    }
+
+    /// Keep `value` alive for the rest of the current instruction.
+    ///
+    /// For a builtin that holds values in Rust — a partly built result, a list
+    /// of sort keys — while it calls back into Blaze code. That callback can run
+    /// a collection, and a value only a Rust local refers to is invisible to it:
+    /// `sorted(xs, key=f)` came back with its elements emptied. The dispatch loop
+    /// truncates these after every instruction, so a root lives exactly as long
+    /// as the instruction that made it.
+    pub fn root(&mut self, value: Value) {
+        self.native_roots.push(value);
+    }
+
+    /// Every root of this VM, cloned, to be inherited by a VM run on its behalf.
+    fn root_snapshot(&self) -> Vec<Value> {
+        let mut roots = Vec::new();
+        self.for_each_root(&mut |value| roots.push(value.clone()));
+        roots
+    }
+
     /// Leave the current function, but run any `finally` this frame still owes
     /// first — `return` used to jump straight out, skipping cleanup entirely.
     ///
     /// `Ok(Some(pc))` continues at that address; `Ok(None)` means the last frame
     /// returned and execution is finished.
     fn perform_return(&mut self) -> Result<Option<usize>, String> {
-        // Only a handler belonging to *this* frame can intercept the return.
-        if let Some(&(depth, _, _, Some(finally_pc))) = self.try_handlers.last() {
-            if depth == self.frames.len() {
-                self.try_handlers.pop();
-                let value = self.stack.pop().ok_or("Stack underflow")?;
-                if let Some(frame) = self.frames.last_mut() {
-                    frame.pending_return = Some(value);
-                    frame.pc = finally_pc;
-                }
-                return Ok(Some(finally_pc));
+        // Only a handler belonging to *this* frame can intercept the return, and
+        // the innermost one with a `finally` does. A catch-only handler between
+        // here and it is simply left behind — it used to end the search, so
+        // `try { try { return 1 } catch e { } } finally { .. }` skipped the
+        // outer cleanup altogether.
+        while let Some(&(depth, stack_depth, _, finally_pc)) = self.try_handlers.last() {
+            if depth != self.frames.len() {
+                break;
             }
+            self.try_handlers.pop();
+            let Some(finally_pc) = finally_pc else {
+                continue;
+            };
+            let value = self.stack.pop().ok_or("Stack underflow")?;
+            self.stack.truncate(stack_depth);
+            self.stack.push(crate::instructions::finally_reason::marker(
+                crate::instructions::finally_reason::RETURN,
+                value,
+            ));
+            if let Some(frame) = self.frames.last_mut() {
+                frame.pc = finally_pc;
+            }
+            return Ok(Some(finally_pc));
         }
 
         let finished = self.frames.pop();
@@ -3661,8 +3818,13 @@ impl VM {
             return Err(format!("'{}' object is not iterable", type_name(value)));
         };
         let state = state.clone();
+        self.root(iter.clone());
         let mut items = Vec::new();
         while let Some(v) = self.advance_iterator(&state)? {
+            // Each step may run Blaze code (a generator body, a `__next__`, a
+            // `map` function) and so a collection; what has been drained so far
+            // is held only here.
+            self.root(v.clone());
             items.push(v);
         }
         Ok(items)
@@ -3996,6 +4158,7 @@ impl VM {
                 }
                 full.extend(args);
                 let bound = def.bind(full, None)?;
+                self.native_roots.extend(bound.iter().cloned());
                 (def.func)(self, bound)
             }
             Value::BoundClassMethod(class_name, mangled) => {
@@ -4070,8 +4233,6 @@ impl VM {
             captured,
             func_name: Some(name),
             discard_return: false,
-            pending_return: None,
-                        pending_jump: None,
         };
         // Calling a generator function yields the generator itself, so
         // `map(gen_fn, xs)` produces generators rather than running any of them.
@@ -4375,7 +4536,7 @@ fn numeric_binop(
     op: &str,
     int_op: fn(i64, i64) -> Result<Option<i64>, String>,
     big_op: fn(&BigInt, &BigInt) -> Result<BigInt, String>,
-    float_op: fn(f64, f64) -> f64,
+    float_op: fn(f64, f64) -> Result<f64, String>,
 ) -> Result<Value, String> {
     match numeric_pair(&a, &b) {
         Some(NumPair::Ints(x, y)) => match int_op(x, y)? {
@@ -4385,7 +4546,7 @@ fn numeric_binop(
             None => Ok(Value::integer(big_op(&BigInt::from(x), &BigInt::from(y))?)),
         },
         Some(NumPair::Bigs(x, y)) => Ok(Value::integer(big_op(&x, &y)?)),
-        Some(NumPair::Floats(x, y)) => Ok(Value::Float(float_op(x, y))),
+        Some(NumPair::Floats(x, y)) => Ok(Value::Float(float_op(x, y)?)),
         None => Err(format!(
             "Cannot apply '{}' to {:?} and {:?}",
             op, a, b
@@ -4759,9 +4920,20 @@ fn make_error_value(message: &str) -> Value {
 fn is_identical(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y),
+        (Value::Set(x), Value::Set(y)) => Rc::ptr_eq(x, y),
         (Value::Dict(x), Value::Dict(y)) => Rc::ptr_eq(x, y),
         (Value::Object(_, x), Value::Object(_, y)) => Rc::ptr_eq(x, y),
         (Value::Closure(x), Value::Closure(y)) => Rc::ptr_eq(x, y),
+        (Value::Generator(x), Value::Generator(y)) => Rc::ptr_eq(x, y),
+        (Value::Coroutine(x), Value::Coroutine(y)) => Rc::ptr_eq(x, y),
+        (Value::Iterator(x), Value::Iterator(y)) => Rc::ptr_eq(x, y),
+        // A tuple is a plain `Vec`, with no allocation of its own to compare, so
+        // two tuples are identical when their elements are. Falling through to
+        // `==` called `([1], 2) is ([1], 2)` true although the two lists inside
+        // are different objects — and `[1] is [1]` is false.
+        (Value::Tuple(x), Value::Tuple(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| is_identical(a, b))
+        }
         (Value::Nil, Value::Nil) => true,
         // Two values of different types are never identical, which is what keeps
         // `1 is true` false now that `1 == true` is true. Spelled out rather than
@@ -4807,6 +4979,65 @@ fn index_error(index: &Value, what: &str) -> String {
     } else {
         format!("{} index must be integer", what)
     }
+}
+
+/// Float `/`. Division by zero raises, as it does for every other numeric `/`,
+/// `//`, and `%` — it used to return `inf` here alone, so `5.0 / 0.0` and
+/// `5.0 // 0.0` disagreed about whether dividing by zero was an error.
+fn float_div(x: f64, y: f64) -> Result<f64, String> {
+    if y == 0.0 {
+        return Err("Division by zero".to_string());
+    }
+    Ok(x / y)
+}
+
+/// Float `//` and `%` together, exactly as CPython's `float_divmod` computes
+/// them, so that `(a // b) * b + a % b == a` holds as closely as floating point
+/// allows and both match Python digit for digit.
+///
+/// The remainder starts from `fmod` (Rust's `%` on `f64`), which is exact —
+/// never `a - floor(a / b) * b`, whose quotient rounds before it is multiplied
+/// back: that form gave `1e300 % 7.0 == 0.0` (the answer is `1.0`) and
+/// `5.0 % inf == NaN` (the answer is `5.0`). `fmod` takes the sign of the
+/// dividend, so it is moved onto the divisor's side when they differ.
+fn float_divmod(x: f64, y: f64) -> (f64, f64) {
+    let mut rem = x % y;
+    let mut div = (x - rem) / y;
+    if rem != 0.0 {
+        if (y < 0.0) != (rem < 0.0) {
+            rem += y;
+            div -= 1.0;
+        }
+    } else {
+        // A zero remainder takes the divisor's sign, as in Python.
+        rem = 0.0_f64.copysign(y);
+    }
+    let floor_div = if div != 0.0 {
+        // `div` is already integral bar rounding error; snap to the nearest.
+        let floored = div.floor();
+        if div - floored > 0.5 {
+            floored + 1.0
+        } else {
+            floored
+        }
+    } else {
+        0.0_f64.copysign(x / y)
+    };
+    (floor_div, rem)
+}
+
+fn float_floor_div(x: f64, y: f64) -> Result<f64, String> {
+    if y == 0.0 {
+        return Err("Division by zero".to_string());
+    }
+    Ok(float_divmod(x, y).0)
+}
+
+fn float_mod(x: f64, y: f64) -> Result<f64, String> {
+    if y == 0.0 {
+        return Err("Modulo by zero".to_string());
+    }
+    Ok(float_divmod(x, y).1)
 }
 
 /// Floor division matching Python: the quotient rounds toward negative infinity.
@@ -4871,6 +5102,25 @@ fn get_line_info(offset: usize) -> Option<(usize, usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run `source` through the real pipeline — lexer, parser, compiler, VM —
+    /// so a test exercises the dispatch loop, and the collections it triggers,
+    /// rather than a hand-built frame.
+    fn run_program(source: &str) -> (VM, Result<(), String>) {
+        use chumsky::Parser;
+        use logos::Logos;
+        let tokens = crate::lexer::Token::lexer(source)
+            .spanned()
+            .filter_map(|(t, span)| t.ok().map(|t| (t, span)));
+        let stream = chumsky::Stream::from_iter(source.len()..source.len(), tokens);
+        let program = crate::parser::program_parser()
+            .parse(stream)
+            .expect("test program should parse");
+        let bytecode = crate::compiler::compile_to_bytecode(program, 0);
+        let mut vm = VM::new(&bytecode);
+        let result = vm.run();
+        (vm, result)
+    }
 
     #[test]
     fn indices_count_back_from_the_end() {
@@ -5137,7 +5387,7 @@ mod tests {
         }
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
-            instruction_spans: vec![0..0],
+            instruction_spans: vec![0..0; 1],
             functions: HashMap::new(),
             function_params: HashMap::new(),
             classes: HashMap::new(),
@@ -5154,7 +5404,7 @@ mod tests {
 
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
-            instruction_spans: vec![0..0],
+            instruction_spans: vec![0..0; 1],
             functions: HashMap::new(),
             function_params: HashMap::new(),
             classes: HashMap::new(),
@@ -5198,7 +5448,7 @@ mod tests {
         // wrong answer rather than a crash.
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
-            instruction_spans: vec![0..0],
+            instruction_spans: vec![0..0; 1],
             functions: HashMap::new(),
             function_params: HashMap::new(),
             classes: HashMap::new(),
@@ -5227,7 +5477,7 @@ mod tests {
         // rather than in the loop.
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
-            instruction_spans: vec![0..0],
+            instruction_spans: vec![0..0; 1],
             functions: HashMap::new(),
             function_params: HashMap::new(),
             classes: HashMap::new(),
@@ -5254,7 +5504,7 @@ mod tests {
         // range is arithmetic, so no elements are ever allocated.
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
-            instruction_spans: vec![0..0],
+            instruction_spans: vec![0..0; 1],
             functions: HashMap::new(),
             function_params: HashMap::new(),
             classes: HashMap::new(),
@@ -5279,7 +5529,7 @@ mod tests {
         use crate::instructions::ALLOCATED_LISTS;
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
-            instruction_spans: vec![0..0],
+            instruction_spans: vec![0..0; 1],
             functions: HashMap::new(),
             function_params: HashMap::new(),
             classes: HashMap::new(),
@@ -5333,6 +5583,487 @@ mod tests {
         match &a {
             Value::List(l) => assert_eq!(l.borrow().len(), 2),
             _ => panic!("expected a list"),
+        }
+    }
+
+    #[test]
+    fn float_floor_div_and_mod_follow_python_signs_and_identity() {
+        // (a // b) * b + (a % b) == a
+        let cases = [
+            (7.0, 3.0, 2.0, 1.0),
+            (-7.0, 3.0, -3.0, 2.0),
+            (7.0, -3.0, -3.0, -2.0),
+            (-7.0, -3.0, 2.0, -1.0),
+            (10.5, 3.0, 3.0, 1.5),
+            (-10.5, 3.0, -4.0, 1.5),
+            (10.5, -3.0, -4.0, -1.5),
+            (-10.5, -3.0, 3.0, -1.5),
+        ];
+
+        for (a, b, expected_div, expected_mod) in cases {
+            let div_prog = CompiledProgram {
+                instructions: vec![
+                    Instruction::Push(Value::Float(a)),
+                    Instruction::Push(Value::Float(b)),
+                    Instruction::FloorDiv,
+                    Instruction::Halt,
+                ],
+                instruction_spans: vec![0..0; 4],
+                functions: HashMap::new(),
+                function_params: HashMap::new(),
+                classes: HashMap::new(),
+                method_kinds: HashMap::new(),
+            };
+            let mut vm = VM::new(&div_prog);
+            vm.run().unwrap();
+            let div_res = match vm.stack.pop().unwrap() {
+                Value::Float(f) => f,
+                _ => panic!("expected float"),
+            };
+            assert_eq!(div_res, expected_div, "{} // {}", a, b);
+
+            let mod_prog = CompiledProgram {
+                instructions: vec![
+                    Instruction::Push(Value::Float(a)),
+                    Instruction::Push(Value::Float(b)),
+                    Instruction::Mod,
+                    Instruction::Halt,
+                ],
+                instruction_spans: vec![0..0; 4],
+                functions: HashMap::new(),
+                function_params: HashMap::new(),
+                classes: HashMap::new(),
+                method_kinds: HashMap::new(),
+            };
+            let mut vm = VM::new(&mod_prog);
+            vm.run().unwrap();
+            let mod_res = match vm.stack.pop().unwrap() {
+                Value::Float(f) => f,
+                _ => panic!("expected float"),
+            };
+            assert_eq!(mod_res, expected_mod, "{} % {}", a, b);
+
+            // Verify identity: (a // b) * b + (a % b) == a
+            assert!(((div_res * b + mod_res) - a).abs() < 1e-12, "identity broken for {}, {}", a, b);
+        }
+
+        // Where `a - floor(a / b) * b` goes wrong, and CPython's answers.
+        assert_eq!(float_mod(1e300, 7.0), Ok(1.0));
+        assert_eq!(float_mod(1e22, 3.0), Ok(1.0));
+        assert_eq!(float_mod(0.7, 0.1), Ok(0.09999999999999992));
+        assert_eq!(float_mod(5.0, f64::INFINITY), Ok(5.0));
+        assert_eq!(float_mod(-5.0, f64::INFINITY), Ok(f64::INFINITY));
+        assert_eq!(float_mod(5.0, f64::NEG_INFINITY), Ok(f64::NEG_INFINITY));
+        assert_eq!(float_floor_div(-5.0, f64::INFINITY), Ok(-1.0));
+        assert_eq!(float_floor_div(1.0, 0.1), Ok(9.0));
+        assert!(float_mod(f64::INFINITY, 2.0).unwrap().is_nan());
+        assert!(float_mod(f64::NAN, 2.0).unwrap().is_nan());
+        assert!(float_div(5.0, 0.0).is_err());
+        assert!(float_div(5.0, -0.0).is_err());
+
+        // Division by 0.0
+        let zero_div_prog = CompiledProgram {
+            instructions: vec![
+                Instruction::Push(Value::Float(5.0)),
+                Instruction::Push(Value::Float(0.0)),
+                Instruction::FloorDiv,
+                Instruction::Halt,
+            ],
+            instruction_spans: vec![0..0; 4],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        assert!(VM::new(&zero_div_prog).run().is_err());
+
+        let zero_mod_prog = CompiledProgram {
+            instructions: vec![
+                Instruction::Push(Value::Float(5.0)),
+                Instruction::Push(Value::Float(0.0)),
+                Instruction::Mod,
+                Instruction::Halt,
+            ],
+            instruction_spans: vec![0..0; 4],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        assert!(VM::new(&zero_mod_prog).run().is_err());
+    }
+
+    #[test]
+    fn set_identity_handles_distinct_and_aliased_sets() {
+        let s1 = Value::new_set(vec![Value::Int(1), Value::Int(2)]).unwrap();
+        let s2 = Value::new_set(vec![Value::Int(1), Value::Int(2)]).unwrap();
+        let s3 = s1.clone();
+
+        // Structural equality holds
+        assert_eq!(s1, s2);
+        // But distinct instances are NOT identical
+        assert!(!is_identical(&s1, &s2));
+        // Aliased instances ARE identical
+        assert!(is_identical(&s1, &s3));
+
+        // Distinct empty sets are not identical
+        let e1 = Value::new_set(vec![]).unwrap();
+        let e2 = Value::new_set(vec![]).unwrap();
+        assert_eq!(e1, e2);
+        assert!(!is_identical(&e1, &e2));
+    }
+
+    #[test]
+    fn not_eq_uses_ne_or_negated_eq() {
+        // Primitives never reach the dunder path.
+        let (vm, result) = run_program(
+            r#"
+class OnlyEq {
+    def init(self, v) {
+        self.v = v
+    }
+    def __eq__(self, o) {
+        return self.v == o.v
+    }
+}
+class OnlyNe {
+    def init(self, v) {
+        self.v = v
+    }
+    def __ne__(self, o) {
+        return "ne called"
+    }
+}
+class Both {
+    def __eq__(self, o) {
+        return true
+    }
+    def __ne__(self, o) {
+        return "ne wins"
+    }
+}
+class Neither {
+    def init(self, v) {
+        self.v = v
+    }
+}
+class Sub extends OnlyEq { }
+n = Neither(1)
+results = [
+    1 != 2, 2 != 2, "a" != "a", [1] != [2],
+    OnlyEq(1) != OnlyEq(1), OnlyEq(1) != OnlyEq(2),
+    OnlyNe(1) != OnlyNe(1),
+    Both() != Both(), Both() == Both(),
+    n != Neither(1), n != n,
+    Sub(3) != Sub(3), Sub(3) != Sub(4),
+]
+"#,
+        );
+        result.unwrap();
+        assert_eq!(
+            vm.globals.get("results").map(|v| crate::instructions::format_value(v, false)),
+            Some(
+                // __eq__ only: negated. __ne__ only: its own answer, returned as
+                // is. Both: __ne__. Neither: identity. Inherited __eq__ counts.
+                r#"[true, false, false, true, false, true, "ne called", "ne wins", true, true, false, false, true]"#
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn gc_marks_captured_cells_in_active_frames_and_survives() {
+        use crate::instructions::ALLOCATED_LISTS;
+
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0; 1],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+
+        // 1. Unreachable cyclic list that should be reclaimed
+        let leaked_ptr = {
+            let a = Value::new_list(Vec::new());
+            let ptr = match &a {
+                Value::List(l) => {
+                    l.borrow_mut().push(a.clone());
+                    l.as_ptr() as usize
+                }
+                _ => unreachable!(),
+            };
+            ptr
+        };
+
+        // 2. Active frame with cells and captured holding live list & dict
+        let captured_list = Value::new_list(vec![Value::Int(10), Value::Int(20)]);
+        let captured_dict = Value::new_dict(HashMap::new());
+        if let Value::Dict(d) = &captured_dict {
+            d.borrow_mut().insert(Key::from("answer"), Value::Int(42));
+        }
+
+        let cell1 = Rc::new(RefCell::new(captured_list.clone()));
+        let cell2 = Rc::new(RefCell::new(captured_dict.clone()));
+
+        let mut frame = Frame {
+            pc: 0,
+            slots: vec![],
+            cells: HashMap::new(),
+            captured: vec![cell2.clone()],
+            func_name: Some("test_func".into()),
+            discard_return: false,
+        };
+        frame.cells.insert(0, cell1.clone());
+        vm.frames.push(frame);
+
+        // Run GC
+        vm.gc_collect();
+
+        // Verify leaked list cycle was reclaimed
+        let leaked_alive = ALLOCATED_LISTS.with(|lists| {
+            lists
+                .borrow()
+                .iter()
+                .filter_map(|w| w.upgrade())
+                .any(|rc| rc.as_ptr() as usize == leaked_ptr)
+        });
+        assert!(!leaked_alive, "unreachable cycle must be reclaimed");
+
+        // Verify captured list and dict in active frame survived
+        {
+            let b1 = cell1.borrow();
+            match &*b1 {
+                Value::List(l) => assert_eq!(l.borrow().as_slice(), &[Value::Int(10), Value::Int(20)]),
+                _ => panic!("expected captured list in cell1"),
+            }
+        }
+        {
+            let b2 = cell2.borrow();
+            match &*b2 {
+                Value::Dict(d) => assert_eq!(d.borrow().get(&Key::from("answer")), Some(&Value::Int(42))),
+                _ => panic!("expected captured dict in cell2"),
+            }
+        }
+
+        // Mutating cell1 remains valid after GC
+        {
+            let b1 = cell1.borrow();
+            if let Value::List(l) = &*b1 {
+                l.borrow_mut().push(Value::Int(30));
+            }
+        }
+        {
+            let b1 = cell1.borrow();
+            match &*b1 {
+                Value::List(l) => assert_eq!(l.borrow().len(), 3),
+                _ => panic!("expected 3 items in list"),
+            }
+        }
+    }
+
+    #[test]
+    fn gc_marks_closure_captured_cells_and_survives_repeated_pressure() {
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0; 1],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+
+        // Closure captured cell holding list
+        let live_list = Value::new_list(vec![Value::Str("survivor".into())]);
+        let cell = Rc::new(RefCell::new(live_list.clone()));
+        let closure = Value::Closure(Rc::new(crate::instructions::ClosureData {
+            function: "closed".into(),
+            captured: vec![cell.clone()],
+        }));
+        vm.globals.insert("closure_fn".into(), closure);
+
+        // Repeated allocation pressure with unreachable cycles
+        for _ in 0..10 {
+            // Allocate unreachable cyclic garbage
+            let garbage = Value::new_list(vec![]);
+            if let Value::List(g) = &garbage {
+                g.borrow_mut().push(garbage.clone());
+            }
+            vm.gc_collect();
+        }
+
+        // Ensure captured list inside closure is still intact
+        {
+            let b = cell.borrow();
+            match &*b {
+                Value::List(l) => assert_eq!(l.borrow().as_slice(), &[Value::Str("survivor".into())]),
+                _ => panic!("closure captured cell must survive GC pressure"),
+            }
+        }
+    }
+
+    #[test]
+    fn gc_marks_an_error_in_flight_through_a_finally() {
+        // The error travels through the `finally` as that block's entry reason,
+        // held in a frame slot. The cleanup allocates enough cyclic garbage to
+        // force several collections while it is the only reference.
+        let (vm, result) = run_program(
+            r#"
+def payload() {
+    throw [10, [20], {"code": 500}]
+}
+caught = nil
+try {
+    try {
+        payload()
+    } finally {
+        for i in range(5000) {
+            junk = [i]
+            junk.append(junk)
+        }
+    }
+} catch e {
+    caught = e
+}
+"#,
+        );
+        result.unwrap();
+        assert_eq!(
+            vm.globals.get("caught").map(|v| crate::instructions::format_value(v, false)),
+            Some(r#"[10, [20], {"code": 500}]"#.to_string())
+        );
+    }
+
+    #[test]
+    fn a_nested_finally_cannot_drop_an_error_in_flight() {
+        // The outer error is in flight while its `finally` calls code that runs a
+        // whole try/finally/catch of its own. With one VM-wide slot for "the
+        // error being unwound", the inner one overwrote it, and the outer
+        // `finally` then fell through as though nothing had been raised.
+        let (vm, result) = run_program(
+            r#"
+log = []
+def helper() {
+    try {
+        try {
+            throw "inner"
+        } finally {
+            log.append("inner finally")
+        }
+    } catch e {
+        log.append("helper caught " + e)
+    }
+}
+def outer() {
+    try {
+        throw "OUTER"
+    } finally {
+        helper()
+        try {
+            try {
+                throw "same frame"
+            } finally {
+                log.append("same-frame finally")
+            }
+        } catch e {
+            log.append("caught " + e)
+        }
+    }
+    log.append("BUG: fell out of the try")
+}
+try {
+    outer()
+} catch e {
+    log.append("outer caught " + e)
+}
+"#,
+        );
+        result.unwrap();
+        assert_eq!(
+            vm.globals.get("log").map(|v| crate::instructions::format_value(v, false)),
+            Some(
+                r#"["inner finally", "helper caught inner", "same-frame finally", "caught same frame", "outer caught OUTER"]"#
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn gc_marks_function_params_defaults_and_survives() {
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0; 1],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+
+        let default_list = Value::new_list(vec![Value::Str("default_tag".into())]);
+        let mut default_dict_map = HashMap::new();
+        default_dict_map.insert(Key::from("retry"), Value::Int(3));
+        let default_dict = Value::new_dict(default_dict_map);
+
+        let sig = crate::compiler::FunctionSignature {
+            params: vec!["tags".into(), "opts".into()],
+            defaults: vec![Some(default_list.clone()), Some(default_dict.clone())],
+            vararg: None,
+            slot_count: 2,
+            is_generator: false,
+            is_async: false,
+        };
+        vm.function_params.insert("fetch".into(), sig);
+
+        for _ in 0..10 {
+            let garbage = Value::new_list(vec![]);
+            if let Value::List(g) = &garbage {
+                g.borrow_mut().push(garbage.clone());
+            }
+            vm.gc_collect();
+        }
+
+        match &default_list {
+            Value::List(l) => assert_eq!(l.borrow().as_slice(), &[Value::Str("default_tag".into())]),
+            _ => panic!("expected list"),
+        }
+        match &default_dict {
+            Value::Dict(d) => assert_eq!(d.borrow().get(&Key::from("retry")), Some(&Value::Int(3))),
+            _ => panic!("expected dict"),
+        }
+    }
+
+    #[test]
+    fn gc_marks_class_field_defaults_and_survives() {
+        let program = CompiledProgram {
+            instructions: vec![Instruction::Halt],
+            instruction_spans: vec![0..0; 1],
+            functions: HashMap::new(),
+            function_params: HashMap::new(),
+            classes: HashMap::new(),
+            method_kinds: HashMap::new(),
+        };
+        let mut vm = VM::new(&program);
+
+        let field_list = Value::new_list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let fields = Rc::new(vec![("items".to_string(), field_list.clone())]);
+        let class_val = Value::Class("Config".into(), vec![], HashMap::new(), fields);
+        vm.globals.insert("Config".into(), class_val);
+
+        for _ in 0..10 {
+            let garbage = Value::new_list(vec![]);
+            if let Value::List(g) = &garbage {
+                g.borrow_mut().push(garbage.clone());
+            }
+            vm.gc_collect();
+        }
+
+        match &field_list {
+            Value::List(l) => assert_eq!(l.borrow().as_slice(), &[Value::Int(1), Value::Int(2), Value::Int(3)]),
+            _ => panic!("class field default list must not be cleared"),
         }
     }
 }

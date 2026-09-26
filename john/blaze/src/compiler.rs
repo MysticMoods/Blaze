@@ -1295,12 +1295,10 @@ pub fn compile_statement_in(
             }
             program.push(Instruction::ClearTry);
             spans.push(span.clone());
-            let jump_to_cleanup = program.len();
-            program.push(Instruction::Jump(0));
-            spans.push(span.clone());
 
-            let cleanup_pc = program.len();
-            program[jump_to_cleanup] = Instruction::Jump(cleanup_pc);
+            // The cleanup is a `finally`, entered with a reason; see
+            // `compile_finally_entry`.
+            let (cleanup_pc, reason) = compile_finally_entry(program, spans, &span, scope);
             program[setup_idx] =
                 Instruction::SetupTry(crate::instructions::NO_CATCH, Some(cleanup_pc));
             program.push(ctx.load());
@@ -1310,6 +1308,8 @@ pub fn compile_statement_in(
             // WithExit always leaves exactly one value — `__exit__`'s return or a
             // Nil stand-in — so this Pop is correct on both paths.
             program.push(Instruction::Pop);
+            spans.push(span.clone());
+            program.push(reason.load());
             spans.push(span.clone());
             program.push(Instruction::EndFinally);
             spans.push(span.clone());
@@ -1427,11 +1427,14 @@ pub fn compile_statement_in(
 
             match finally_body {
                 Some(body) => {
-                    let finally_pc = program.len();
+                    let (finally_pc, reason) =
+                        compile_finally_entry(program, spans, &span, scope);
                     program[setup_idx] = Instruction::SetupTry(catch_pc, Some(finally_pc));
                     for s in body {
                         compile_statement_in(s, program, spans, loops, scope, pending);
                     }
+                    program.push(reason.load());
+                    spans.push(span.clone());
                     program.push(Instruction::EndFinally);
                     spans.push(span.clone());
                 }
@@ -1578,6 +1581,39 @@ fn fold_expr(expr: &Expr) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+/// Emit the entry to a `finally` block (or a `with` cleanup) and return its
+/// address, which is the `SetupTry` target, plus the temporary holding the
+/// reason it was entered.
+///
+/// A `finally` is reached four ways — falling out of the `try`, an error, a
+/// `return`, or a `break`/`continue` — and at its end has to carry on with
+/// whichever it was. The reason arrives on the stack (`Nil` for the fallthrough,
+/// pushed right here; a marker the VM pushes for the others) and is parked in a
+/// temporary of **this** `try` statement until the matching `EndFinally`.
+///
+/// Per-statement storage is the point. The reason used to live in one VM-wide
+/// field (and two per-frame ones), so any `try`/`finally` run *inside* a
+/// `finally` — directly, or in a function it called — overwrote the outer one's:
+/// an exception in flight was silently dropped and execution carried on after
+/// the `try` as if nothing had been raised. A temporary belongs to one statement
+/// in one frame activation, so nesting cannot reach it, a `break` out of the
+/// cleanup cannot leave it stale for someone else, and it travels with a
+/// suspended generator's frame.
+fn compile_finally_entry(
+    program: &mut Vec<Instruction>,
+    spans: &mut Vec<std::ops::Range<usize>>,
+    span: &std::ops::Range<usize>,
+    scope: &mut Scope,
+) -> (usize, Temp) {
+    let reason = scope.temp("finally", program.len());
+    program.push(Instruction::Push(Value::Nil));
+    spans.push(span.clone());
+    let finally_pc = program.len();
+    program.push(reason.store());
+    spans.push(span.clone());
+    (finally_pc, reason)
 }
 
 pub fn compile_expr(
@@ -1793,8 +1829,9 @@ pub fn compile_expr(
             spans.push(current_span.clone());
         }
         Expr::Comprehension { kind, element, value, variable, iterable, condition } => {
-            // Emitted as the same index loop `for` uses, with the accumulator in
-            // a temporary so the loop body can leave the stack alone.
+            // Emitted using the same iterator protocol (`GetIter` + `ForIter`)
+            // that `for` loops use, so comprehensions work over generators, sets,
+            // dicts, ranges, and any iterable object.
             macro_rules! emit {
                 ($inst:expr) => {{
                     program.push($inst);
@@ -1810,27 +1847,18 @@ pub fn compile_expr(
             emit!(acc.store());
 
             compile_expr(iterable, program, spans, current_span, scope, pending);
-            let seq = scope.temp("comp_seq", program.len());
-            emit!(seq.store());
-            emit!(Instruction::Push(Value::Int(0)));
-            let idx = scope.temp("comp_idx", program.len());
-            emit!(idx.store());
+            emit!(Instruction::GetIter);
+            let iter_obj = scope.temp("comp_iter", program.len());
+            emit!(iter_obj.store());
 
             let start = program.len();
-            emit!(idx.load());
-            emit!(seq.load());
-            emit!(Instruction::Len);
-            emit!(Instruction::Lt);
-            let exit_jump = program.len();
-            emit!(Instruction::JumpIfFalse(0));
-
-            emit!(seq.load());
-            emit!(idx.load());
-            emit!(Instruction::Index);
+            emit!(iter_obj.load());
+            let for_iter_idx = program.len();
+            emit!(Instruction::ForIter(0));
             emit!(scope.store(variable));
 
-            // A failed condition skips straight to the increment, so the element
-            // expression is never evaluated for it.
+            // A failed condition skips straight to the next iteration, so the
+            // element expression is never evaluated for it.
             let skip_jump = condition.as_ref().map(|cond| {
                 compile_expr(cond, program, spans, current_span, scope, pending);
                 let at = program.len();
@@ -1854,23 +1882,14 @@ pub fn compile_expr(
                 }
             }
 
-            let incr = program.len();
             if let Some(at) = skip_jump {
-                program[at] = Instruction::JumpIfFalse(incr);
+                program[at] = Instruction::JumpIfFalse(start);
             }
-            program.push(idx.load());
-            spans.push(current_span.clone());
-            program.push(Instruction::Push(Value::Int(1)));
-            spans.push(current_span.clone());
-            program.push(Instruction::Add);
-            spans.push(current_span.clone());
-            program.push(idx.store());
-            spans.push(current_span.clone());
             program.push(Instruction::Jump(start));
             spans.push(current_span.clone());
 
             let end = program.len();
-            program[exit_jump] = Instruction::JumpIfFalse(end);
+            program[for_iter_idx] = Instruction::ForIter(end);
 
             program.push(acc.load());
             spans.push(current_span.clone());

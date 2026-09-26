@@ -1,0 +1,67 @@
+# Division and modulo: what each operator means on each numeric type, and what
+# happens at a zero divisor. The values themselves are pinned against CPython in
+# float_divmod_cpython.bl; this file covers the rules around them.
+
+# Integer `/` truncates toward zero. That is Blaze's deliberate difference from
+# Python 3, and nothing about the float work changes it.
+print(7 / 2, -7 / 2, 7 / -2, -7 / -2)
+# `//` floors and `%` takes the divisor's sign, on integers as on floats.
+print(7 // 2, -7 // 2, 7 // -2, -7 // -2)
+print(7 % 3, -7 % 3, 7 % -3, -7 % -3)
+# A float operand makes `/` true division, and `//` a float floor.
+print(7.0 / 2, 7 / 2.0, -7.0 / 2, 7.0 // 2, -7 // 2.0)
+print(7.0 % 3, -7 % 3.0, 7 % 2.5, -7 % 2.5)
+# `(a // b) * b + a % b == a` for floats as for integers.
+for pair in [[7.5, 2.0], [-7.5, 2.0], [7.5, -2.0], [-7.5, -2.0], [1.0, 0.1]] {
+    a = pair[0]
+    b = pair[1]
+    print(a, b, (a // b) * b + a % b == a)
+}
+# A bool is the integer 0 or 1 here too.
+print(5 // true, 5 % true, 5.5 // true)
+
+# A zero divisor raises ZeroDivisionError from every operator, for every
+# numeric type. Float `/` used to return inf instead, alone among them.
+def apply(a, op, b) {
+    if op == "/" {
+        return a / b
+    }
+    if op == "//" {
+        return a // b
+    }
+    return a % b
+}
+def attempt(a, op, b) {
+    try {
+        print(a, op, b, "=", apply(a, op, b))
+    } catch e {
+        print(a, op, b, "->", e.kind, e.message)
+    }
+}
+for op in ["/", "//", "%"] {
+    attempt(5, op, 0)
+    attempt(5.0, op, 0.0)
+    attempt(5, op, 0.0)
+    attempt(5.0, op, -0.0)
+    attempt(5, op, false)
+    attempt(2 ** 100, op, 0)
+    attempt(2 ** 100, op, 0.0)
+}
+
+# A non-number is a TypeError *before* the divisor is looked at: the operation
+# is meaningless whatever it is divided by, so being zero is not the problem.
+for op in ["/", "//", "%"] {
+    attempt("x", op, 0)
+    attempt([1], op, 0.0)
+}
+
+try {
+    x = 1.5 % 0
+} catch e (ZeroDivisionError) {
+    print("caught as ZeroDivisionError")
+}
+try {
+    x = "s" // 0
+} catch e (TypeError) {
+    print("caught as TypeError")
+}

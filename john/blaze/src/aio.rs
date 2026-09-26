@@ -73,6 +73,19 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
+    /// Every value the loop holds, for the collector. A task awaiting another is
+    /// a suspended coroutine held by nothing but this list, and a finished task's
+    /// result waits here until someone awaits it.
+    pub(crate) fn for_each_value(&self, visit: &mut dyn FnMut(&Value)) {
+        for task in &self.tasks {
+            visit(&Value::Coroutine(task.state.clone()));
+            visit(&task.send);
+            if let Some(Ok(value) | Err(value)) = &task.result {
+                visit(value);
+            }
+        }
+    }
+
     fn add(&mut self, state: Rc<RefCell<GenState>>) -> usize {
         self.tasks.push(Task {
             state,

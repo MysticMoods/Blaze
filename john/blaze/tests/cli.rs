@@ -311,9 +311,7 @@ fn a_bundle_runs_what_the_c_backend_refuses() {
         .output()
         .expect("the bundle did not run");
     assert_eq!(
-        String::from_utf8_lossy(&ran.stdout).replace("
-", "
-"),
+        String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
         stdout(&interpreted),
         "a bundle must behave exactly like `blaze run` on the same script"
     );
@@ -340,9 +338,7 @@ print(len(sys.argv), sys.argv[1], sys.argv[2])
         .output()
         .expect("the bundle did not run");
     assert_eq!(
-        String::from_utf8_lossy(&ran.stdout).replace("
-", "
-"),
+        String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"),
         "3 run --flag
 "
     );
@@ -419,4 +415,256 @@ fn an_assembly_build_writes_assembly() {
         "{} does not look like assembly for this program",
         Path::new(&written).display()
     );
+}
+
+#[test]
+fn comprehensions_support_generators_sets_dicts_and_ranges() {
+    let sandbox = Sandbox::new("comprehensions_iter");
+    sandbox.write(
+        "app.bl",
+        r#"
+def counts() {
+    for i in range(3) {
+        yield i * i
+    }
+}
+print([n for n in counts()])
+print([n for n in range(5) if n % 2 == 0])
+print({n for n in [1, 2, 2, 3]})
+print({n: n * 2 for n in [1, 2]})
+"#,
+    );
+
+    let output = sandbox.run(&["run", "app.bl"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    // Line by line, so each comprehension is checked against its own answer —
+    // a `contains` over the whole output let the dict line pass on digits
+    // printed by the others.
+    assert_eq!(
+        stdout(&output),
+        "[0, 1, 4]\n[0, 2, 4]\n{1, 2, 3}\n{1: 2, 2: 4}\n"
+    );
+}
+
+#[test]
+fn binary_collision_prefers_blaze_source_over_executable() {
+    let sandbox = Sandbox::new("binary_collision");
+    // Write mock binary executable `app`
+    std::fs::write(sandbox.path("app"), b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0").unwrap();
+    // Write blaze source `app.bl`
+    sandbox.write("app.bl", "print(\"from blaze source\")\n");
+
+    let output = sandbox.run(&["run", "app"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "from blaze source\n");
+}
+
+/// Copy the `blaze` binary itself into the sandbox, as a native executable whose
+/// output is known on every platform: `<copy> version` prints the version line.
+fn copy_of_blaze(sandbox: &Sandbox, name: &str) -> String {
+    let file = format!("{}{}", name, std::env::consts::EXE_SUFFIX);
+    std::fs::copy(BLAZE, sandbox.path(&file)).expect("copy the blaze binary");
+    file
+}
+
+#[test]
+fn a_local_executable_runs_when_there_is_no_source() {
+    let sandbox = Sandbox::new("binary_fallback");
+    let tool = copy_of_blaze(&sandbox, "tool");
+
+    // Arguments after the target reach the program, as they reach a script.
+    let output = sandbox.run(&["run", &tool, "version"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).starts_with("Blaze Version"), "{}", stdout(&output));
+
+    // Its exit code comes back unchanged, not flattened to 1.
+    let failing = sandbox.run(&["run", &tool, "run", "missing.bl"]);
+    assert_eq!(failing.status.code(), Some(1), "{}", stderr(&failing));
+}
+
+/// `Command::new("tool")` searches `PATH` for a bare name, so `blaze run tool`
+/// used to run *some other* `tool` rather than the file it resolved. Unix-only
+/// because that is where a script can stand in for the impostor.
+#[cfg(unix)]
+#[test]
+fn a_local_executable_is_never_looked_up_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new("binary_path_collision");
+    copy_of_blaze(&sandbox, "tool");
+    std::fs::create_dir_all(sandbox.path("elsewhere")).unwrap();
+    let impostor = sandbox.path("elsewhere/tool");
+    std::fs::write(&impostor, "#!/bin/sh\necho FROM_PATH\n").unwrap();
+    std::fs::set_permissions(&impostor, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path = format!(
+        "{}:{}",
+        sandbox.path("elsewhere").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new(BLAZE)
+        .args(["run", "tool", "version"])
+        .current_dir(&sandbox.dir)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).starts_with("Blaze Version"),
+        "ran the wrong program: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn source_is_never_mistaken_for_a_binary() {
+    let sandbox = Sandbox::new("source_not_binary");
+    // `MZ` is the first two bytes of a Windows executable -- and a legal Blaze
+    // identifier. Neither this, nor the extensionless copy, is an executable.
+    sandbox.write("mz.bl", "MZ = 5\nprint(MZ)\n");
+    sandbox.write("mzscript", "MZ = 6\nprint(MZ)\n");
+    // A NUL inside a comment is still valid source.
+    std::fs::write(sandbox.path("nul.bl"), b"print(7)\n# \0 in a comment\n").unwrap();
+
+    for (args, want) in [
+        (["run", "mz.bl"], "5\n"),
+        (["run", "mzscript"], "6\n"),
+        (["run", "nul.bl"], "7\n"),
+    ] {
+        let output = sandbox.run(&args);
+        assert!(output.status.success(), "{:?}: {}", args, stderr(&output));
+        assert_eq!(stdout(&output), want, "{:?}", args);
+    }
+}
+
+#[test]
+fn a_bl_path_is_always_read_as_source() {
+    let sandbox = Sandbox::new("bl_is_source");
+    // A real executable under a `.bl` name: the user asked for a script, so it
+    // is read as one -- and refused as one -- rather than launched.
+    let copied = copy_of_blaze(&sandbox, "tool");
+    std::fs::rename(sandbox.path(&copied), sandbox.path("fake.bl")).unwrap();
+
+    let output = sandbox.run(&["run", "fake.bl", "version"]);
+    assert!(!output.status.success());
+    assert!(!stdout(&output).contains("Blaze Version"), "the binary was executed");
+    assert!(stderr(&output).contains("Failed to read fake.bl"), "{}", stderr(&output));
+}
+
+#[test]
+fn a_broken_executable_or_a_missing_target_fails_cleanly() {
+    let sandbox = Sandbox::new("binary_invalid");
+    // A valid ELF identification block followed by nothing an OS can load.
+    std::fs::write(sandbox.path("broken"), b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0").unwrap();
+    let output = sandbox.run(&["run", "broken"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("Failed to execute"), "{}", stderr(&output));
+
+    let output = sandbox.run(&["run", "nothere"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("'nothere' or 'nothere.bl' not found"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn relative_module_resolution_resolves_sibling_from_different_cwd() {
+    let sandbox = Sandbox::new("relative_modules");
+    std::fs::create_dir_all(sandbox.path("subdir")).unwrap();
+    std::fs::write(
+        sandbox.path("subdir/helper.bl"),
+        "message = \"resolved sibling module\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sandbox.path("subdir/main.bl"),
+        "import helper\nprint(helper.message)\n",
+    )
+    .unwrap();
+
+    // Invoked from sandbox root (outside subdir)
+    let output = sandbox.run(&["run", "subdir/main.bl"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "resolved sibling module\n");
+}
+
+#[test]
+fn mixed_class_member_ordering_and_keyword_properties() {
+    let sandbox = Sandbox::new("class_ordering_and_keywords");
+    sandbox.write(
+        "app.bl",
+        r#"
+class Widget {
+    header = "head"
+    def get_header(self) { return self.header }
+    footer = "foot"
+    def get_footer(self) { return self.footer }
+}
+w = Widget()
+print(w.get_header(), w.get_footer())
+
+class Keywords {
+    def init(self) {
+        self.match = 1
+        self.case = 2
+        self.async = 3
+        self.await = 4
+        self.new = 5
+        self.nil = 6
+        self.def = 7
+        self.global = 8
+        self.assert = 9
+    }
+}
+k = Keywords()
+print(k.match, k.case, k.async, k.await, k.new, k.nil, k.def, k.global, k.assert)
+"#,
+    );
+
+    let output = sandbox.run(&["run", "app.bl"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("head foot"), "class member mixed ordering: {}", out);
+    assert!(out.contains("1 2 3 4 5 6 7 8 9"), "keyword properties: {}", out);
+}
+
+#[test]
+fn ne_dunder_and_structural_equality_semantics() {
+    let sandbox = Sandbox::new("dunders_and_equality");
+    sandbox.write(
+        "app.bl",
+        r#"
+class Box {
+    def init(self, v) { self.v = v }
+    def __eq__(self, o) { return self.v == o.v }
+}
+b1 = Box(10)
+b2 = Box(10)
+b3 = Box(20)
+print(b1 == b2, b1 != b2, b1 == b3, b1 != b3)
+
+d1 = {"a": 1, "b": 2}
+d2 = {"a": 1, "b": 2}
+d3 = {"a": 1, "b": 3}
+print(d1 == d2, d1 != d2, d1 == d3, d1 != d3)
+
+s1 = {1, 2}
+s2 = {1, 2}
+s3 = s1
+print(s1 == s2, s1 is s2, s1 is s3)
+"#,
+    );
+
+    let output = sandbox.run(&["run", "app.bl"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    let lines: Vec<&str> = out.lines().collect();
+    // One assertion per line: the Box and dict lines happen to print the same
+    // four booleans, so a `contains` could not tell which one was right.
+    assert_eq!(lines.len(), 3, "{}", out);
+    assert_eq!(lines[0], "true false false true", "Box: __eq__ drives == and !=");
+    assert_eq!(lines[1], "true false false true", "dicts compare structurally");
+    assert_eq!(lines[2], "true false true", "set equality is not identity");
 }

@@ -27,6 +27,7 @@ use chumsky::{Parser, Stream};
 use logos::Logos;
 use std::env;
 use std::fs;
+use std::path::Path;
 use crate::instructions::Instruction;
 use std::io::Write;
 
@@ -328,6 +329,19 @@ fn main() {
 }
 
 fn run_file(file_path: &str) -> bool {
+    let path = Path::new(file_path);
+    // A `.bl` path is source, whatever its bytes: the user named a script.
+    if !targets::is_source_path(path) {
+        // A bundle carries its own script, which runs here exactly as it would
+        // by launching the bundle.
+        if let Some(script) = bundle::payload_of(path) {
+            return run_source(&script, file_path);
+        }
+        if targets::is_binary_executable(path) {
+            return run_native(path);
+        }
+    }
+
     let code = match fs::read_to_string(file_path) {
         Ok(c) => c,
         Err(e) => {
@@ -336,6 +350,42 @@ fn run_file(file_path: &str) -> bool {
         }
     };
     run_source(&code, file_path)
+}
+
+/// Launch a native executable that `blaze run` resolved to, forwarding the
+/// script arguments and the exit code.
+///
+/// The path is made absolute first, and that is the point of this function.
+/// `Command::new("date")` does not mean `./date`: a bare name is looked up on
+/// `PATH` (`execvp` on Unix), so `blaze run date` would run the system's `date`
+/// rather than the file the resolver actually found. A path with a directory in
+/// it is never searched for, on any platform.
+fn run_native(path: &Path) -> bool {
+    let program = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match env::current_dir() {
+            Ok(dir) => dir.join(path),
+            Err(e) => {
+                eprintln!("❌ Failed to execute {}: {}", path.display(), e);
+                return false;
+            }
+        }
+    };
+    let args: Vec<String> = stdlib::SCRIPT_ARGS.get().cloned().unwrap_or_default();
+    match std::process::Command::new(&program).args(args.iter().skip(1)).status() {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            // The program's own failure code, not a generic 1, so `blaze run tool`
+            // is as scriptable as running `tool`. A signal has no code.
+            std::io::stdout().flush().ok();
+            std::process::exit(status.code().filter(|c| *c != 0).unwrap_or(1));
+        }
+        Err(e) => {
+            eprintln!("❌ Failed to execute {}: {}", path.display(), e);
+            false
+        }
+    }
 }
 
 /// Run a program already in hand.

@@ -88,10 +88,21 @@ fn iterators_of(vm: &mut VM, packed: Value, who: &str) -> Result<Vec<Value>, Str
 fn key_all(vm: &mut VM, items: &[Value], key: Option<&Value>) -> Result<Vec<Value>, String> {
     match key {
         None => Ok(items.to_vec()),
-        Some(f) => items
-            .iter()
-            .map(|v| vm.call_value(f, vec![v.clone()]))
-            .collect(),
+        Some(f) => {
+            // The items may be a snapshot held nowhere else (`sort` empties its
+            // list for the duration), and each key is held only here until the
+            // sort — while every later key call can run a collection.
+            for item in items {
+                vm.root(item.clone());
+            }
+            let mut keys = Vec::with_capacity(items.len());
+            for item in items {
+                let key = vm.call_value(f, vec![item.clone()])?;
+                vm.root(key.clone());
+                keys.push(key);
+            }
+            Ok(keys)
+        }
     }
 }
 

@@ -375,37 +375,20 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                 slice_body.or(expr.clone().map(Postfix::Index))
                     .delimited_by(just(Token::LeftBracket), just(Token::RightBracket)),
                 arg_list.clone().map(|(args, kw)| Postfix::Call(args, kw)),
-                // A keyword is accepted as a property name. After a `.` a name is
-                // the only thing that can follow, so there is no ambiguity to
+                // Any keyword is accepted as a property name. After a `.` a name
+                // is the only thing that can follow, so there is no ambiguity to
                 // resolve — and without this `gen.throw(e)` cannot be written at
                 // all, since `throw` is a statement keyword. It also makes a dict
-                // entry named `from` or `in` reachable with `.` rather than only
-                // through `d["from"]`.
+                // entry or field named `from`, `match`, or `nil` reachable with
+                // `.`. Keywords stay reserved everywhere else.
                 just(Token::Dot)
-                    .ignore_then(select! {
-                        Token::Identifier(s) => s,
-                        Token::KwThrow => "throw".to_string(),
-                        Token::KwFrom => "from".to_string(),
-                        Token::KwIn => "in".to_string(),
-                        Token::KwIf => "if".to_string(),
-                        Token::KwElse => "else".to_string(),
-                        Token::KwNot => "not".to_string(),
-                        Token::KwAnd => "and".to_string(),
-                        Token::KwOr => "or".to_string(),
-                        Token::KwReturn => "return".to_string(),
-                        Token::KwClass => "class".to_string(),
-                        Token::KwImport => "import".to_string(),
-                        Token::KwTry => "try".to_string(),
-                        Token::KwCatch => "catch".to_string(),
-                        Token::KwFinally => "finally".to_string(),
-                        Token::KwYield => "yield".to_string(),
-                        Token::KwWith => "with".to_string(),
-                        Token::KwDel => "del".to_string(),
-                        Token::KwWhile => "while".to_string(),
-                        Token::KwFor => "for".to_string(),
-                        Token::KwBreak => "break".to_string(),
-                        Token::KwContinue => "continue".to_string(),
-                    })
+                    .ignore_then(filter_map(|span, token: Token| match token {
+                        Token::Identifier(s) => Ok(s),
+                        other => match other.keyword_name() {
+                            Some(name) => Ok(name.to_string()),
+                            None => Err(Simple::expected_input_found(span, None, Some(other))),
+                        },
+                    }))
                     .map(Postfix::Property),
             )).repeated()
         ).foldl(|expr, postfix| match postfix {
@@ -1231,6 +1214,23 @@ pub fn function_parser() -> impl Parser<Token, FunctionDef, Error = Simple<Token
 }
 
 pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
+    enum ClassMember {
+        Field(Statement),
+        Method(FunctionDef),
+    }
+
+    let class_member = function_parser()
+        .map(ClassMember::Method)
+        .or(
+            statement_parser()
+                .try_map(|stmt, span| match stmt.node {
+                    StatementNode::NestedFunction(_) => {
+                        Err(Simple::custom(span, "methods are parsed separately"))
+                    }
+                    _ => Ok(ClassMember::Field(stmt)),
+                }),
+        );
+
     just(Token::KwClass)
         .ignore_then(select! { Token::Identifier(s) => s })
         .then(
@@ -1245,26 +1245,23 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
         )
         .then_ignore(just(Token::Colon).or_not())
         .then_ignore(just(Token::LeftBrace))
-        // Field declarations only. `def` must be rejected here so the methods
-        // parser below claims it; otherwise a method is swallowed as a nested
-        // function statement and never registered on the class.
-        .then(
-            statement_parser()
-                .try_map(|stmt, span| match stmt.node {
-                    StatementNode::NestedFunction(_) => {
-                        Err(Simple::custom(span, "methods are parsed separately"))
-                    }
-                    _ => Ok(stmt),
-                })
-                .repeated(),
-        )
-        .then(function_parser().repeated())
+        .then(class_member.repeated())
         .then_ignore(just(Token::RightBrace))
-        .map(|(((name, extends), fields), methods)| ClassDef {
-            name,
-            extends,
-            fields,
-            methods,
+        .map(|((name, extends), members)| {
+            let mut fields = Vec::new();
+            let mut methods = Vec::new();
+            for m in members {
+                match m {
+                    ClassMember::Field(f) => fields.push(f),
+                    ClassMember::Method(m) => methods.push(m),
+                }
+            }
+            ClassDef {
+                name,
+                extends,
+                fields,
+                methods,
+            }
         })
 }
 

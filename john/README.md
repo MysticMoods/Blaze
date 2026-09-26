@@ -64,7 +64,7 @@ TCP sockets stay available either way — only HTTP needs `ureq`.
 
 | Command | Description |
 | --- | --- |
-| `blaze run <file>` | Compile and execute a script. `app` finds `app.bl` |
+| `blaze run <file>` | Compile and execute a script. `app` finds `app.bl`; a native executable with no `.bl` beside it is launched instead |
 | `blaze` | Start the interactive REPL |
 | `blaze test` | Run every `tests/test_*.bl` (must be run from `blaze/`) |
 | `blaze fmt [--check] <path>...` | Format `.bl` files in place; `--check` only reports |
@@ -77,9 +77,23 @@ All commands exit non-zero on failure.
 
 ### Compile targets
 
-A positional `<file>` resolves in two steps: the exact name if it exists on
-disk, then `<file>.bl`. So `blaze run app` and `blaze run app.bl` both work, and
-a file genuinely called `app` is still reachable.
+A positional `<file>` resolves like this:
+
+1. A name ending in `.bl` is that file, and it is always run as Blaze source.
+2. If `app` is a native executable and `app.bl` also exists, the source wins —
+   so `blaze run app` still runs your script after `blaze compile host app`
+   has built a binary of the same name next to it.
+3. Otherwise the exact name if it exists on disk, then `<file>.bl`. So
+   `blaze run app` and `blaze run app.bl` both work, and a script genuinely
+   called `app` is still reachable.
+
+When the file it finds is a native executable — ELF, Windows PE, or Mach-O
+(including universal binaries), recognised by their real headers — `blaze run`
+launches it with the remaining arguments and exits with its exit code. It is
+always the file that was found: `blaze run tool` runs `./tool`, never a `tool`
+somewhere on `PATH`. A bundle made by `blaze compile bundle` runs its embedded
+script. Anything else is read as source; a text file that merely starts with
+`MZ` or contains a NUL byte is not mistaken for a binary.
 
 | Command | Produces |
 | --- | --- |
@@ -589,9 +603,12 @@ lib = ffi.open("kernel32.dll")
 print(ffi.call(lib, "GetTickCount", [], "int"))
 ```
 
-Imports resolve in this order: built-in module → `./<name>.bl` →
-`./blaze_packages/<name>.bl` → `./blaze_packages/<name>/<name>.bl` → each entry of
-the `BLAZE_PATH` environment variable.
+Imports resolve in this order: built-in module → the directory of the **importing
+file** (`<dir>/<name>.bl`, then its `blaze_packages/`) → the current directory
+(`./<name>.bl` → `./blaze_packages/<name>.bl` → `./blaze_packages/<name>/<name>.bl`)
+→ each entry of the `BLAZE_PATH` environment variable (`;`-separated on Windows,
+`:` elsewhere). The importing file's directory comes first, so a module's own
+siblings are found whichever directory you run it from.
 
 ### async/await
 
@@ -766,6 +783,10 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   operation on negatives: `/` truncates toward zero (`-7 / 2` is `-3`) where `//`
   floors like Python's (`-7 // 2` is `-4`). Python 3 makes `/` true division and
   always returns a float; matching it is a breaking change and has not been made.
+  With a float on either side `/` is true division, and `//` and `%` give exactly
+  CPython's answers (`-7.5 // 2` is `-4.0`, `-7.5 % 2` is `0.5`, `5.0 % inf` is
+  `5.0`). A zero divisor raises `ZeroDivisionError` from all three operators, for
+  floats as well as integers.
 
 ## Development
 
@@ -784,7 +805,7 @@ There are two test layers:
   `.out` file, and the harness in [`tests/golden.rs`](blaze/tests/golden.rs) compares
   stdout byte-for-byte, so a wrong *answer* fails — not just a crash. Unit tests live
   beside the code in `src/lexer.rs` and `src/vm.rs`.
-- **`blaze test`** runs `tests/test_*.bl`, which exercise FFI and subprocesses against
+- **`blaze test`** runs the seven `tests/test_*.bl` scripts, which exercise FFI and subprocesses against
   the host OS. These are not hermetic and only assert that nothing errored.
 
 After an intentional behaviour change, regenerate the goldens and review the diff:

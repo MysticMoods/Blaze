@@ -1,0 +1,8 @@
+# Imported by gc_roots.bl. Its top level allocates enough cyclic garbage to make
+# the module's own VM collect several times while it runs.
+junk = nil
+for i in range(5000) {
+    junk = [i]
+    junk.append(junk)
+}
+answer = 42

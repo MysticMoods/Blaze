@@ -1,0 +1,9 @@
+lists: true false true
+sets: true false true false
+dicts: true false true
+tuples: true false false true
+tuple equality is unaffected: true
+scalars: true true true true
+across types: false false false false
+after mutation: true true
+generators: true false

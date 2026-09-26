@@ -1,0 +1,19 @@
+inner finally
+helper caught inner
+same-frame finally
+caught same frame
+outer caught OUTER
+recursive bottom
+finally return wins
+2
+[1, 2]
+clean after break
+1 2
+gen raised gen error
+exit handled inside exit
+with propagated with body
+inner finally 0
+inner finally 1
+R
+outer finally ran
+value

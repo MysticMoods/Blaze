@@ -1,0 +1,184 @@
+# How a `finally` block carries on after it runs: re-raise the error in flight,
+# resume the `return`, or continue the `break`/`continue` -- and how those
+# nest. Every expected line was checked against CPython's behaviour for the
+# same program.
+#
+# The reason a `finally` was entered lives in a temporary of its own `try`
+# statement. It used to be one VM-wide slot, which three things broke:
+#   - a try/finally run *inside* a finally overwrote the outer error, which was
+#     then silently dropped;
+#   - leaving a finally by `break`/`continue` left the error behind, and the
+#     next unrelated finally re-raised it;
+#   - `return` stopped at a catch-only `try`, skipping an enclosing finally.
+
+# 1. An error in flight survives a nested try/finally/catch, in a called
+#    function and in the same frame.
+def helper() {
+    try {
+        try {
+            throw "inner"
+        } finally {
+            print("inner finally")
+        }
+    } catch e {
+        print("helper caught", e)
+    }
+}
+def outer() {
+    try {
+        throw "OUTER"
+    } finally {
+        helper()
+        try {
+            try {
+                throw "same frame"
+            } finally {
+                print("same-frame finally")
+            }
+        } catch e {
+            print("caught", e)
+        }
+    }
+    print("BUG: fell out of the try")
+}
+try {
+    outer()
+} catch e {
+    print("outer caught", e)
+}
+
+# 2. The same at every level of a recursion.
+def recursive(n) {
+    try {
+        if n == 0 {
+            throw "bottom"
+        }
+        recursive(n - 1)
+    } finally {
+        try {
+            try {
+                throw "noise"
+            } finally {
+                x = n
+            }
+        } catch e {
+            y = e
+        }
+    }
+}
+try {
+    recursive(5)
+} catch e {
+    print("recursive", e)
+}
+def swallow() {
+    try {
+        throw "lost"
+    } finally {
+        return "finally return wins"
+    }
+}
+print(swallow())
+def override() {
+    try {
+        return 1
+    } finally {
+        return 2
+    }
+}
+print(override())
+def loop_continue() {
+    out = []
+    for i in range(3) {
+        try {
+            if i == 0 {
+                throw "e0"
+            }
+            out.append(i)
+        } finally {
+            if i == 0 {
+                continue
+            }
+        }
+    }
+    return out
+}
+print(loop_continue())
+def loop_break() {
+    for i in range(3) {
+        try {
+            throw "eb"
+        } finally {
+            break
+        }
+    }
+    try {
+        x = 1
+    } finally {
+        y = 2
+    }
+    return "clean after break"
+}
+print(loop_break())
+def gen() {
+    try {
+        yield 1
+        throw "gen error"
+    } finally {
+        yield 2
+    }
+}
+g = gen()
+print(next(g), next(g))
+try {
+    next(g)
+} catch e {
+    print("gen raised", e)
+}
+class Ctx {
+    def __enter__(self) {
+        return self
+    }
+    def __exit__(self) {
+        try {
+            throw "inside exit"
+        } catch e {
+            print("exit handled", e)
+        }
+    }
+}
+try {
+    with Ctx() as c {
+        throw "with body"
+    }
+} catch e {
+    print("with propagated", e)
+}
+def ret_in_try_with_loop_finally() {
+    try {
+        return "R"
+    } finally {
+        for i in range(2) {
+            try {
+                continue
+            } finally {
+                print("inner finally", i)
+            }
+        }
+    }
+}
+print(ret_in_try_with_loop_finally())
+
+# 3. `return` through a catch-only `try` still runs the enclosing finally.
+def through_catch() {
+    try {
+        try {
+            return "value"
+        } catch e {
+            print("never")
+        }
+    } finally {
+        print("outer finally ran")
+    }
+}
+print(through_catch())

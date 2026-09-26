@@ -62,9 +62,9 @@ Two layers, and they are not interchangeable:
 - `tests/cases/*.bl` each have a committed `.out`; [tests/golden.rs](john/blaze/tests/golden.rs) runs the script and diffs stdout byte-for-byte, so a wrong *answer* fails, not just a crash. Cases must be deterministic — no clock, network, or host OS.
 - Unit tests live beside the code in `src/lexer.rs` and `src/vm.rs` (bin crates support inline `#[cfg(test)]`; there is no lib target, which is why `golden.rs` drives the built binary via `env!("CARGO_BIN_EXE_blaze")` instead of importing).
 - After an intentional behaviour change: `BLESS=1 cargo test --test golden` rewrites every `.out`. **Read the diff** — blessing blindly enshrines bugs.
-- Four cases carry `# golden: cpython-derived` on the first line. Their `.out` files hold **CPython's** output, not Blaze's, so `BLESS=1` deliberately refuses to touch them and prints why; they are still compared, so a divergence fails the run instead of quietly updating a file. Regenerate them with the scripts in [tests/tools/](john/blaze/tests/tools/) — never by blessing.
+- Nine cases carry `# golden: cpython-derived` on the first line. Their `.out` files hold **CPython's** output, not Blaze's, so `BLESS=1` deliberately refuses to touch them and prints why; they are still compared, so a divergence fails the run instead of quietly updating a file. Regenerate them with the scripts in [tests/tools/](john/blaze/tests/tools/) — never by blessing.
 
-**`blaze test`** — runs `tests/test_*.bl`, which load a C library through the FFI and spawn a subprocess. Non-hermetic, so these live outside `tests/cases/`. All six pass on Windows *and* Linux: `test_ffi.bl` picks its library from `sys.platform` (msvcrt, libc.so.6, or libSystem) and calls `abs`, which every C runtime exports and whose answer can actually be checked. CI still gates this suite to Windows.
+**`blaze test`** — runs `tests/test_*.bl`, which load a C library through the FFI and spawn a subprocess. Non-hermetic, so these live outside `tests/cases/`; a hermetic regression script belongs in `tests/cases/` instead, where it runs on all three CI platforms. Each script must `throw` on a wrong answer — the runner only sees whether the script raised, so a printed `FAILED` is a pass. All seven pass on Windows *and* Linux (`test_process.bl` runs `cmd.exe` or `sh` by platform): `test_ffi.bl` picks its library from `sys.platform` (msvcrt, libc.so.6, or libSystem) and calls `abs`, which every C runtime exports and whose answer can actually be checked. CI still gates this suite to Windows.
 
 ```powershell
 cd john\blaze
@@ -173,18 +173,43 @@ Two rules follow:
 
 `tests/c_backend.rs` holds the two obligations: unsupported input is refused and leaves no `.c` behind, and supported input is transpiled, compiled with a real C compiler, run, and diffed against `blaze run`. The differential test skips itself when no C compiler is on PATH.
 
-Known remaining divergences from the interpreter, both narrow: floats needing exponent notation format differently, and the emitted C does not typecheck its operands (`"a" - 1` is nonsense in both, but the interpreter says so).
+Known remaining divergences from the interpreter, all narrow: floats needing exponent notation format differently; the emitted C does not typecheck its operands (`"a" - 1` is nonsense in both, but the interpreter says so); and a zero divisor raises `ZeroDivisionError` in the interpreter but is C arithmetic in the emitted code (`inf` for floats, undefined for integers).
 
 ### File resolution and the compile targets
 
 [targets.rs](john/blaze/src/targets.rs) holds both.
 
-`resolve_blaze_file` is the positional-argument rule, and the order is the whole
-of it: **the exact string if it names a file, then `+ ".bl"`.** Exact-first is
-what keeps a file genuinely called `app` reachable and stops the suffix being
-forced on. It backs `blaze run`, `blaze compile`, and the bare `blaze app`
-shorthand — which now also means a mistyped subcommand reaches
-`Unknown command` only after failing to resolve as a file.
+`resolve_blaze_file` is the positional-argument rule. It backs `blaze run`,
+`blaze compile`, and the bare `blaze app` shorthand — which also means a
+mistyped subcommand reaches `Unknown command` only after failing to resolve as a
+file. In order:
+
+1. **A name ending in `.bl` is that file and nothing else.**
+2. **A native executable loses to its source.** If `app` is an executable and
+   `app.bl` exists, `app.bl` runs — the usual case is a script with the binary
+   `blaze compile host` built from it beside it.
+3. **Otherwise exact first, then `+ ".bl"`.** Exact-first is what keeps a
+   source file genuinely called `app` reachable and stops the suffix being
+   forced on.
+
+`blaze run` then decides what the resolved file *is*. A `.bl` path is always
+source, whatever its bytes. Anything else is, in turn, a bundle (its embedded
+script runs in-process), a native executable (launched with the script
+arguments, its exit code forwarded), or source.
+
+Two things about executing a binary are deliberate:
+
+- **`executable_format` reads real headers**: ELF's identification block,
+  Mach-O's magics (a fat binary also needs a plausible architecture count,
+  because a Java class file shares its magic), and for PE the `PE\0\0`
+  signature at the offset the DOS header names. The first version accepted any
+  file starting `MZ` or containing a NUL — and `MZ = 5` is a legal first line of
+  Blaze, and a NUL can sit in a comment. A false positive refuses to run a valid
+  script, so every check has to be structural.
+- **`run_native` makes the path absolute before launching it.** `Command::new`
+  looks a bare name up on `PATH` (`execvp`), so `blaze run date` ran the
+  system's `date` rather than `./date`, and a local binary not on `PATH` could
+  not be run at all. A path containing a directory is never searched for.
 
 `blaze compile [target] <file>` dispatches on `Target`, and one rule settles the
 grammar: **a lone argument is always the filename.** The target keyword is read
@@ -438,6 +463,27 @@ number to write — rounded it through an `f64`. Both were silent.
 `tests/tools/gen_bigints.py` generates 94 CPython-checked expressions, most of
 them sitting exactly on the promotion boundary.
 
+### Division and modulo
+
+| | integers | a float on either side |
+|---|---|---|
+| `/` | **truncates** toward zero: `-7 / 2 == -3` | true division: `7 / 2.0 == 3.5` |
+| `//` | floors: `-7 // 2 == -4` | floors, as a float: `-7 // 2.0 == -4.0` |
+| `%` | takes the divisor's sign: `-7 % 3 == 2` | the same, as a float: `-7 % 2.5 == 0.5` |
+
+Integer `/` truncating is Blaze's one deliberate difference from Python 3 here;
+everything else matches CPython exactly. Float `//` and `%` are computed
+together by `float_divmod`, a port of CPython's: the remainder starts from an
+exact `fmod`, never `a - floor(a / b) * b` — whose quotient rounds before it is
+multiplied back, giving `1e300 % 7.0 == 0.0` (the answer is `1.0`) and
+`5.0 % inf == nan` (the answer is `5.0`). `tests/cases/float_divmod_cpython.bl`
+holds 252 dividend/divisor pairs with CPython's answers.
+
+A zero divisor raises `ZeroDivisionError` from all three operators on every
+numeric type, including float `/`, which used to return `inf`. The check lives
+in each type's operation inside `numeric_binop`, so a non-number is a
+`TypeError` *first*: `"x" // 0` is meaningless whatever the divisor is.
+
 ### Float formatting follows Python's thresholds
 
 `format_float` switches to exponent notation once the decimal exponent leaves
@@ -485,6 +531,14 @@ the two together; keep it.
 `1 is true` is false. `is_identical` says so explicitly rather than falling
 through to `==`, because that fallthrough is what would make the two operators
 mean the same thing.
+
+The rest of `is`: lists, dicts, objects, sets, closures, generators, and
+iterators are identical only when they are the same allocation. A tuple is a
+plain `Vec` with no allocation of its own, so two tuples are identical when their
+elements are — `([1], 2) is ([1], 2)` is false, as `[1] is [1]` is. Strings,
+bytes, and numbers are immutable and cannot hold a container, so for them
+identity is value equality within one type. `tests/cases/identity.bl` pins all
+of it.
 
 ### Bytes
 
@@ -563,6 +617,10 @@ Three rules, each of which a test enforces:
 3. **NaN compares equal to itself when the bits match.** Numeric equality would say
    `NaN != NaN`, breaking the reflexivity a `HashMap` relies on, and the entry could
    never be read back.
+4. **Dictionary equality is structural, not identity.** Two dicts compare equal (`==`)
+   if they have identical sizes, keys, and equal corresponding values. `PartialEq`
+   guards against cyclic containers (`d["self"] = d`) via thread-local pair tracking
+   to prevent infinite recursion.
 
 `Key::from_owned` is the moving constructor. Every dict instruction pops its index off
 the stack and therefore owns it; using `Key::of` there instead costs a heap allocation
@@ -1027,6 +1085,15 @@ Five rules, each of which cost something to learn:
    nested run would truncate frames that run is still executing, so the error propagates
    out through the builtin as an ordinary `Err` instead and the outer loop finds the
    handler itself. `pending_error` is a field, so a thrown value survives the trip.
+6. **A value held only in a Rust local is invisible to the collector** — and a callback
+   can run a collection. Arguments are popped off the stack before the builtin runs, so
+   `sorted([[3], [1]], key=f)` held its list nowhere else; `sort` empties the list for
+   the duration; `list(map(f, xs))` accumulates its result in a `Vec`. All three came back
+   emptied. `VM::root` keeps a value alive until the end of the current instruction (the
+   dispatch loop truncates `native_roots` after each one): `NativeVm` arguments are rooted
+   automatically, `iterable_to_vec` roots each item it drains, and `key_all` roots the
+   items and keys it sorts by. **A new builtin that holds a container across
+   `call_value` must root it.** `tests/cases/gc_roots.bl` covers each route.
 
 `sort` follows CPython exactly on all three of its awkward paths, which is worth keeping:
 the list is emptied for the duration, a key function that fails leaves it as it was
@@ -1050,7 +1117,8 @@ no `functools` to put it in.
 ### Imports
 
 `Instruction::Import` resolves in order: built-in stdlib module → **embedded
-Blaze stdlib module** → `./<name>.bl` → `./blaze_packages/<name>.bl` →
+Blaze stdlib module** → `<importing_dir>/<name>.bl` (and package paths relative
+to the importing file) → `./<name>.bl` → `./blaze_packages/<name>.bl` →
 `./blaze_packages/<name>/<name>.bl` → each entry of the `BLAZE_PATH` env var
 (`;`-separated on Windows). A miss names the near-miss if there is one, since the
 usual cause is a module under another name (`aio` for `async`, `fs` for `os`,
@@ -1086,7 +1154,27 @@ The module's globals become a `Value::Dict` bound to the module name.
 
 ### Garbage collection
 
-`Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks from the stack, globals, every frame's slots, and the module cache, then calls `.clear()` on unreachable containers registered in the thread-local `ALLOCATED_DICTS` and `ALLOCATED_LISTS` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.
+`Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks everything reachable from the VM's roots, then calls `.clear()` on unreachable containers registered in the thread-local `ALLOCATED_DICTS` and `ALLOCATED_LISTS` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.
+
+**`VM::for_each_root` is the list of roots, and a missing entry is not a leak — it
+clears a container that is still in use.** The symptom is an emptied list or a
+missing key, far from the cause; every entry below was once exactly that bug:
+
+- the operand stack, the globals (classes live there, and marking a class marks
+  its constant field defaults), and every running frame's slots, cells, and
+  captures — which include a `finally` block's entry reason, error and all;
+- `pending_error`, the module cache, and every function's parameter defaults,
+  which are built once and deep-copied into each call;
+- `native_roots` — values a builtin holds in Rust across a callback (see the
+  sixth rule under "Builtins that call back into the VM");
+- `inherited_roots` — a module runs in a child VM, but the registries are
+  thread-local and so *shared*, and without the importer's roots a collection in
+  the child cleared the importer's data;
+- a `yield` in flight (`yielded`, `suspended`), and every task of a running
+  `aio` loop, since a coroutine awaiting a child is held by nothing else.
+
+Reached through `mark` rather than listed: a suspended generator's frame,
+operands, and return value; a closure's captured cells; an iterator's source.
 
 All dict/object/list allocation must go through `Value::new_dict` / `Value::new_object` / `Value::new_list` — the registries are the collector's only view of the heap.
 
@@ -1215,6 +1303,11 @@ ones — the whole point of a lock is that another thread can reach it.
 
 Treat these as pre-existing, not as things you broke:
 
+- **A traceback raised inside an imported module names the wrong file.**
+  `GLOBAL_FILE` and `GLOBAL_CODE` are process-wide and hold the *main* script,
+  so a module's frames are reported against the main script's name and lines.
+  The error message itself is right; only the location is wrong.
+
 - The typechecker reports, never blocks: every finding is a warning, so a gap in inference cannot break a working script. It knows class shapes, field types, unions, and optionals, and narrows on `!= nil` and `type(x) == "..."`. It has **no generics**, so a container's element type comes from its literal or its annotation and never from a call; and narrowing sees only the conditions listed above — a helper like `is_present(x)` proves nothing.
 - **`f(*xs)` and `f(**d)` both spread**, into any call including constructors and
   methods, and may be mixed with ordinary and keyword arguments. A `**d` must be
@@ -1330,8 +1423,9 @@ existing iterator ends.
 
 - **Leaving a `try` other than by falling out of the bottom** works for all four
   routes — `return`, `break`, `continue`, and a second `throw` — and each of them
-  was broken in a different way. Two rules hold it together, and
-  `tests/cases/try_control_flow.bl` (CPython-derived) pins every case:
+  was broken in a different way. Three rules hold it together;
+  `tests/cases/try_control_flow.bl` (CPython-derived) and
+  `tests/cases/finally_nesting.bl` pin every case:
   1. **A handler is only live while the block that installed it is.** `ClearTry`
      covers the fallthrough; `perform_return` drops what the frame still owned;
      and `Loops::handlers_to_clear` counts the blocks a `break` is jumping out of
@@ -1345,6 +1439,23 @@ existing iterator ends.
      `return`/`break`/`throw` from inside it still cleans up; the compiler emits
      the matching `ClearTry` for the fallthrough path. Before this, the `finally`
      ran *only* when the clause fell out of its own bottom.
+  3. **Why a `finally` was entered belongs to that `try` statement.** Every route
+     into the block leaves a reason on the stack — `Nil` for the fallthrough,
+     pushed by the compiler; a `finally_reason` marker carrying the error, the
+     return value, or the resume address, pushed by the VM — and the block's
+     first instruction parks it in a compiler temporary of *that* statement.
+     `EndFinally` reads it back and carries on. This used to be one VM-wide
+     `unwinding` slot plus per-frame `pending_return`/`pending_jump`, so any
+     try/finally run inside a `finally` — directly, or in a function it called —
+     overwrote the outer one: an error in flight was silently dropped, and a
+     `break` or `continue` out of a `finally` left its error behind for the next,
+     unrelated `finally` to re-raise. A temporary belongs to one statement in one
+     frame activation, so none of that can happen, it travels with a suspended
+     generator's frame, and the collector sees it as an ordinary slot.
+
+     `perform_return` walks past catch-only handlers to the innermost one with a
+     `finally`; it used to stop at the first, so a `return` inside
+     `try { .. } catch` inside `try { .. } finally` skipped the cleanup.
 
   `Instruction::ExitTry` is what `break`/`continue` emit instead of `ClearTry`. It
   pops the handler *and* runs the `finally`, resuming at the following

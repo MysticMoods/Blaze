@@ -1,0 +1,13 @@
+sorted literal: [[1, "a"], [2, "b"], [3, "c"]]
+print arguments: <slow> [[1, "a"], {"k": [2]}]
+sort: 1 [39] 40 [0]
+container keys: [3, 6, 9, 12, 15, 18]
+min/max: [39] [0]
+list(map): [0, {"i": 0}] [1, {"i": 1}] [29, {"i": 29}]
+list(generator): [0] [15] [29]
+tuple(generator): ([0], [1], [2])
+f(*generator): [30, [0], [29]]
+import: 42 400 [0] [399]
+aio: [[7, [7], {"k": 7}], [[8, [8], {"k": 8}], [9, [9], {"k": 9}]]]
+defaults: [1, [2], 3] [1, [2], 3]
+frame cell: [[1], {"k": [2]}]

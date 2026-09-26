@@ -1,23 +1,36 @@
 # Test the process module
+#
+# Every check throws on failure, so `blaze test` reports this script as failed
+# rather than printing a FAILED line and carrying on.
 import process
+import sys
+
+# The same three commands in whichever shell the host has.
+def shell(command) {
+    if sys.platform == "windows" {
+        return process.run("cmd.exe", ["/c", command])
+    }
+    return process.run("sh", ["-c", command])
+}
+
+def expect(label, actual, wanted) {
+    if actual != wanted {
+        throw f"{label}: expected {wanted}, got {actual}"
+    }
+    print(f"{label}: PASSED")
+}
 
 print("Running process.run test...")
-res = process.run("cmd.exe", ["/c", "echo hello"])
+res = shell("echo hello")
+expect("exit code", res["exit_code"], 0)
+expect("stdout", res["stdout"].strip(), "hello")
+expect("stderr", res["stderr"], "")
 
-print("Process exit code:")
-print(res["exit_code"])
-print("Process stdout:")
-print(res["stdout"])
+# A failing command's own exit code comes back, not a generic one.
+failed = shell("exit 3")
+expect("failing exit code", failed["exit_code"], 3)
 
-# Assertions
-if res["exit_code"] == 0 {
-    print("exit_code check: PASSED")
-} else {
-    print("exit_code check: FAILED")
-}
-
-if len(res["stdout"]) > 0 {
-    print("stdout check: PASSED")
-} else {
-    print("stdout check: FAILED")
-}
+# Output written to stderr arrives there, and not on stdout.
+noisy = shell("echo oops 1>&2")
+expect("stderr output", noisy["stderr"].strip(), "oops")
+expect("stdout stays empty", noisy["stdout"].strip(), "")

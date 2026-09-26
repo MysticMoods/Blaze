@@ -1,0 +1,25 @@
+# `is` compares identity, not value. Mutable containers are identical only when
+# they are the same object; a tuple, which has no identity of its own here, is
+# identical to another exactly when its elements are; immutable scalars (numbers,
+# strings, bytes) compare by value, but never across types.
+a = [1]
+b = [1]
+print("lists:", a is a, a is b, a == b)
+s1 = {1, 2}
+s2 = {1, 2}
+print("sets:", s1 is s1, s1 is s2, s1 == s2, set() is set())
+d1 = {"k": [1]}
+d2 = {"k": [1]}
+print("dicts:", d1 is d1, d1 is d2, d1 == d2)
+print("tuples:", (a, 2) is (a, 2), (a, 2) is (b, 2), ([1], 2) is ([1], 2), (1, "x") is (1, "x"))
+print("tuple equality is unaffected:", (a, 2) == (b, 2))
+print("scalars:", 1 is 1, "s" is "s", b"x" is b"x", nil is nil)
+print("across types:", 1 is true, 1 is 1.0, 0 is false, nil is false)
+t = (a, 2)
+a.append(2)
+print("after mutation:", t is (a, 2), t[0] is a)
+def gen() {
+    yield 1
+}
+g = gen()
+print("generators:", g is g, g is gen())

@@ -1,0 +1,129 @@
+# Values that are alive but held somewhere other than a variable. Each section
+# builds containers, then runs Blaze code long enough (1024+ steps) and
+# allocating enough to force collections while those containers are reachable
+# only through that one place. Before each was a GC root, the collector cleared
+# them: the symptom was an emptied list or a missing key, far from the cause.
+
+def churn(n) {
+    for i in range(n) {
+        junk = [i]
+        junk.append(junk)
+    }
+}
+
+# 1. Arguments a builtin holds while it calls back into Blaze. The list literal
+#    below is on no variable and no stack slot, only in `sorted`'s arguments.
+def slow_key(pair) {
+    churn(300)
+    return pair[0]
+}
+print("sorted literal:", sorted([[3, "c"], [1, "a"], [2, "b"]], key=slow_key))
+
+# ...and the same with nothing but the argument list holding the value: the
+#    object's `__str__` runs (and collects) before the list after it is printed.
+class Slow {
+    def __str__(self) {
+        churn(300)
+        return "<slow>"
+    }
+}
+print("print arguments:", Slow(), [[1, "a"], {"k": [2]}])
+
+# 2. `list.sort` empties the list for the duration; its elements are held only
+#    by the sort's own snapshot.
+records = []
+for i in range(40) {
+    records.append({"v": 40 - i, "tag": [i]})
+}
+def slow_v(d) {
+    churn(300)
+    return d["v"]
+}
+records.sort(key=slow_v)
+print("sort:", records[0]["v"], records[0]["tag"], records[39]["v"], records[39]["tag"])
+
+# 3. Sort keys that are themselves containers, held only by the sort.
+def list_key(d) {
+    churn(300)
+    return [d["v"] % 3, d["v"]]
+}
+by_key = sorted(records, key=list_key)
+print("container keys:", [d["v"] for d in by_key][:6])
+
+# 4. min/max with a key.
+print("min/max:", min(records, key=slow_v)["tag"], max(records, key=slow_v)["tag"])
+
+# 5. A result being drained from an iterator: each item exists only in the
+#    partly built result until the whole thing is returned.
+def make(i) {
+    churn(300)
+    return [i, {"i": i}]
+}
+made = list(map(make, range(30)))
+print("list(map):", made[0], made[1], made[29])
+
+def producer(n) {
+    for i in range(n) {
+        churn(300)
+        yield [i]
+    }
+}
+drained = list(producer(30))
+print("list(generator):", drained[0], drained[15], drained[29])
+print("tuple(generator):", tuple(producer(3)))
+def count_args(*args) {
+    return [len(args), args[0], args[-1]]
+}
+print("f(*generator):", count_args(*producer(30)))
+
+# 6. The importing program's data, while a module runs in its own VM. The
+#    collector's registries are shared, so the module's collections see every
+#    container the importer owns.
+data = []
+for i in range(400) {
+    data.append([i])
+}
+import _gc_heavy_module
+print("import:", _gc_heavy_module.answer, len(data), data[0], data[399])
+
+# 7. A coroutine suspended in the `aio` loop is held by the scheduler alone.
+import aio
+async def waiter(n) {
+    mine = [n, [n], {"k": n}]
+    await aio.sleep(0.001)
+    return mine
+}
+async def busy() {
+    churn(5000)
+    return nil
+}
+async def main() {
+    task = aio.spawn(waiter(7))
+    await busy()
+    both = await aio.gather(aio.spawn(waiter(8)), aio.spawn(waiter(9)))
+    return [await task, both]
+}
+print("aio:", aio.run(main()))
+
+# 8. Function and class defaults, built once at compile time.
+def with_default(xs=[1, [2], 3]) {
+    return xs
+}
+class Config {
+    items = [1, [2], 3]
+}
+churn(5000)
+print("defaults:", with_default(), Config().items)
+
+# 9. A local captured by a nested function lives in a cell of the running frame.
+#    With the closure itself dropped, that cell is the only thing holding it.
+def holds_a_cell() {
+    data = [[1], {"k": [2]}]
+    def peek() {
+        return data
+    }
+    peek = nil
+    churn(5000)
+    return data
+}
+print("frame cell:", holds_a_cell())

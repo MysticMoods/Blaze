@@ -711,6 +711,27 @@ impl NativeVmDef {
 /// unwinding.
 pub const NO_CATCH: usize = usize::MAX;
 
+/// Why a `finally` block was entered, as the VM hands it over.
+///
+/// Falling out of the `try` needs no marker — the compiler pushes `Nil` — so
+/// only the three abnormal routes appear here. Each marker is a two-element
+/// tuple `(reason, payload)`, an ordinary `Value` so that it can sit in the
+/// statement's temporary, travel with a suspended generator's frame, and be
+/// marked by the collector like anything else. Blaze code never sees one: the
+/// temporary is compiler-generated and unnamed.
+pub mod finally_reason {
+    /// An error is in flight; the payload is the error value.
+    pub const RAISE: i64 = 0;
+    /// A `return` is waiting; the payload is the value being returned.
+    pub const RETURN: i64 = 1;
+    /// A `break`/`continue` is waiting; the payload is the address to resume at.
+    pub const JUMP: i64 = 2;
+
+    pub fn marker(reason: i64, payload: super::Value) -> super::Value {
+        super::Value::Tuple(vec![super::Value::Int(reason), payload])
+    }
+}
+
 /// Where a closure's captured cell comes from in the enclosing frame.
 #[derive(Debug, Clone, Copy)]
 pub enum CaptureSrc {
@@ -1094,6 +1115,39 @@ impl Value {
     }
 }
 
+thread_local! {
+    /// Addresses of container pairs currently being compared for equality, so
+    /// cyclical data structures (e.g. `d["self"] = d`) do not recurse forever.
+    static EQUALITY_PAIRS: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct EqGuard(usize, usize);
+
+impl EqGuard {
+    fn enter(a: usize, b: usize) -> Option<EqGuard> {
+        EQUALITY_PAIRS.with(|p| {
+            let mut pairs = p.borrow_mut();
+            if pairs.iter().any(|&(x, y)| (x == a && y == b) || (x == b && y == a)) {
+                None
+            } else {
+                pairs.push((a, b));
+                Some(EqGuard(a, b))
+            }
+        })
+    }
+}
+
+impl Drop for EqGuard {
+    fn drop(&mut self) {
+        EQUALITY_PAIRS.with(|p| {
+            let mut pairs = p.borrow_mut();
+            if let Some(i) = pairs.iter().rposition(|&(x, y)| x == self.0 && y == self.1) {
+                pairs.remove(i);
+            }
+        });
+    }
+}
+
 // Implement manual PartialEq because Rc<RefCell<...>> doesn't implement it easily without borrowing,
 // and we just want to compare references for objects/dicts or values.
 impl PartialEq for Value {
@@ -1130,11 +1184,52 @@ impl PartialEq for Value {
             (Value::Bool(a), Value::Float(b)) => f64::from(u8::from(*a)) == *b,
             (Value::Float(a), Value::Bool(b)) => *a == f64::from(u8::from(*b)),
             // Structural, like Python. The pointer check short-circuits the
-            // self-referential case, which would otherwise recurse forever.
-            (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
+            // self-referential case, and EqGuard prevents cycle recursion.
+            (Value::List(a), Value::List(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    return true;
+                }
+                let a_borrow = a.borrow();
+                let b_borrow = b.borrow();
+                if a_borrow.len() != b_borrow.len() {
+                    return false;
+                }
+                let addr_a = Rc::as_ptr(a) as usize;
+                let addr_b = Rc::as_ptr(b) as usize;
+                let Some(_guard) = EqGuard::enter(addr_a, addr_b) else {
+                    return true;
+                };
+                for (v1, v2) in a_borrow.iter().zip(b_borrow.iter()) {
+                    if v1 != v2 {
+                        return false;
+                    }
+                }
+                true
+            }
             (Value::Tuple(a), Value::Tuple(b)) => a == b,
             (Value::Set(a), Value::Set(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
-            (Value::Dict(a), Value::Dict(b)) => Rc::ptr_eq(a, b),
+            (Value::Dict(a), Value::Dict(b)) => {
+                if Rc::ptr_eq(a, b) {
+                    return true;
+                }
+                let a_borrow = a.borrow();
+                let b_borrow = b.borrow();
+                if a_borrow.len() != b_borrow.len() {
+                    return false;
+                }
+                let addr_a = Rc::as_ptr(a) as usize;
+                let addr_b = Rc::as_ptr(b) as usize;
+                let Some(_guard) = EqGuard::enter(addr_a, addr_b) else {
+                    return true;
+                };
+                for (k, v1) in a_borrow.iter() {
+                    match b_borrow.get(k) {
+                        Some(v2) if v1 == v2 => {}
+                        _ => return false,
+                    }
+                }
+                true
+            }
             (Value::Object(_, a), Value::Object(_, b)) => Rc::ptr_eq(a, b),
             // Two references to the same function are equal. This held for free
             // while a function *was* its name as a string; separating the types
@@ -1367,8 +1462,10 @@ pub enum Instruction {
     SetupTry(usize, Option<usize>),
     /// Raise the value on top of the stack.
     Throw,
-    /// End of a finally block. Re-raises the pending error if the block was
-    /// entered while unwinding; otherwise falls through.
+    /// End of a finally block. Pops the reason the block was entered with (see
+    /// [`finally_reason`]) and carries it on: re-raise the error, resume the
+    /// `return`, or jump where the `break`/`continue` was going. `Nil` — the
+    /// block was fallen into — simply continues.
     EndFinally,
     /// Drop the innermost handler, at the natural end of a `try` block.
     ClearTry,
@@ -1711,5 +1808,55 @@ mod key_tests {
                 key(Value::Tuple(vec![Value::Int(1)])),
             ]
         );
+    }
+
+    #[test]
+    fn dict_equality_structural_and_cycle_safe() {
+        let mut d1 = HashMap::new();
+        d1.insert(Key::from("a"), Value::Int(1));
+        d1.insert(Key::from("b"), Value::Int(2));
+        let v1 = Value::new_dict(d1);
+
+        let mut d2 = HashMap::new();
+        d2.insert(Key::from("a"), Value::Int(1));
+        d2.insert(Key::from("b"), Value::Int(2));
+        let v2 = Value::new_dict(d2);
+
+        // Same content, different pointers (structural equality)
+        assert_eq!(v1, v2);
+
+        // Empty dicts
+        assert_eq!(Value::new_dict(HashMap::new()), Value::new_dict(HashMap::new()));
+
+        // Different values
+        let mut d3 = HashMap::new();
+        d3.insert(Key::from("a"), Value::Int(1));
+        d3.insert(Key::from("b"), Value::Int(3));
+        let v3 = Value::new_dict(d3);
+        assert_ne!(v1, v3);
+
+        // Different keys
+        let mut d4 = HashMap::new();
+        d4.insert(Key::from("a"), Value::Int(1));
+        d4.insert(Key::from("c"), Value::Int(2));
+        let v4 = Value::new_dict(d4);
+        assert_ne!(v1, v4);
+
+        // Cyclic dicts
+        let c1 = Value::new_dict(HashMap::new());
+        let c2 = Value::new_dict(HashMap::new());
+        if let (Value::Dict(rc1), Value::Dict(rc2)) = (&c1, &c2) {
+            rc1.borrow_mut().insert(Key::from("self"), c1.clone());
+            rc2.borrow_mut().insert(Key::from("self"), c2.clone());
+        }
+        // Cyclic dict comparison must terminate safely and evaluate to equal
+        assert_eq!(c1, c2);
+
+        // Cyclic dict compared with different value
+        let c3 = Value::new_dict(HashMap::new());
+        if let Value::Dict(rc3) = &c3 {
+            rc3.borrow_mut().insert(Key::from("self"), Value::Int(42));
+        }
+        assert_ne!(c1, c3);
     }
 }
