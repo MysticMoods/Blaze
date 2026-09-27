@@ -1263,7 +1263,12 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
         .then(
             just(Token::KwExtends)
                 .ignore_then(
+                    // `Base`, or `module.Base` for a class an `import` brought
+                    // in — the VM resolves either to the class it names.
                     select! { Token::Identifier(s) => s }
+                        .separated_by(just(Token::Dot))
+                        .at_least(1)
+                        .map(|parts| parts.join("."))
                         .separated_by(just(Token::Comma))
                         .at_least(1),
                 )

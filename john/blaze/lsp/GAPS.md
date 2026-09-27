@@ -28,13 +28,18 @@ the input to what gets fixed next.
 | **Functions and classes had no source position.** Top-level decorators were desugared into a statement placed at byte 0. | Placing undefined-name warnings in decorators | `FunctionDef.span` and `ClassDef.span` — which document symbols (stage three) need anyway |
 | **A swapped pair of letters was not "one edit"**, so `itme` got no suggestion of `item`. | The first undefined-name test | `within_one_edit` counts an adjacent transposition, which also improves `obj.typo` member suggestions |
 
+## Fixed in stage three
+
+| Gap | Found by | Fix |
+|---|---|---|
+| **A subclass of an imported class inherited nothing.** Bases are written as local names (`Shape` for `shapes.Shape`), and the hierarchy was walked by the written name, which has no methods registered under it. The same for `catch e (C)` and `case C(..)` with an imported `C`. | Refusing undefined bases, which showed an imported base was not undefined but was not working either | Every class-position name resolves to the class it refers to (`VM::resolve_class`), from the main script or from inside a module |
+| **Extending an undefined class ran**, as a class with no base. | Open item from stage two | `Base class 'X' of 'Y' not found`, a `NameError`, when the class is first used |
+| **`extends module.Base` was a syntax error.** | The same test | Dotted bases parse and resolve |
+
 ## Open
 
 Roughly in the order the next stages will need them.
 
-1. **Extending an undefined class runs.** `class W extends Nowhere { }` is
-   accepted at run time, and `W` simply has no base; Python raises `NameError`.
-   The undefined-name warning now reports it, but the VM should refuse it.
 2. **Hard type errors have no location.** `check_program`'s errors (a
    non-constant field initializer, an `await` outside `async def`, a bad
    pattern) are strings, so the server pins them to the top of the file.

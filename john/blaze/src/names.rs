@@ -667,8 +667,16 @@ mod tests {
         for dir in ["src", "tests", "lsp"] {
             walk(&root.join(dir), &mut found);
         }
-        // exception_types.bl reads an undefined name to test the runtime error.
-        found.retain(|f| !f.ends_with("'undefined_name' is not defined"));
+        // Cases that use an undefined name on purpose, to test what happens.
+        let intended = [
+            ("exception_types.bl", "'undefined_name' is not defined"),
+            ("inheritance_modules.bl", "'Nowhere' is not defined"),
+        ];
+        found.retain(|f| {
+            !intended
+                .iter()
+                .any(|(file, message)| f.contains(file) && f.ends_with(message))
+        });
         assert!(found.is_empty(), "{:#?}", found);
     }
 }

@@ -1,0 +1,48 @@
+# A class may extend a class imported from another module. Bases are written as
+# local names (`Shape` for `_inh_shapes.Shape`), and walking the hierarchy by
+# the written name found none of the base's methods: a subclass of an imported
+# class silently inherited nothing.
+from _inh_shapes import Shape, AppError
+import _inh_sub
+
+class Square extends Shape {
+    kind = "square"
+}
+s = Square("s1")
+print(s.describe(), s.kind, new Square("s2").describe())
+
+# Inside a module, through two levels, and via `super`.
+print(_inh_sub.Circle("c1").describe(), _inh_sub.Oval("o1").describe())
+
+# `case Class(..)` and `catch e (Class)` resolve an imported class too.
+print(_inh_sub.classify(Square("s3")), _inh_sub.classify(3))
+print(_inh_sub.catch_it())
+try {
+    _inh_sub.fail()
+} catch e (AppError) {
+    print("caught here:", e.message)
+}
+try {
+    _inh_sub.fail()
+} catch e (ValueError) {
+    print("caught as its built-in base:", e.message)
+}
+
+# A base that names no class is refused, not quietly dropped.
+class Orphan extends Nowhere {
+    def hi(self) {
+        return "hi"
+    }
+}
+try {
+    Orphan()
+} catch e (NameError) {
+    print(e.kind, e.message)
+}
+
+# The base may also be written through its module, as `module.Class`.
+import _inh_shapes
+class Pentagon extends _inh_shapes.Shape {
+    kind = "pentagon"
+}
+print(Pentagon("p1").describe())

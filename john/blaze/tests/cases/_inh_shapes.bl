@@ -1,0 +1,16 @@
+# Imported by inheritance_modules.bl and _inh_sub.bl.
+class Shape {
+    kind = "shape"
+    def init(self, name) {
+        self.name = name
+    }
+    def describe(self) {
+        return self.kind + " " + self.name
+    }
+}
+class AppError extends ValueError {
+    def init(self, message) {
+        self.kind = "AppError"
+        self.message = message
+    }
+}

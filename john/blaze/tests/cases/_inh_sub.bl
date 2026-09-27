@@ -1,0 +1,31 @@
+# Imported by inheritance_modules.bl: subclasses a class it imported.
+from _inh_shapes import Shape, AppError
+
+class Circle extends Shape {
+    kind = "circle"
+}
+class Oval extends Circle {
+    def describe(self) {
+        return "oval via " + super.describe()
+    }
+}
+def classify(x) {
+    match x {
+        case Shape(name=n) {
+            return "a shape named " + n
+        }
+        case _ {
+            return "other"
+        }
+    }
+}
+def fail() {
+    throw AppError("sub failed")
+}
+def catch_it() {
+    try {
+        fail()
+    } catch e (AppError) {
+        return "caught in the module: " + e.message
+    }
+}

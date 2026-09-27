@@ -103,6 +103,9 @@ pub struct VM {
     /// accept attribute assignment. Each is held by `module_cache` for the whole
     /// run, so an address cannot be reused by another dict.
     module_namespaces: std::collections::HashSet<usize>,
+    /// Each imported module's namespace by module name, so a module-qualified
+    /// name (`sub.Shape`) can be resolved to what the module bound there.
+    modules_by_name: HashMap<String, Value>,
 }
 
 /// Never collect below this many live dicts; below it a collection cannot pay
@@ -623,6 +626,7 @@ impl VM {
             native_roots: Vec::new(),
             sources: Vec::new(),
             module_namespaces: std::collections::HashSet::new(),
+            modules_by_name: HashMap::new(),
             pending_error: None,
             native_depth: 0,
             method_kinds: program.method_kinds.clone(),
@@ -1801,7 +1805,10 @@ impl VM {
                                     Value::Object(class_name, _) => {
                                         // Through the MRO, so a subclass matches
                                         // its base's pattern.
-                                        self.mro(class_name).iter().any(|c| c == name)
+                                        let name = self
+                                            .resolve_class(name)
+                                            .unwrap_or_else(|| name.clone());
+                                        self.mro(class_name).contains(&name)
                                     }
                                     _ => false,
                                 },
@@ -2953,6 +2960,7 @@ impl VM {
         if let Value::Dict(ns) = &namespace {
             self.module_namespaces.insert(Rc::as_ptr(ns) as usize);
         }
+        self.modules_by_name.insert(name.to_string(), namespace.clone());
         let mut slots: HashMap<String, Rc<crate::instructions::ModuleSlot>> = HashMap::new();
         let mut slot_for = |n: &str| {
             slots
@@ -2987,6 +2995,19 @@ impl VM {
                 // the same treatment even though no user could write it.
                 MakeClosure(f, sources) if spliced.functions.contains_key(f) => {
                     MakeClosure(qualify(f), sources.clone())
+                }
+                // A class named in `catch e (C)` or `case C(..)` is resolved at
+                // run time too, so it has to be the module's own name for it.
+                MatchError(names) if names.iter().any(|n| owned.contains(n)) => MatchError(
+                    Rc::new(
+                        names
+                            .iter()
+                            .map(|n| if owned.contains(n) { qualify(n) } else { n.clone() })
+                            .collect(),
+                    ),
+                ),
+                MatchTest(crate::instructions::MatchOp::Class(c)) if owned.contains(c) => {
+                    MatchTest(crate::instructions::MatchOp::Class(qualify(c)))
                 }
                 other => other.clone(),
             }
@@ -3102,10 +3123,41 @@ impl VM {
     /// C3 linearization of a class and its bases, as Python uses. Falls back to
     /// a plain depth-first order if the hierarchy is inconsistent, so a bad
     /// class definition degrades rather than hanging.
+    /// Whatever a class-position name refers to: a global, or — for a
+    /// module-qualified name like `sub.Shape` — what that module bound.
+    fn class_reference(&self, name: &str) -> Option<Value> {
+        if let Some(value) = self.globals.get(name) {
+            return Some(value.clone());
+        }
+        let (module, member) = name.rsplit_once('.')?;
+        match self.modules_by_name.get(module)? {
+            Value::Dict(ns) => ns.borrow().get(&Key::from(member)).cloned(),
+            _ => None,
+        }
+    }
+
+    /// The canonical name of the class `name` refers to — the one its methods
+    /// are registered under — or `None` if it names no class.
+    ///
+    /// A base or a `catch` type is written as the *local* name for a class:
+    /// `from shapes import Shape` binds `Shape` to the class `shapes.Shape`.
+    /// Walking the hierarchy by the written name found no methods under
+    /// `Shape.describe`, so a subclass of an imported class silently inherited
+    /// nothing.
+    fn resolve_class(&self, name: &str) -> Option<String> {
+        match self.class_reference(name)? {
+            Value::Class(canonical, ..) => Some(canonical),
+            _ => None,
+        }
+    }
+
     fn mro(&self, class_name: &str) -> Vec<String> {
         fn bases(vm: &VM, name: &str) -> Vec<String> {
             match vm.globals.get(name) {
-                Some(Value::Class(_, extends, _, _)) => extends.clone(),
+                Some(Value::Class(_, extends, _, _)) => extends
+                    .iter()
+                    .map(|base| vm.resolve_class(base).unwrap_or_else(|| base.clone()))
+                    .collect(),
                 _ => Vec::new(),
             }
         }
@@ -3625,6 +3677,7 @@ impl VM {
         let Value::Class(name, _, _, fields) = class_val else {
             return Err(format!("Cannot instantiate non-class {}", class_name));
         };
+        self.check_bases(&name)?;
 
         // Base class first, so a subclass can override; deep-copied so instances
         // never share a mutable default.
@@ -3636,6 +3689,51 @@ impl VM {
             attributes.insert(Key::from(field.as_str()), deep_copy(value));
         }
         Ok(Value::new_object(name, attributes))
+    }
+
+    /// Refuse a class whose hierarchy names a base that is not a class.
+    ///
+    /// The MRO skips a base it cannot find, so `class W extends Nowhere` used to
+    /// instantiate quietly as a class with no base at all — every method and
+    /// field it meant to inherit simply absent. Python raises `NameError` at the
+    /// definition; classes here are built at compile time and a base may arrive
+    /// by `from m import Base`, so this is checked when the class is first used.
+    fn check_bases(&self, class_name: &str) -> Result<(), String> {
+        let mut pending = vec![class_name.to_string()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(current) = pending.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            let Some(Value::Class(_, extends, _, _)) = self.globals.get(&current) else {
+                continue;
+            };
+            for base in extends {
+                // A built-in error kind is a legitimate base: `class Timeout
+                // extends IOError` is how a user error joins the hierarchy.
+                if ERROR_PARENTS.iter().any(|(kind, parent)| kind == base || parent == base) {
+                    continue;
+                }
+                match self.class_reference(base) {
+                    Some(Value::Class(canonical, ..)) => pending.push(canonical),
+                    Some(other) => {
+                        return Err(format!(
+                            "Base class '{}' of '{}' is a {}, not a class",
+                            base,
+                            current,
+                            type_name(&other)
+                        ))
+                    }
+                    None => {
+                        return Err(format!(
+                            "Base class '{}' of '{}' not found",
+                            base, current
+                        ))
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Instantiate a class and run its `init`, returning the object.
@@ -4091,7 +4189,10 @@ impl VM {
     /// end of the chain -- gets its turn.
     fn error_matches(&self, value: &Value, wanted: &[String]) -> bool {
         let lineage = error_lineage_of(self, value);
-        wanted.iter().any(|w| lineage.iter().any(|n| n == w))
+        wanted.iter().any(|w| {
+            let w = self.resolve_class(w).unwrap_or_else(|| w.clone());
+            lineage.contains(&w)
+        })
     }
 
     /// Whether the in-flight error is of a particular kind.

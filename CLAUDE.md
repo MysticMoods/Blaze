@@ -1162,6 +1162,17 @@ Four things happen at the splice:
    file and quotes its own line. Spans are byte offsets into the module's source,
    and reading them against the main script's quoted whatever sat there.
 
+**A class-position name is resolved to its canonical class**, by
+`VM::resolve_class`: a base in `extends`, a type in `catch e (C)`, a class in
+`case C(..)`. They are written as *local* names — `from shapes import Shape`
+binds `Shape` to the class `shapes.Shape` — and walking the hierarchy by the
+written name found no methods, so a subclass of an imported class silently
+inherited nothing. The splice rewrites such names inside a module to
+`module.name`, and `modules_by_name` resolves that through the module's
+namespace. `extends module.Base` is accepted too. A base that names no class is
+a `NameError` when the class is first used (`check_bases`); built-in error kinds
+are legitimate bases.
+
 Nested imports go through the same VM and the same `module_cache`, so a module
 imported from two places runs once. An error in a module's top level keeps its
 own message and kind (`catch e (KeyError)` around an `import` works), and the

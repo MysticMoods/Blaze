@@ -1,0 +1,8 @@
+square s1 square square s2
+circle c1 oval via circle o1
+a shape named s3 other
+caught in the module: sub failed
+caught here: sub failed
+caught as its built-in base: sub failed
+NameError Base class 'Nowhere' of 'Orphan' not found
+pentagon p1
