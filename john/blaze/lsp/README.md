@@ -23,6 +23,10 @@ It speaks JSON-RPC on standard input and output and logs to standard error.
   defined in the same file — a parameter, a local (including from inside a
   closure), a loop variable, a nested `def`, or a module-level function, class,
   or variable — following the language's scoping and `global`.
+- Answers `textDocument/references`, `prepareRename`, and `rename`: every use
+  of the same variable (by resolving each name to its definition, so another
+  function's same-named local is left alone), inside f-string holes too. A
+  rename that could change the program's meaning is refused with a reason.
 - Answers `initialize`, `shutdown`, and `exit`; answers any other request with
   `MethodNotFound`; ignores unknown notifications; survives a message it cannot
   handle.

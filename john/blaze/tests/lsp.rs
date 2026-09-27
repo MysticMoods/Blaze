@@ -285,3 +285,59 @@ fn the_source_file_serves_the_same_as_the_embedded_copy() {
     assert_eq!(from_source.1, Some(0), "{}", from_source.2);
     assert_eq!(from_source.0, embedded.0);
 }
+
+#[test]
+fn references_and_rename_over_the_protocol() {
+    let uri = "file:///work/rename.bl";
+    let text = "total = 0\ndef add(n) {\n    global total\n    total += n\n    return f\"{total}\"\n}\nprint(add(2), total)\n";
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"capabilities": {}}}));
+    input.extend(frame(&open(uri, text)));
+    let at = |line: i64, character: i64| json!({"textDocument": {"uri": uri},
+                                                "position": {"line": line, "character": character}});
+    let mut with = |id: i64, method: &str, params: Value| {
+        input.extend(frame(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})));
+    };
+    let mut refs = at(3, 4);
+    refs["context"] = json!({"includeDeclaration": false});
+    with(2, "textDocument/references", at(3, 4));
+    with(3, "textDocument/references", refs);
+    with(4, "textDocument/prepareRename", at(6, 15));
+    with(5, "textDocument/prepareRename", at(6, 1)); // `print`: a builtin
+    let mut rename = at(0, 0);
+    rename["newName"] = json!("sum_so_far");
+    with(6, "textDocument/rename", rename);
+    let mut clash = at(0, 0);
+    clash["newName"] = json!("add");
+    with(7, "textDocument/rename", clash);
+    input.extend(shutdown_and_exit());
+
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+    let caps = &messages[0]["result"]["capabilities"];
+    assert_eq!(caps["referencesProvider"], true);
+    assert_eq!(caps["renameProvider"]["prepareProvider"], true);
+    let answer = |id: i64| messages.iter().find(|m| m["id"] == id).expect("an answer");
+    let lines = |id: i64| -> Vec<(i64, i64)> {
+        answer(id)["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| (l["range"]["start"]["line"].as_i64().unwrap(), l["range"]["start"]["character"].as_i64().unwrap()))
+            .collect()
+    };
+    // The definition, `global`, `+=`, the f-string hole, and the final print.
+    assert_eq!(lines(2), vec![(0, 0), (2, 11), (3, 4), (4, 14), (6, 14)]);
+    assert_eq!(lines(3), vec![(2, 11), (3, 4), (4, 14), (6, 14)]);
+
+    assert_eq!(answer(4)["result"]["start"], json!({"line": 6, "character": 14}));
+    assert!(answer(5)["result"].is_null());
+
+    let edits = answer(6)["result"]["changes"][uri].as_array().unwrap();
+    assert_eq!(edits.len(), 5);
+    assert!(edits.iter().all(|e| e["newText"] == "sum_so_far"));
+
+    // A refusal is an error the editor can show, with the reason.
+    assert_eq!(answer(7)["error"]["code"], -32803);
+    assert_eq!(answer(7)["error"]["message"], "'add' is already used in this file");
+}

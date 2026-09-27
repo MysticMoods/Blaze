@@ -1,7 +1,7 @@
 // Connects VS Code to the Blaze language server, `blaze lsp`.
 //
 // Diagnostics as you type, the outline (Outline view, breadcrumbs, Go to
-// Symbol), and Go to Definition. The protocol work is in client.js and the
+// Symbol), Go to Definition, Find All References, and Rename Symbol. The protocol work is in client.js and the
 // type mapping in convert.js; this file is only the wiring, so it is kept
 // small — it is the one part that cannot be tested outside the editor.
 "use strict";
@@ -94,6 +94,36 @@ async function activate(context) {
           position: { line: position.line, character: position.character },
         });
         return found ? convert.location(vscode, found) : undefined;
+      },
+    }),
+    vscode.languages.registerReferenceProvider(SELECTOR, {
+      async provideReferences(doc, position, context) {
+        const found = await ask("textDocument/references", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: position.line, character: position.character },
+          context: { includeDeclaration: context.includeDeclaration },
+        });
+        return (found || []).map((l) => convert.location(vscode, l));
+      },
+    }),
+    vscode.languages.registerRenameProvider(SELECTOR, {
+      // Asked first, so rename is not offered on a builtin or an attribute.
+      async prepareRename(doc, position) {
+        const found = await ask("textDocument/prepareRename", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: position.line, character: position.character },
+        });
+        if (!found) throw new Error("Only a name defined in this file can be renamed.");
+        return convert.range(vscode, found);
+      },
+      // Not through `ask`: a refused rename's reason is the message to show.
+      async provideRenameEdits(doc, position, newName) {
+        const edit = await client.request("textDocument/rename", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: position.line, character: position.character },
+          newName,
+        });
+        return convert.workspaceEdit(vscode, edit);
       },
     }),
   );

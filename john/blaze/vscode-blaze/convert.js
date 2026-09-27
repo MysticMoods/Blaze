@@ -45,4 +45,13 @@ function location(vscode, l) {
   return new vscode.Location(vscode.Uri.parse(l.uri), range(vscode, l.range));
 }
 
-module.exports = { range, severity, diagnostic, documentSymbol, location };
+// A WorkspaceEdit's `changes`: uri -> the text edits to make there.
+function workspaceEdit(vscode, edit) {
+  const out = new vscode.WorkspaceEdit();
+  for (const [uri, edits] of Object.entries(edit.changes || {})) {
+    for (const e of edits) out.replace(vscode.Uri.parse(uri), range(vscode, e.range), e.newText);
+  }
+  return out;
+}
+
+module.exports = { range, severity, diagnostic, documentSymbol, location, workspaceEdit };

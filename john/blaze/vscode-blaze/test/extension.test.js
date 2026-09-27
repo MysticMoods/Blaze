@@ -37,6 +37,14 @@ class Location {
   }
 }
 const Uri = { parse: (text) => ({ text, toString: () => text }) };
+class WorkspaceEdit {
+  constructor() {
+    this.edits = [];
+  }
+  replace(uri, range, newText) {
+    this.edits.push({ uri: uri.toString(), range, newText });
+  }
+}
 
 function fakeVscode(settings = {}) {
   const recorded = { diagnostics: new Map(), providers: {}, warnings: [], listeners: {} };
@@ -50,6 +58,7 @@ function fakeVscode(settings = {}) {
     DocumentSymbol,
     Location,
     Uri,
+    WorkspaceEdit,
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     workspace: {
       getConfiguration: () => ({ get: (key, fallback) => (key in settings ? settings[key] : fallback) }),
@@ -75,6 +84,14 @@ function fakeVscode(settings = {}) {
       },
       registerDefinitionProvider: (_, provider) => {
         recorded.providers.definition = provider;
+        return { dispose() {} };
+      },
+      registerReferenceProvider: (_, provider) => {
+        recorded.providers.references = provider;
+        return { dispose() {} };
+      },
+      registerRenameProvider: (_, provider) => {
+        recorded.providers.rename = provider;
         return { dispose() {} };
       },
     },
@@ -178,6 +195,34 @@ test("the extension wires diagnostics, the outline, and definitions to the edito
   assert.equal(found.uri.toString(), uri);
   assert.deepEqual(found.range.start, { line: 1, character: 4 });
   assert.equal(await recorded.providers.definition.provideDefinition(doc, { line: 4, character: 1 }), undefined);
+
+  // Find All References and Rename Symbol, on LIMIT (line 2, in the body).
+  const refs = await recorded.providers.references.provideReferences(doc, { line: 2, character: 16 }, {
+    includeDeclaration: true,
+  });
+  assert.deepEqual(
+    refs.map((l) => [l.range.start.line, l.range.start.character]),
+    [
+      [0, 0],
+      [2, 15],
+    ],
+  );
+  const where = await recorded.providers.rename.prepareRename(doc, { line: 2, character: 16 });
+  assert.deepEqual(where.start, { line: 2, character: 15 });
+  const edit = await recorded.providers.rename.provideRenameEdits(doc, { line: 2, character: 16 }, "CAP");
+  assert.deepEqual(
+    edit.edits.map((e) => [e.uri, e.range.start.line, e.newText]),
+    [
+      [uri, 0, "CAP"],
+      [uri, 2, "CAP"],
+    ],
+  );
+  // Refusals reach the user as errors with the reason.
+  await assert.rejects(recorded.providers.rename.prepareRename(doc, { line: 4, character: 1 }), /defined in this file/);
+  await assert.rejects(
+    recorded.providers.rename.provideRenameEdits(doc, { line: 2, character: 16 }, "twice"),
+    /already used/,
+  );
 
   // A document in another language is not sent. The server answers messages
   // in order, so once the outline request after it has come back, anything the

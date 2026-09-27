@@ -44,6 +44,11 @@ thread_local! {
     };
 }
 
+/// Whether the VM defines `name` before any program runs.
+pub(crate) fn is_builtin(name: &str) -> bool {
+    BUILTINS.with(|builtins| builtins.contains(name))
+}
+
 pub fn undefined_names(program: &Program) -> Vec<Warning> {
     let mut module = HashSet::new();
     for class in &program.classes {

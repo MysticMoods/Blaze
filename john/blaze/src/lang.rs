@@ -46,6 +46,52 @@ pub fn load() -> Value {
         }),
     );
     dict.insert(
+        "references".to_string(),
+        Value::NativeFunction(|args| match (args.first(), args.get(1), args.get(2)) {
+            (Some(Value::Str(source)), Some(Value::Int(line)), Some(Value::Int(character))) => {
+                let offset = offset_of(source, (*line).max(0) as usize, (*character).max(0) as usize);
+                Ok(match references(source, offset) {
+                    Some(found) => {
+                        let mut fields = HashMap::new();
+                        fields.insert("at".to_string(), range_value(source, &found.at));
+                        fields.insert("definition".to_string(), range_value(source, &found.definition));
+                        fields.insert(
+                            "uses".to_string(),
+                            Value::new_list(found.uses.iter().map(|r| range_value(source, r)).collect()),
+                        );
+                        dict_from_strings(fields)
+                    }
+                    None => Value::Nil,
+                })
+            }
+            _ => Err("lang.references expects (source, line, character)".to_string()),
+        }),
+    );
+    dict.insert(
+        "rename".to_string(),
+        Value::NativeFunction(|args| match (args.first(), args.get(1), args.get(2), args.get(3)) {
+            (
+                Some(Value::Str(source)),
+                Some(Value::Int(line)),
+                Some(Value::Int(character)),
+                Some(Value::Str(new_name)),
+            ) => {
+                let offset = offset_of(source, (*line).max(0) as usize, (*character).max(0) as usize);
+                // A refusal is an answer, not a failure: `{"error": why}`.
+                let mut fields = HashMap::new();
+                match rename(source, offset, new_name) {
+                    Ok(ranges) => fields.insert(
+                        "ranges".to_string(),
+                        Value::new_list(ranges.iter().map(|r| range_value(source, r)).collect()),
+                    ),
+                    Err(why) => fields.insert("error".to_string(), Value::Str(why)),
+                };
+                Ok(dict_from_strings(fields))
+            }
+            _ => Err("lang.rename expects (source, line, character, new_name)".to_string()),
+        }),
+    );
+    dict.insert(
         "definition".to_string(),
         Value::NativeFunction(|args| match (args.first(), args.get(1), args.get(2)) {
             (Some(Value::Str(source)), Some(Value::Int(line)), Some(Value::Int(character))) => {
@@ -82,31 +128,129 @@ fn offset_of(source: &str, line: usize, character: usize) -> usize {
     end
 }
 
-/// Where the name under `offset` is defined, as the range of its name there;
-/// `None` for a builtin, an attribute, or anything not a name.
+/// One identifier as written, with what it is in context. Found by lexing, so
+/// it includes names inside f-string holes, which the token stream otherwise
+/// hides inside a string token.
+struct NameToken {
+    name: String,
+    span: std::ops::Range<usize>,
+    /// After a `.`: an attribute, which needs types to resolve.
+    attribute: bool,
+    /// `f(key=..)` or `case P(key=..)`: a keyword, not a use of a variable —
+    /// renaming a variable called `key` must not touch it. A `def`'s own
+    /// parameter list is the exception: there `n=1` *binds* `n`.
+    keyword_arg: bool,
+}
+
+impl NameToken {
+    fn is_variable(&self) -> bool {
+        !self.attribute && !self.keyword_arg
+    }
+}
+
+fn name_tokens(source: &str) -> Vec<NameToken> {
+    let mut out = Vec::new();
+    scan_names(source, 0, &mut out);
+    out
+}
+
+fn scan_names(text: &str, base: usize, out: &mut Vec<NameToken>) {
+    use crate::lexer::Token;
+    enum Open {
+        Paren { params: bool },
+        Other,
+    }
+    let tokens: Vec<(Result<Token, ()>, std::ops::Range<usize>)> =
+        Token::lexer(text).spanned().map(|(t, s)| (t.map_err(|_| ()), s)).collect();
+    let mut open: Vec<Open> = Vec::new();
+    for (i, (token, span)) in tokens.iter().enumerate() {
+        match token {
+            Ok(Token::LeftParen) => {
+                let params = i >= 2
+                    && matches!(tokens[i - 1].0, Ok(Token::Identifier(_)))
+                    && matches!(tokens[i - 2].0, Ok(Token::KwDef));
+                open.push(Open::Paren { params });
+            }
+            Ok(Token::LeftBracket | Token::LeftBrace) => open.push(Open::Other),
+            Ok(Token::RightParen | Token::RightBracket | Token::RightBrace) => {
+                open.pop();
+            }
+            Ok(Token::Identifier(name)) => {
+                let followed_by_assign = matches!(tokens.get(i + 1), Some((Ok(Token::Assign), _)));
+                out.push(NameToken {
+                    name: name.clone(),
+                    span: base + span.start..base + span.end,
+                    attribute: i > 0 && matches!(tokens[i - 1].0, Ok(Token::Dot)),
+                    keyword_arg: followed_by_assign
+                        && matches!(open.last(), Some(Open::Paren { params: false })),
+                });
+            }
+            Ok(Token::FStringVal(_)) => {
+                for hole in fstring_holes(&text[span.clone()]) {
+                    let at = span.start + hole.start;
+                    scan_names(&text[at..span.start + hole.end], base + at, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The byte ranges of the `{..}` holes in an f-string's source text, as the
+/// parser finds them: `{{` is a literal brace, and braces nest within a hole.
+fn fstring_holes(literal: &str) -> Vec<std::ops::Range<usize>> {
+    let mut holes = Vec::new();
+    let mut chars = literal.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '{' if chars.peek().map(|(_, n)| *n) == Some('{') => {
+                chars.next();
+            }
+            '{' => {
+                let mut depth = 1usize;
+                for (j, inner) in chars.by_ref() {
+                    match inner {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                holes.push(i + 1..j);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    holes
+}
+
+/// The name under `offset`, if it is a variable rather than an attribute or a
+/// keyword argument.
+fn variable_at(tokens: &[NameToken], offset: usize) -> Option<&NameToken> {
+    tokens
+        .iter()
+        .find(|t| t.span.start <= offset && offset <= t.span.end)
+        .filter(|t| t.is_variable())
+}
+
+/// Where `name`, used at `offset`, is defined, as the range of its name there.
 ///
 /// Resolution follows the language's scoping: the innermost function holding
-/// the cursor first — its parameters, then its first binding of the name — and
+/// `offset` first — its parameters, then its first binding of the name — and
 /// outward through enclosing functions to the module's own definitions. A name
-/// a function declares `global` skips that function. An attribute
-/// (`obj.name`) is not a name and is not resolved: that needs types.
-fn definition(source: &str, offset: usize) -> Option<std::ops::Range<usize>> {
-    use crate::lexer::Token;
-    let program = parse(source)?;
-
-    let tokens: Vec<(Result<Token, ()>, std::ops::Range<usize>)> =
-        Token::lexer(source).spanned().map(|(t, s)| (t.map_err(|_| ()), s)).collect();
-    let at = tokens
-        .iter()
-        .position(|(t, s)| matches!(t, Ok(Token::Identifier(_))) && s.start <= offset && offset <= s.end)?;
-    let Ok(Token::Identifier(name)) = &tokens[at].0 else {
-        return None;
-    };
-    if at > 0 && matches!(tokens[at - 1].0, Ok(Token::Dot)) {
-        return None;
-    }
-
-    // The functions enclosing the cursor, outermost first.
+/// a function declares `global` skips that function. `None` for a builtin, or a
+/// name bound nowhere this can see.
+fn resolve(
+    source: &str,
+    program: &crate::ast::Program,
+    name: &str,
+    offset: usize,
+) -> Option<std::ops::Range<usize>> {
+    // The functions enclosing the use, outermost first.
     let mut chain: Vec<&crate::ast::FunctionDef> = Vec::new();
     let mut candidates: Vec<&crate::ast::FunctionDef> = program.functions.iter().collect();
     candidates.extend(program.classes.iter().flat_map(|c| c.methods.iter()));
@@ -120,7 +264,7 @@ fn definition(source: &str, offset: usize) -> Option<std::ops::Range<usize>> {
             break;
         }
         let header_end = func.body.first().map(|s| s.span.start).unwrap_or(func.span.end);
-        let is_param = func.params.iter().any(|p| p.name == *name)
+        let is_param = func.params.iter().any(|p| p.name == name)
             || func.vararg.as_ref().is_some_and(|(v, _)| v == name);
         if is_param {
             // The parameter list sits between the function's name and its body.
@@ -132,13 +276,82 @@ fn definition(source: &str, offset: usize) -> Option<std::ops::Range<usize>> {
         }
     }
 
-    if let Some(f) = program.functions.iter().find(|f| f.name == *name) {
+    if let Some(f) = program.functions.iter().find(|f| f.name == name) {
         return Some(name_in(source, &f.span, &f.name));
     }
-    if let Some(c) = program.classes.iter().find(|c| c.name == *name) {
+    if let Some(c) = program.classes.iter().find(|c| c.name == name) {
         return Some(name_in(source, &c.span, &c.name));
     }
     first_binding(source, &program.statements, name)
+}
+
+/// Where the name under `offset` is defined; `None` for a builtin, an
+/// attribute (`obj.name` needs types), a keyword argument, or a program that
+/// does not parse.
+fn definition(source: &str, offset: usize) -> Option<std::ops::Range<usize>> {
+    let program = parse(source)?;
+    let tokens = name_tokens(source);
+    let at = variable_at(&tokens, offset)?;
+    resolve(source, &program, &at.name, at.span.start)
+}
+
+/// The name under the cursor, its definition, and every use of that same
+/// variable — each name token that resolves to the same definition, which is
+/// what keeps a same-named variable in another function out of it.
+struct References {
+    at: std::ops::Range<usize>,
+    definition: std::ops::Range<usize>,
+    uses: Vec<std::ops::Range<usize>>,
+}
+
+fn references(source: &str, offset: usize) -> Option<References> {
+    let program = parse(source)?;
+    let tokens = name_tokens(source);
+    let at = variable_at(&tokens, offset)?;
+    let definition = resolve(source, &program, &at.name, at.span.start)?;
+    let uses = tokens
+        .iter()
+        .filter(|t| t.is_variable() && t.name == at.name)
+        .filter(|t| resolve(source, &program, &t.name, t.span.start).as_ref() == Some(&definition))
+        .map(|t| t.span.clone())
+        .collect();
+    Some(References { at: at.span.clone(), definition, uses })
+}
+
+/// The edits that rename the variable under `offset` to `new_name`, or why not.
+///
+/// Refuses rather than risking a changed meaning: the new name must be a plain
+/// identifier, not a builtin (a use of `len` inside the scope would start
+/// meaning the renamed variable), and not a name the file already uses in any
+/// scope — conservative, but a rename cannot then capture another variable.
+fn rename(source: &str, offset: usize, new_name: &str) -> Result<Vec<std::ops::Range<usize>>, String> {
+    use crate::lexer::Token;
+    let mut lexed = Token::lexer(new_name).spanned();
+    let is_identifier = matches!(lexed.next(), Some((Ok(Token::Identifier(ref n)), _)) if n == new_name)
+        && lexed.next().is_none();
+    if !is_identifier {
+        return Err(format!("'{}' is not a valid name", new_name));
+    }
+    let found = references(source, offset).ok_or("only a variable, function, or class defined in this file can be renamed")?;
+    let tokens = name_tokens(source);
+    // Checked before the builtins, so a name the file itself defines — which
+    // may also be a builtin it shadows — is refused for the nearer reason.
+    if tokens.iter().any(|t| t.is_variable() && t.name == new_name) {
+        return Err(format!("'{}' is already used in this file", new_name));
+    }
+    if crate::names::is_builtin(new_name) {
+        return Err(format!("'{}' is a builtin; renaming to it would hide the builtin", new_name));
+    }
+    // A call passing this name by keyword may mean a parameter being renamed;
+    // which function a keyword belongs to is not known here, so do not guess.
+    let old = &source[found.at.clone()];
+    if tokens.iter().any(|t| t.keyword_arg && t.name == old) {
+        return Err(format!(
+            "'{}' is passed by keyword somewhere in this file; rename it by hand",
+            old
+        ));
+    }
+    Ok(found.uses)
 }
 
 /// The `def`s directly inside a body, including inside its blocks.
@@ -567,6 +780,94 @@ print(helper(LIMIT), Box().area(2))
         // Builtins and attributes have nowhere to go.
         assert_eq!(goto(source, "range", 0), None);
         assert_eq!(goto(source, "area", 1), None);
+    }
+
+    /// Apply a rename at the `nth` occurrence of `word`, or return why not.
+    fn renamed(source: &str, word: &str, nth: usize, to: &str) -> Result<String, String> {
+        let offset = source.match_indices(word).nth(nth).unwrap().0;
+        let mut ranges = rename(source, offset, to)?;
+        ranges.sort_by_key(|r| std::cmp::Reverse(r.start));
+        let mut out = source.to_string();
+        for r in ranges {
+            out.replace_range(r, to);
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn rename_changes_one_variable_everywhere_and_nothing_else() {
+        let source = "\
+count = 0
+def bump(obj) {
+    global count
+    count += 1
+    obj.count = count
+    return f\"now {count}, then {count + 1}\"
+}
+def other() {
+    count = 99
+    return count
+}
+print(bump(nil), count)
+";
+        assert_eq!(
+            renamed(source, "count", 0, "total").unwrap(),
+            "\
+total = 0
+def bump(obj) {
+    global total
+    total += 1
+    obj.count = total
+    return f\"now {total}, then {total + 1}\"
+}
+def other() {
+    count = 99
+    return count
+}
+print(bump(nil), total)
+"
+        );
+        // From a use inside a function (occurrence 4; 3 is the attribute
+        // `obj.count`, which is refused), the same result.
+        assert_eq!(renamed(source, "count", 4, "total"), renamed(source, "count", 0, "total"));
+        assert!(renamed(source, "count", 3, "total").is_err());
+        // `other`'s own local is a different variable.
+        let local = renamed(source, "count", 7, "n").unwrap();
+        assert!(local.contains("    n = 99\n    return n\n"), "{}", local);
+        assert!(local.starts_with("count = 0\n"), "{}", local);
+    }
+
+    #[test]
+    fn rename_refuses_what_it_cannot_do_safely() {
+        let source = "\
+def area(width, height=1) {
+    return width * height
+}
+size = area(2, height=3)
+limit = 5
+";
+        // A keyword argument names the parameter at a call site.
+        assert!(renamed(source, "height", 0, "tall").unwrap_err().contains("by keyword"));
+        // Without one, a parameter renames — its default included.
+        assert_eq!(
+            renamed(source, "width", 0, "w").unwrap(),
+            source.replace("(width,", "(w,").replace("width *", "w *")
+        );
+        assert!(renamed(source, "size", 0, "limit").unwrap_err().contains("already used"));
+        assert!(renamed(source, "size", 0, "len").unwrap_err().contains("builtin"));
+        assert!(renamed(source, "size", 0, "2x").unwrap_err().contains("not a valid name"));
+        assert!(renamed(source, "size", 0, "if").unwrap_err().contains("not a valid name"));
+        // A builtin itself has no definition here to rename.
+        assert!(renamed("print(1)\n", "print", 0, "p").unwrap_err().contains("defined in this file"));
+    }
+
+    #[test]
+    fn references_include_the_definition_and_every_use() {
+        let source = "x = 1\ndef f() {\n    return x + len([x])\n}\nprint(f\"{x}\", x)\n";
+        let found = references(source, 0).unwrap();
+        let at: Vec<(usize, usize)> = found.uses.iter().map(|r| position(source, r.start)).collect();
+        assert_eq!(at, vec![(0, 0), (2, 11), (2, 20), (4, 9), (4, 14)]);
+        assert_eq!(found.definition, 0..1);
     }
 
     #[test]

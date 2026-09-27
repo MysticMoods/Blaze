@@ -10,6 +10,12 @@ Syntax highlighting, snippets, and the Blaze language server:
   module-level variables.
 - **Go to Definition** (`F12`, or Ctrl/Cmd+click) for parameters, locals,
   closures, loop variables, and the file's functions, classes, and variables.
+- **Find All References** (`Shift+F12`) and **Rename Symbol** (`F2`) for the
+  same, within the file — including uses inside f-string holes, and never a
+  same-named variable of another function, an attribute, or a keyword
+  argument. A rename that could change what the program means (to a name the
+  file already uses, or a builtin, or of a name also passed by keyword) is
+  refused with the reason.
 
 ## Install
 

@@ -6,7 +6,8 @@
 # speaks the Language Server Protocol on standard input and output. It keeps
 # every open document's text, publishes diagnostics for it — the errors and
 # warnings `blaze run` would report — whenever it is opened or changed, and
-# answers for its outline (document symbols) and for where a name is defined.
+# answers for its outline (document symbols), for where a name is defined, for
+# its references, and renames it.
 # Diagnostics come from `lang.check`, which is the interpreter's own lexer,
 # parser, and checker, so the editor and the CLI cannot disagree.
 #
@@ -83,9 +84,18 @@ def notify(method, params) {
     send({"jsonrpc": "2.0", "method": method, "params": params})
 }
 
-# JSON-RPC's reserved error codes.
+# JSON-RPC's reserved error codes, and the protocol's for a refused request.
 METHOD_NOT_FOUND = -32601
 INTERNAL_ERROR = -32603
+REQUEST_FAILED = -32803
+
+# Thrown by a handler to refuse a request with a reason the editor shows.
+class RequestFailed {
+    def init(self, message) {
+        self.kind = "RequestFailed"
+        self.message = message
+    }
+}
 
 # --- The server ----------------------------------------------------------------
 
@@ -137,6 +147,8 @@ def initialize(params) {
             "textDocumentSync": SYNC_FULL,
             "documentSymbolProvider": true,
             "definitionProvider": true,
+            "referencesProvider": true,
+            "renameProvider": {"prepareProvider": true},
         },
         "serverInfo": {"name": "blaze-lsp", "version": VERSION},
     }
@@ -178,6 +190,51 @@ def definition(params) {
     return {"uri": uri, "range": found}
 }
 
+def references_at(params) {
+    text = documents.get(params["textDocument"]["uri"])
+    if text == nil {
+        return nil
+    }
+    at = params["position"]
+    return lang.references(text, at["line"], at["character"])
+}
+
+# Every use of the variable under the cursor, in this document.
+def references(params) {
+    found = references_at(params)
+    if found == nil {
+        return []
+    }
+    uri = params["textDocument"]["uri"]
+    wanted = params.get("context")
+    with_declaration = wanted == nil or wanted.get("includeDeclaration") != false
+    return [{"uri": uri, "range": r} for r in found["uses"] if with_declaration or r != found["definition"]]
+}
+
+# Whether the name under the cursor can be renamed: its range, or nil.
+def prepare_rename(params) {
+    found = references_at(params)
+    if found == nil {
+        return nil
+    }
+    return found["at"]
+}
+
+def rename(params) {
+    uri = params["textDocument"]["uri"]
+    text = documents.get(uri)
+    if text == nil {
+        throw RequestFailed("the document is not open")
+    }
+    at = params["position"]
+    outcome = lang.rename(text, at["line"], at["character"], params["newName"])
+    if "error" in outcome {
+        throw RequestFailed(outcome["error"])
+    }
+    edits = [{"range": r, "newText": params["newName"]} for r in outcome["ranges"]]
+    return {"changes": {uri: edits}}
+}
+
 def did_open(params) {
     document = params["textDocument"]
     documents[document["uri"]] = document["text"]
@@ -210,6 +267,9 @@ requests = {
     "initialize": initialize,
     "textDocument/documentSymbol": document_symbol,
     "textDocument/definition": definition,
+    "textDocument/references": references,
+    "textDocument/prepareRename": prepare_rename,
+    "textDocument/rename": rename,
 }
 notifications = {
     "textDocument/didOpen": did_open,
@@ -234,7 +294,14 @@ def handle(message) {
     }
     if is_request {
         if method in requests {
-            respond(id, requests[method](params))
+            result = nil
+            try {
+                result = requests[method](params)
+            } catch e (RequestFailed) {
+                respond_error(id, REQUEST_FAILED, e.message)
+                return
+            }
+            respond(id, result)
         } else {
             respond_error(id, METHOD_NOT_FOUND, "unhandled method " + str(method))
         }

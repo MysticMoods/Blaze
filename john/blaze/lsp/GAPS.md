@@ -51,15 +51,24 @@ has no directory, so it cannot `import` a sibling — the server's framing modul
 was folded into `server.bl`. A way to embed a multi-file Blaze program (a
 bundle's sources, or embedded user modules) would lift that.
 
+## Stage six (references and rename)
+
+Built without spans on expressions after all: every identifier token is
+resolved to its definition, and the uses are the tokens that resolve to the
+same one. Two things the token stream alone hid, both handled in `name_tokens`:
+names inside f-string holes (lexed as part of a string), and keyword arguments
+(`f(n=1)`), which look like a use of `n` but are not one. Renaming a parameter
+that some call passes by keyword is refused, since which function a keyword
+belongs to is not known without resolving the call.
+
 ## Open
 
 Roughly in the order the next stages will need them.
 
 1. **Expressions carry no source positions.** Every warning is placed on a
    statement, so a `match` reports each problem at the `match`, not at the arm.
-   Good enough for squiggles and for go-to-definition (which lexes the name at
-   the cursor); not for rename or find-references, which need every *use* of a
-   name — so those need spans on `Expr`, or at least on `Expr::Variable`.
+   The editor features work around it by lexing; a warning placed on the exact
+   expression would need spans on `Expr`.
 2. **A statement can run on after a typo.** Statements need no separator, so a
    stray word often parses as an expression statement. The undefined-name check
    catches it when the word is not a name; an expression statement with no
