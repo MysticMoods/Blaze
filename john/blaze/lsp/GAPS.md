@@ -37,15 +37,21 @@ the input to what gets fixed next.
 | **`extends module.Base` was a syntax error.** | The same test | Dotted bases parse and resolve |
 | **Hard type errors had no location**, so the server pinned them to the top of the file. | Open item from stage one | `check_program` returns a `CheckError` with the span of the field, method, `match`, or innermost statement at fault; the CLI prints `file:line:col` too |
 
+## Stage four (go-to-definition)
+
+No new language gap: the name under the cursor is found by lexing, and resolved
+through the function spans and bindings the earlier stages added, so it did not
+need positions on expressions after all.
+
 ## Open
 
 Roughly in the order the next stages will need them.
 
 1. **Expressions carry no source positions.** Every warning is placed on a
    statement, so a `match` reports each problem at the `match`, not at the arm.
-   Good enough for squiggles; not for go-to-definition, hover, or rename, which
-   need the position of each *name* — so the next stage needs spans on `Expr`,
-   or at least on `Expr::Variable`.
+   Good enough for squiggles and for go-to-definition (which lexes the name at
+   the cursor); not for rename or find-references, which need every *use* of a
+   name — so those need spans on `Expr`, or at least on `Expr::Variable`.
 2. **A statement can run on after a typo.** Statements need no separator, so a
    stray word often parses as an expression statement. The undefined-name check
    catches it when the word is not a name; an expression statement with no

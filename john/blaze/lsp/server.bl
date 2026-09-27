@@ -5,7 +5,7 @@
 # speaks the Language Server Protocol on standard input and output. It keeps
 # every open document's text, publishes diagnostics for it — the errors and
 # warnings `blaze run` would report — whenever it is opened or changed, and
-# answers for its outline (document symbols). Diagnostics come from `lang.check`, which is the interpreter's own
+# answers for its outline (document symbols) and for where a name is defined. Diagnostics come from `lang.check`, which is the interpreter's own
 # lexer, parser, and checker, so the editor and the CLI cannot disagree.
 #
 # Logging goes to standard error: standard output belongs to the protocol.
@@ -57,7 +57,11 @@ def publish(uri) {
 
 def initialize(params) {
     return {
-        "capabilities": {"textDocumentSync": SYNC_FULL, "documentSymbolProvider": true},
+        "capabilities": {
+            "textDocumentSync": SYNC_FULL,
+            "documentSymbolProvider": true,
+            "definitionProvider": true,
+        },
         "serverInfo": {"name": "blaze-lsp", "version": VERSION},
     }
 }
@@ -80,6 +84,22 @@ def document_symbol(params) {
         return []
     }
     return [to_symbol(found) for found in lang.symbols(text)]
+}
+
+# Where the name under the cursor is defined, in the same document, or nil for
+# a builtin, an attribute, or anything that is not a name.
+def definition(params) {
+    uri = params["textDocument"]["uri"]
+    text = documents.get(uri)
+    if text == nil {
+        return nil
+    }
+    at = params["position"]
+    found = lang.definition(text, at["line"], at["character"])
+    if found == nil {
+        return nil
+    }
+    return {"uri": uri, "range": found}
 }
 
 def did_open(params) {
@@ -110,7 +130,11 @@ def did_close(params) {
 # Requests answer; notifications do not. A method not listed is answered with
 # MethodNotFound if it was a request, and ignored if it was a notification —
 # which is what the protocol asks for `$/cancelRequest` and friends.
-requests = {"initialize": initialize, "textDocument/documentSymbol": document_symbol}
+requests = {
+    "initialize": initialize,
+    "textDocument/documentSymbol": document_symbol,
+    "textDocument/definition": definition,
+}
 notifications = {
     "textDocument/didOpen": did_open,
     "textDocument/didChange": did_change,

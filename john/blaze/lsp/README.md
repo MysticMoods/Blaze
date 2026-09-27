@@ -19,6 +19,10 @@ It speaks JSON-RPC on standard input and output and logs to standard error.
   parser, and checker through the built-in `lang` module.
 - Answers `textDocument/documentSymbol` with the file's outline: functions,
   classes with their methods and fields, and module-level variables.
+- Answers `textDocument/definition`: where the name under the cursor is
+  defined in the same file — a parameter, a local (including from inside a
+  closure), a loop variable, a nested `def`, or a module-level function, class,
+  or variable — following the language's scoping and `global`.
 - Answers `initialize`, `shutdown`, and `exit`; answers any other request with
   `MethodNotFound`; ignores unknown notifications; survives a message it cannot
   handle.
@@ -36,8 +40,9 @@ text, diagnostic positions, recovery from bad messages, and exit codes.
 
 ## Next stages
 
-1. Go-to-definition, then completion — both need positions on expressions
-   (`GAPS.md` item 3).
+1. Connect it to VS Code (`GAPS.md`).
+2. Go-to-definition across files (`module.name`) and on attributes, which
+   needs types; then completion.
 
 Connecting it to VS Code needs a small client in `vscode-blaze/` using
 `vscode-languageclient`, which has not been written yet.

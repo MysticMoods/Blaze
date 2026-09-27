@@ -1579,8 +1579,11 @@ program speaking a real protocol. [lsp/GAPS.md](john/blaze/lsp/GAPS.md) is the l
 every language gap it has found and what was done about each; **its Open list is the
 roadmap**, so add to it rather than working around a gap in the server.
 
-It publishes diagnostics and answers for the document outline
-(`lang.symbols`, built on the `span` every `FunctionDef` and `ClassDef` carries).
+It publishes diagnostics, answers for the document outline (`lang.symbols`,
+built on the `span` every `FunctionDef` and `ClassDef` carries), and for
+go-to-definition (`lang.definition`, which lexes the name under the cursor and
+resolves it by the language's scoping — innermost function out, honouring
+`global` — without needing spans on expressions).
 Diagnostics come from the built-in `lang` module
 ([lang.rs](john/blaze/src/lang.rs)), whose `lang.check(source)` runs exactly what
 `blaze run` runs before executing — invalid input, then the parser, then the checker —

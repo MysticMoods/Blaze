@@ -45,7 +45,183 @@ pub fn load() -> Value {
             None => Err("lang.symbols expects source text".to_string()),
         }),
     );
+    dict.insert(
+        "definition".to_string(),
+        Value::NativeFunction(|args| match (args.first(), args.get(1), args.get(2)) {
+            (Some(Value::Str(source)), Some(Value::Int(line)), Some(Value::Int(character))) => {
+                let offset = offset_of(source, (*line).max(0) as usize, (*character).max(0) as usize);
+                Ok(match definition(source, offset) {
+                    Some(span) => range_value(source, &span),
+                    None => Value::Nil,
+                })
+            }
+            _ => Err("lang.definition expects (source, line, character)".to_string()),
+        }),
+    );
     dict_from_strings(dict)
+}
+
+/// A 0-based (line, UTF-16 character) position as a byte offset: the inverse
+/// of `position`, clamped to the text.
+fn offset_of(source: &str, line: usize, character: usize) -> usize {
+    let mut start = 0;
+    for _ in 0..line {
+        match source[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return source.len(),
+        }
+    }
+    let end = source[start..].find('\n').map(|i| start + i).unwrap_or(source.len());
+    let mut units = 0;
+    for (i, c) in source[start..end].char_indices() {
+        if units >= character {
+            return start + i;
+        }
+        units += c.len_utf16();
+    }
+    end
+}
+
+/// Where the name under `offset` is defined, as the range of its name there;
+/// `None` for a builtin, an attribute, or anything not a name.
+///
+/// Resolution follows the language's scoping: the innermost function holding
+/// the cursor first — its parameters, then its first binding of the name — and
+/// outward through enclosing functions to the module's own definitions. A name
+/// a function declares `global` skips that function. An attribute
+/// (`obj.name`) is not a name and is not resolved: that needs types.
+fn definition(source: &str, offset: usize) -> Option<std::ops::Range<usize>> {
+    use crate::lexer::Token;
+    let program = parse(source)?;
+
+    let tokens: Vec<(Result<Token, ()>, std::ops::Range<usize>)> =
+        Token::lexer(source).spanned().map(|(t, s)| (t.map_err(|_| ()), s)).collect();
+    let at = tokens
+        .iter()
+        .position(|(t, s)| matches!(t, Ok(Token::Identifier(_))) && s.start <= offset && offset <= s.end)?;
+    let Ok(Token::Identifier(name)) = &tokens[at].0 else {
+        return None;
+    };
+    if at > 0 && matches!(tokens[at - 1].0, Ok(Token::Dot)) {
+        return None;
+    }
+
+    // The functions enclosing the cursor, outermost first.
+    let mut chain: Vec<&crate::ast::FunctionDef> = Vec::new();
+    let mut candidates: Vec<&crate::ast::FunctionDef> = program.functions.iter().collect();
+    candidates.extend(program.classes.iter().flat_map(|c| c.methods.iter()));
+    while let Some(inside) = candidates.iter().copied().find(|f| f.span.contains(&offset)) {
+        chain.push(inside);
+        candidates = nested_functions(&inside.body);
+    }
+
+    for func in chain.iter().rev() {
+        if declares_global(&func.body, name) {
+            break;
+        }
+        let header_end = func.body.first().map(|s| s.span.start).unwrap_or(func.span.end);
+        let is_param = func.params.iter().any(|p| p.name == *name)
+            || func.vararg.as_ref().is_some_and(|(v, _)| v == name);
+        if is_param {
+            // The parameter list sits between the function's name and its body.
+            let after_name = name_in(source, &func.span, &func.name).end;
+            return Some(name_in(source, &(after_name..header_end), name));
+        }
+        if let Some(found) = first_binding(source, &func.body, name) {
+            return Some(found);
+        }
+    }
+
+    if let Some(f) = program.functions.iter().find(|f| f.name == *name) {
+        return Some(name_in(source, &f.span, &f.name));
+    }
+    if let Some(c) = program.classes.iter().find(|c| c.name == *name) {
+        return Some(name_in(source, &c.span, &c.name));
+    }
+    first_binding(source, &program.statements, name)
+}
+
+/// The `def`s directly inside a body, including inside its blocks.
+fn nested_functions(body: &[crate::ast::Statement]) -> Vec<&crate::ast::FunctionDef> {
+    let mut out = Vec::new();
+    for stmt in body {
+        match &stmt.node {
+            crate::ast::StatementNode::NestedFunction(def) => out.push(&**def),
+            _ => {
+                for inner in blocks_of(stmt) {
+                    out.extend(nested_functions(inner));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The statement lists nested directly inside a statement.
+fn blocks_of(stmt: &crate::ast::Statement) -> Vec<&[crate::ast::Statement]> {
+    use crate::ast::StatementNode as S;
+    match &stmt.node {
+        S::IfBlock { body, else_body, .. } => {
+            let mut out = vec![body.as_slice()];
+            out.extend(else_body.iter().map(|b| b.as_slice()));
+            out
+        }
+        S::WhileBlock { body, .. } | S::ForBlock { body, .. } | S::WithBlock { body, .. } => {
+            vec![body.as_slice()]
+        }
+        S::TryCatch { try_body, catches, finally_body } => {
+            let mut out = vec![try_body.as_slice()];
+            out.extend(catches.iter().map(|c| c.body.as_slice()));
+            out.extend(finally_body.iter().map(|b| b.as_slice()));
+            out
+        }
+        S::Match { arms, .. } => arms.iter().map(|a| a.body.as_slice()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn declares_global(body: &[crate::ast::Statement], name: &str) -> bool {
+    body.iter().any(|stmt| match &stmt.node {
+        crate::ast::StatementNode::Global(names) => names.iter().any(|n| n == name),
+        _ => blocks_of(stmt).into_iter().any(|inner| declares_global(inner, name)),
+    })
+}
+
+/// The first statement in a body (in source order, not entering nested
+/// functions) that binds `name`, as the range of the name there.
+fn first_binding(
+    source: &str,
+    body: &[crate::ast::Statement],
+    name: &str,
+) -> Option<std::ops::Range<usize>> {
+    use crate::ast::StatementNode as S;
+    for stmt in body {
+        let binds = match &stmt.node {
+            S::Assignment { names, .. } | S::ImportFrom { names, .. } => names.iter().any(|n| n == name),
+            S::ForBlock { loop_variable, .. } => loop_variable == name,
+            S::Import(module) => module == name,
+            S::WithBlock { name: Some(bound), .. } => bound == name,
+            S::NestedFunction(def) => def.name == name,
+            S::TryCatch { catches, .. } => catches.iter().any(|c| c.name == name),
+            _ => false,
+        };
+        if binds {
+            // A `for` or `with` names its variable before its body; a `catch`
+            // after its `try` body, so look from the `catch` keyword on.
+            let from = match &stmt.node {
+                S::TryCatch { try_body, .. } => try_body.last().map(|s| s.span.end).unwrap_or(stmt.span.start),
+                S::NestedFunction(def) => return Some(name_in(source, &def.span, &def.name)),
+                _ => stmt.span.start,
+            };
+            return Some(name_in(source, &(from..stmt.span.end), name));
+        }
+        for inner in blocks_of(stmt) {
+            if let Some(found) = first_binding(source, inner, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 /// The program, or `None` if it does not lex and parse — the same conditions
@@ -337,6 +513,70 @@ count = 0\n";
                 "variable count @14:0..14",
             ]
         );
+    }
+
+    /// Where go-to-definition lands from the `nth` occurrence of `word`, as
+    /// (line, character), or `None`.
+    fn goto(source: &str, word: &str, nth: usize) -> Option<(usize, usize)> {
+        let offset = source.match_indices(word).nth(nth)?.0;
+        definition(source, offset + 1).map(|span| position(source, span.start))
+    }
+
+    #[test]
+    fn go_to_definition_follows_scopes() {
+        let source = "\
+LIMIT = 3
+def helper(count) {
+    total = 0
+    for item in range(count) {
+        total += item + LIMIT
+    }
+    def inner() {
+        return total
+    }
+    return inner()
+}
+class Box {
+    def area(self, side) {
+        return helper(side)
+    }
+}
+def uses_global() {
+    global LIMIT
+    LIMIT = 5
+}
+print(helper(LIMIT), Box().area(2))
+";
+        // A parameter, from its use.
+        assert_eq!(goto(source, "count", 1), Some((1, 11)));
+        // A local, from inside a nested function (a closure).
+        assert_eq!(goto(source, "total", 2), Some((2, 4)));
+        // A loop variable.
+        assert_eq!(goto(source, "item", 1), Some((3, 8)));
+        // A module variable, from inside a function.
+        assert_eq!(goto(source, "LIMIT", 1), Some((0, 0)));
+        // A nested def, from its call.
+        assert_eq!(goto(source, "inner", 1), Some((6, 8)));
+        // A top-level function, from inside a method, and a method parameter.
+        assert_eq!(goto(source, "helper", 1), Some((1, 4)));
+        assert_eq!(goto(source, "side", 1), Some((12, 19)));
+        // `global` sends the name to the module.
+        assert_eq!(goto(source, "LIMIT", 3), Some((0, 0)));
+        // A class, from its use.
+        assert_eq!(goto(source, "Box", 1), Some((11, 6)));
+        // Builtins and attributes have nowhere to go.
+        assert_eq!(goto(source, "range", 0), None);
+        assert_eq!(goto(source, "area", 1), None);
+    }
+
+    #[test]
+    fn positions_round_trip() {
+        let source = "a = \"😀\"\nbé = 1\n";
+        // Character boundaries only: `😀` is bytes 5..9 and `é` 12..14.
+        for offset in [0, 4, 5, 9, 10, 11, 12, 14] {
+            let (line, character) = position(source, offset);
+            assert_eq!(offset_of(source, line, character), offset);
+        }
     }
 
     #[test]

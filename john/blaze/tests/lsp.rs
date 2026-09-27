@@ -236,3 +236,33 @@ fn the_outline_is_answered_as_document_symbols() {
 
     assert_eq!(answer(3)["result"], json!([]));
 }
+
+#[test]
+fn go_to_definition_answers_with_a_location() {
+    let uri = "file:///work/defs.bl";
+    let text = "LIMIT = 3\ndef twice(n) {\n    return n * LIMIT\n}\nprint(twice(2))\n";
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"capabilities": {}}}));
+    input.extend(frame(&open(uri, text)));
+    let ask = |id: i64, line: i64, character: i64| {
+        frame(&json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/definition",
+                      "params": {"textDocument": {"uri": uri},
+                                 "position": {"line": line, "character": character}}}))
+    };
+    input.extend(ask(2, 2, 11)); // `n` in the body -> the parameter
+    input.extend(ask(3, 2, 16)); // `LIMIT` -> the module variable
+    input.extend(ask(4, 4, 7)); // `twice` in the call -> the def
+    input.extend(ask(5, 4, 1)); // `print` -> a builtin: nowhere
+    input.extend(shutdown_and_exit());
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+    assert_eq!(messages[0]["result"]["capabilities"]["definitionProvider"], true);
+
+    let answer = |id: i64| &messages.iter().find(|m| m["id"] == id).expect("an answer")["result"];
+    let start = |id: i64| answer(id)["range"]["start"].clone();
+    assert_eq!(answer(2)["uri"], uri);
+    assert_eq!(start(2), json!({"line": 1, "character": 10}));
+    assert_eq!(start(3), json!({"line": 0, "character": 0}));
+    assert_eq!(start(4), json!({"line": 1, "character": 4}));
+    assert!(answer(5).is_null());
+}
