@@ -171,9 +171,31 @@ impl Env {
     }
 }
 
+/// A hard check's failure, and where in the source it is.
+///
+/// It was a bare string, so an editor could only pin it to the top of the
+/// file. Every hard check has a definition or statement in hand when it fails,
+/// and that is where it now points.
+#[derive(Debug)]
+pub struct CheckError {
+    pub message: String,
+    pub span: Option<std::ops::Range<usize>>,
+}
+
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Attach a location to a failure that did not know its own.
+fn located(span: &std::ops::Range<usize>) -> impl Fn(String) -> CheckError + '_ {
+    move |message| CheckError { message, span: Some(span.clone()) }
+}
+
 /// Hard checks the compiler relies on. Anything advisory goes through
 /// `collect_warnings` instead.
-pub fn check_program(program: &Program) -> Result<(), String> {
+pub fn check_program(program: &Program) -> Result<(), CheckError> {
     for class in &program.classes {
         check_class_fields(class)?;
         check_method_decorators(class)?;
@@ -206,7 +228,7 @@ pub fn check_program(program: &Program) -> Result<(), String> {
     Ok(())
 }
 
-fn check_function_suspensions(func: &FunctionDef) -> Result<(), String> {
+fn check_function_suspensions(func: &FunctionDef) -> Result<(), CheckError> {
     check_suspensions(&func.body, func.is_async, &format!("'{}'", func.name))
 }
 
@@ -214,60 +236,83 @@ fn check_function_suspensions(func: &FunctionDef) -> Result<(), String> {
 ///
 /// A nested `def` is *not* descended into here: it has its own asyncness, and
 /// `check_program` reaches it through its own walk.
-fn check_suspensions(body: &[Statement], is_async: bool, who: &str) -> Result<(), String> {
+fn check_suspensions(body: &[Statement], is_async: bool, who: &str) -> Result<(), CheckError> {
     let mut found = (false, false);
+    let mut at = (None, None);
     for stmt in body {
-        walk_suspensions(stmt, &mut found);
+        walk_suspensions(stmt, &mut found, &mut at);
     }
     let (found_await, found_yield) = found;
     if found_await && !is_async {
-        return Err(format!(
-            "'await' is only allowed inside an 'async def', and {} is not one",
-            who
-        ));
+        return Err(CheckError {
+            message: format!(
+                "'await' is only allowed inside an 'async def', and {} is not one",
+                who
+            ),
+            span: at.0,
+        });
     }
     if found_yield && is_async {
-        return Err(format!(
-            "'yield' is not allowed inside an 'async def' ({}): a function is either a generator or a coroutine, not both",
-            who
-        ));
+        return Err(CheckError {
+            message: format!(
+                "'yield' is not allowed inside an 'async def' ({}): a function is either a generator or a coroutine, not both",
+                who
+            ),
+            span: at.1,
+        });
     }
     Ok(())
 }
 
-fn walk_suspensions(stmt: &Statement, found: &mut (bool, bool)) {
-    crate::resolver::walk_statement_exprs(stmt, &mut |e| scan_suspensions(e, found));
+/// Where the first `await` and the first `yield` were seen: the innermost
+/// statement whose own expressions hold them.
+type SuspensionSites = (Option<std::ops::Range<usize>>, Option<std::ops::Range<usize>>);
 
-    fn nested(body: &[Statement], found: &mut (bool, bool)) {
+fn walk_suspensions(stmt: &Statement, found: &mut (bool, bool), at: &mut SuspensionSites) {
+    let before = *found;
+    crate::resolver::walk_statement_exprs(stmt, &mut |e| scan_suspensions(e, found));
+    if let StatementNode::Match { arms, .. } = &stmt.node {
+        for arm in arms {
+            if let Some(guard) = &arm.guard {
+                scan_suspensions(guard, found);
+            }
+        }
+    }
+    if found.0 && !before.0 && at.0.is_none() {
+        at.0 = Some(stmt.span.clone());
+    }
+    if found.1 && !before.1 && at.1.is_none() {
+        at.1 = Some(stmt.span.clone());
+    }
+
+    fn nested(body: &[Statement], found: &mut (bool, bool), at: &mut SuspensionSites) {
         for s in body {
-            walk_suspensions(s, found);
+            walk_suspensions(s, found, at);
         }
     }
     match &stmt.node {
         StatementNode::IfBlock { body, else_body, .. } => {
-            nested(body, found);
+            nested(body, found, at);
             if let Some(body) = else_body {
-                nested(body, found);
+                nested(body, found, at);
             }
         }
         StatementNode::WhileBlock { body, .. }
         | StatementNode::ForBlock { body, .. }
-        | StatementNode::WithBlock { body, .. } => nested(body, found),
+        | StatementNode::WithBlock { body, .. } => nested(body, found, at),
+        // Guards were scanned above, with the `match`'s own expressions.
         StatementNode::Match { arms, .. } => {
             for arm in arms {
-                if let Some(guard) = &arm.guard {
-                    scan_suspensions(guard, found);
-                }
-                nested(&arm.body, found);
+                nested(&arm.body, found, at);
             }
         }
         StatementNode::TryCatch { try_body, catches, finally_body } => {
-            nested(try_body, found);
+            nested(try_body, found, at);
             for clause in catches {
-                nested(&clause.body, found);
+                nested(&clause.body, found, at);
             }
             if let Some(body) = finally_body {
-                nested(body, found);
+                nested(body, found, at);
             }
         }
         // Deliberately not descended into: a nested `def` has its own asyncness.
@@ -365,12 +410,12 @@ fn scan_suspensions(expr: &Expr, found: &mut (bool, bool)) {
 /// decorator is one: each is a case where the program says something the compiler
 /// has no way to honour, and quietly doing something else is the failure mode
 /// worth spending an error to avoid.
-fn check_patterns(body: &[Statement]) -> Result<(), String> {
+fn check_patterns(body: &[Statement]) -> Result<(), CheckError> {
     for stmt in body {
         match &stmt.node {
             StatementNode::Match { arms, .. } => {
                 for arm in arms {
-                    check_pattern_shape(&arm.pattern)?;
+                    check_pattern_shape(&arm.pattern).map_err(located(&stmt.span))?;
                     check_patterns(&arm.body)?;
                 }
             }
@@ -840,8 +885,15 @@ fn check_function(
 /// silently ignoring it. A dropped decorator changes what the program means with no
 /// diagnostic — the same failure mode the C backend had before it learned to refuse
 /// what it could not lower.
-fn check_method_decorators(class: &ClassDef) -> Result<(), String> {
+fn check_method_decorators(class: &ClassDef) -> Result<(), CheckError> {
     for method in &class.methods {
+        check_one_method_decorators(class, method).map_err(located(&method.span))?;
+    }
+    Ok(())
+}
+
+fn check_one_method_decorators(class: &ClassDef, method: &FunctionDef) -> Result<(), String> {
+    {
         let mut seen_kind = None;
         let mut is_setter = false;
         for decorator in &method.decorators {
@@ -893,8 +945,15 @@ fn check_method_decorators(class: &ClassDef) -> Result<(), String> {
     Ok(())
 }
 
-fn check_class_fields(class: &ClassDef) -> Result<(), String> {
+fn check_class_fields(class: &ClassDef) -> Result<(), CheckError> {
     for stmt in &class.fields {
+        check_class_field(class, stmt).map_err(located(&stmt.span))?;
+    }
+    Ok(())
+}
+
+fn check_class_field(class: &ClassDef, stmt: &Statement) -> Result<(), String> {
+    {
         match &stmt.node {
             StatementNode::Assignment { names, values, .. } => {
                 for (name, value) in names.iter().zip(values.iter()) {

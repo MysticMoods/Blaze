@@ -32,7 +32,154 @@ pub fn load() -> Value {
             None => Err("lang.check expects source text".to_string()),
         }),
     );
+    dict.insert(
+        "symbols".to_string(),
+        Value::NativeFunction(|args| match args.first() {
+            Some(Value::Str(source)) => Ok(Value::new_list(
+                symbols(source).iter().map(|s| s.to_value(source)).collect(),
+            )),
+            Some(other) => Err(format!(
+                "lang.symbols expects source text, got {}",
+                crate::vm::type_name(other)
+            )),
+            None => Err("lang.symbols expects source text".to_string()),
+        }),
+    );
     dict_from_strings(dict)
+}
+
+/// The program, or `None` if it does not lex and parse — the same conditions
+/// under which `blaze run` would refuse it.
+fn parse(source: &str) -> Option<crate::ast::Program> {
+    if !crate::lexer::invalid_spans(source).is_empty() {
+        return None;
+    }
+    let tokens = crate::lexer::Token::lexer(source)
+        .spanned()
+        .filter_map(|(t, s)| t.ok().map(|t| (t, s)));
+    let stream = chumsky::Stream::from_iter(source.len()..source.len(), tokens);
+    crate::parser::program_parser().parse(stream).ok()
+}
+
+/// One entry in a document's outline: what VS Code shows in its outline view
+/// and breadcrumbs. `span` covers the whole definition, `name` just its name.
+struct Symbol {
+    name: String,
+    kind: &'static str,
+    span: std::ops::Range<usize>,
+    name_span: std::ops::Range<usize>,
+    children: Vec<Symbol>,
+}
+
+impl Symbol {
+    fn to_value(&self, source: &str) -> Value {
+        let mut fields = HashMap::new();
+        fields.insert("name".to_string(), Value::Str(self.name.clone()));
+        fields.insert("kind".to_string(), Value::Str(self.kind.to_string()));
+        fields.insert("range".to_string(), range_value(source, &self.span));
+        fields.insert("selectionRange".to_string(), range_value(source, &self.name_span));
+        fields.insert(
+            "children".to_string(),
+            Value::new_list(self.children.iter().map(|c| c.to_value(source)).collect()),
+        );
+        dict_from_strings(fields)
+    }
+}
+
+/// `{"start": {"line", "character"}, "end": {..}}`, the protocol's `Range`.
+fn range_value(source: &str, span: &std::ops::Range<usize>) -> Value {
+    let point = |offset: usize| {
+        let (line, character) = position(source, offset);
+        let mut p = HashMap::new();
+        p.insert("line".to_string(), Value::Int(line as i64));
+        p.insert("character".to_string(), Value::Int(character as i64));
+        dict_from_strings(p)
+    };
+    let mut r = HashMap::new();
+    r.insert("start".to_string(), point(span.start));
+    r.insert("end".to_string(), point(span.end.max(span.start)));
+    dict_from_strings(r)
+}
+
+/// Where `name` is written inside `span`: the first identifier token spelled
+/// that way. Falls back to the whole span, which can only happen for a
+/// definition the parser built from something other than its source.
+fn name_in(source: &str, span: &std::ops::Range<usize>, name: &str) -> std::ops::Range<usize> {
+    let end = span.end.min(source.len());
+    let Some(text) = source.get(span.start..end) else {
+        return span.clone();
+    };
+    for (token, found) in crate::lexer::Token::lexer(text).spanned() {
+        if let Ok(crate::lexer::Token::Identifier(ident)) = token {
+            if ident == name {
+                return span.start + found.start..span.start + found.end;
+            }
+        }
+    }
+    span.clone()
+}
+
+/// Top-level functions, classes (with their methods and fields), and
+/// module-level variables, in source order. Empty for a program that does not
+/// parse: an editor keeps showing the last good outline.
+fn symbols(source: &str) -> Vec<Symbol> {
+    let Some(program) = parse(source) else {
+        return Vec::new();
+    };
+    let function = |f: &crate::ast::FunctionDef, kind| Symbol {
+        name: f.name.clone(),
+        kind,
+        name_span: name_in(source, &f.span, &f.name),
+        span: f.span.clone(),
+        children: Vec::new(),
+    };
+    // Each name once, at its first assignment: the outline lists what the
+    // module defines, not every write to it.
+    let variables = |statements: &[crate::ast::Statement], kind| {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for stmt in statements {
+            if let crate::ast::StatementNode::Assignment { names, .. } = &stmt.node {
+                for name in names {
+                    if seen.insert(name.clone()) {
+                        out.push(Symbol {
+                            name: name.clone(),
+                            kind,
+                            name_span: name_in(source, &stmt.span, name),
+                            span: stmt.span.clone(),
+                            children: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    };
+
+    let mut out: Vec<Symbol> = program.functions.iter().map(|f| function(f, "function")).collect();
+    for class in &program.classes {
+        let mut children: Vec<Symbol> = variables(&class.fields, "field");
+        children.extend(class.methods.iter().map(|m| function(m, "method")));
+        children.sort_by_key(|c| c.span.start);
+        out.push(Symbol {
+            name: class.name.clone(),
+            kind: "class",
+            name_span: name_in(source, &class.span, &class.name),
+            span: class.span.clone(),
+            children,
+        });
+    }
+    // The parser desugars `@deco def f` into an `f = deco(f)` statement placed
+    // on the `def`; that is not a variable of the module.
+    let functions: std::collections::HashSet<&str> =
+        program.functions.iter().map(|f| f.name.as_str()).collect();
+    out.extend(
+        variables(&program.statements, "variable")
+            .into_iter()
+            .filter(|v| !functions.contains(v.name.as_str())),
+    );
+    out.sort_by_key(|s| s.span.start);
+    out
 }
 
 struct Diagnostic {
@@ -100,10 +247,12 @@ fn check(source: &str) -> Vec<Diagnostic> {
     };
 
     let mut out = Vec::new();
-    // The hard checks carry no location yet, so they are pinned to the start of
-    // the file rather than dropped.
-    if let Err(message) = crate::typechecker::check_program(&program) {
-        out.push(Diagnostic { span: 0..0, severity: "error", message });
+    if let Err(error) = crate::typechecker::check_program(&program) {
+        out.push(Diagnostic {
+            span: error.span.unwrap_or(0..0),
+            severity: "error",
+            message: error.message,
+        });
     }
     for warning in crate::typechecker::collect_warnings(&program) {
         out.push(Diagnostic {
@@ -142,6 +291,60 @@ mod tests {
             .collect()
     }
 
+    fn outline(source: &str) -> Vec<String> {
+        fn walk(source: &str, symbols: &[Symbol], depth: usize, out: &mut Vec<String>) {
+            for s in symbols {
+                let (line, character) = position(source, s.name_span.start);
+                let (end_line, _) = position(source, s.span.end);
+                out.push(format!(
+                    "{}{} {} @{}:{}..{}",
+                    "  ".repeat(depth),
+                    s.kind,
+                    s.name,
+                    line,
+                    character,
+                    end_line
+                ));
+                walk(source, &s.children, depth + 1, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(source, &symbols(source), 0, &mut out);
+        out
+    }
+
+    #[test]
+    fn the_outline_follows_the_source() {
+        let source = "LIMIT = 3\n\
+def helper(x) {\n    return x\n}\n\
+class Box extends Base {\n    size = 1\n    def init(self) { self.v = 1 }\n    @property\n    def area(self) { return 2 }\n}\n\
+def deco(f) { return f }\n\
+@deco\n\
+def wrapped() { return 1 }\n\
+LIMIT = 4\n\
+count = 0\n";
+        assert_eq!(
+            outline(source),
+            vec![
+                "variable LIMIT @0:0..0",
+                "function helper @1:4..3",
+                "class Box @4:6..9",
+                "  field size @5:4..5",
+                "  method init @6:8..6",
+                "  method area @8:8..8",
+                "function deco @10:4..10",
+                "function wrapped @12:4..12",
+                "variable count @14:0..14",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_program_that_does_not_parse_has_no_outline() {
+        assert!(symbols("def broken( {\n").is_empty());
+        assert!(symbols("x = 1 $ 2\n").is_empty());
+    }
+
     #[test]
     fn positions_are_zero_based_utf16() {
         assert_eq!(position("abc", 1), (0, 1));
@@ -172,6 +375,23 @@ mod tests {
         assert_eq!((found[0].0, found[0].1, found[0].2), (1, 8, "error"));
         let found = summary("def f() {\n    return 1\n");
         assert_eq!(found[0].3, "unexpected end of input");
+    }
+
+    #[test]
+    fn a_hard_error_is_placed_where_it_is() {
+        // Each used to be pinned to the top of the file.
+        let first = |source: &str| {
+            let found = summary(source);
+            (found[0].0, found[0].1, found[0].2)
+        };
+        // An `await` outside `async def`: its innermost statement.
+        assert_eq!(first("def g() { return 1 }\ndef f() {\n    if true {\n        z = await g()\n    }\n}\n"), (3, 8, "error"));
+        // A non-constant field: the field.
+        assert_eq!(first("x = 1\nclass C {\n    a = 1\n    b = x\n}\n"), (3, 4, "error"));
+        // A wrapping decorator on a method: the method, decorators included.
+        assert_eq!(first("class D {\n    @memo\n    def q(self) { return 2 }\n}\n"), (1, 4, "error"));
+        // A bad pattern: its `match`.
+        assert_eq!(first("y = 0\nmatch 1 {\n    case {k: 1} { y = 1 }\n}\n"), (1, 0, "error"));
     }
 
     #[test]

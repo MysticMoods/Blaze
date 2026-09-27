@@ -189,3 +189,50 @@ fn an_undefined_name_is_a_warning_on_its_line() {
     assert_eq!(found[0]["range"]["start"], json!({"line": 3, "character": 8}));
     assert_eq!(found[0]["message"], "'itme' is not defined; did you mean 'item'?");
 }
+
+#[test]
+fn the_outline_is_answered_as_document_symbols() {
+    let uri = "file:///work/outline.bl";
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"capabilities": {}}}));
+    input.extend(frame(&open(
+        uri,
+        "LIMIT = 3\nclass Box {\n    size = 1\n    def area(self) { return 2 }\n}\ndef helper(x) {\n    return x\n}\n",
+    )));
+    input.extend(frame(&json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/documentSymbol",
+                               "params": {"textDocument": {"uri": uri}}})));
+    // Broken text has no outline, and the request still gets an answer.
+    input.extend(frame(&change(uri, 2, "def broken( {\n")));
+    input.extend(frame(&json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/documentSymbol",
+                               "params": {"textDocument": {"uri": uri}}})));
+    input.extend(shutdown_and_exit());
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+
+    assert_eq!(messages[0]["result"]["capabilities"]["documentSymbolProvider"], true);
+    let answer = |id: i64| messages.iter().find(|m| m["id"] == id).expect("an answer");
+    let symbols = &answer(2)["result"];
+    let outline: Vec<(String, i64)> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap().to_string(), s["kind"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(
+        outline,
+        vec![("LIMIT".into(), 13), ("Box".into(), 5), ("helper".into(), 12)]
+    );
+    let class = &symbols[1];
+    assert_eq!(class["range"]["start"], json!({"line": 1, "character": 0}));
+    assert_eq!(class["range"]["end"], json!({"line": 4, "character": 1}));
+    assert_eq!(class["selectionRange"]["start"], json!({"line": 1, "character": 6}));
+    let children: Vec<(&str, i64)> = class["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap(), c["kind"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(children, vec![("size", 8), ("area", 6)]);
+
+    assert_eq!(answer(3)["result"], json!([]));
+}

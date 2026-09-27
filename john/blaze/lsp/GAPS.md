@@ -28,38 +28,37 @@ the input to what gets fixed next.
 | **Functions and classes had no source position.** Top-level decorators were desugared into a statement placed at byte 0. | Placing undefined-name warnings in decorators | `FunctionDef.span` and `ClassDef.span` — which document symbols (stage three) need anyway |
 | **A swapped pair of letters was not "one edit"**, so `itme` got no suggestion of `item`. | The first undefined-name test | `within_one_edit` counts an adjacent transposition, which also improves `obj.typo` member suggestions |
 
-## Fixed in stage three
+## Fixed in stage three (document symbols)
 
 | Gap | Found by | Fix |
 |---|---|---|
 | **A subclass of an imported class inherited nothing.** Bases are written as local names (`Shape` for `shapes.Shape`), and the hierarchy was walked by the written name, which has no methods registered under it. The same for `catch e (C)` and `case C(..)` with an imported `C`. | Refusing undefined bases, which showed an imported base was not undefined but was not working either | Every class-position name resolves to the class it refers to (`VM::resolve_class`), from the main script or from inside a module |
 | **Extending an undefined class ran**, as a class with no base. | Open item from stage two | `Base class 'X' of 'Y' not found`, a `NameError`, when the class is first used |
 | **`extends module.Base` was a syntax error.** | The same test | Dotted bases parse and resolve |
+| **Hard type errors had no location**, so the server pinned them to the top of the file. | Open item from stage one | `check_program` returns a `CheckError` with the span of the field, method, `match`, or innermost statement at fault; the CLI prints `file:line:col` too |
 
 ## Open
 
 Roughly in the order the next stages will need them.
 
-2. **Hard type errors have no location.** `check_program`'s errors (a
-   non-constant field initializer, an `await` outside `async def`, a bad
-   pattern) are strings, so the server pins them to the top of the file.
-3. **Warnings are placed on a statement, not an expression.** Expressions carry
-   no spans. Good enough for squiggles; not for hover or go-to-definition, which
-   need expression positions — so stage three (symbols, definitions) needs spans
-   on `Expr`, or at least on names.
-4. **A statement can run on after a typo.** The `elif` failure mode is general:
-   because statements need no separator, a stray identifier often parses as an
-   expression statement. The undefined-name check catches it when the word is
-   not a name; an expression statement with no effect (a bare defined name, a
-   literal) is still silent and deserves its own warning.
-9. **Undefined-name warnings are statement-level**, like every warning: a
-   `match` reports each problem at the `match`, not at the arm (see item 3).
-5. **No incremental text sync.** The server asks for the whole document on every
+1. **Expressions carry no source positions.** Every warning is placed on a
+   statement, so a `match` reports each problem at the `match`, not at the arm.
+   Good enough for squiggles; not for go-to-definition, hover, or rename, which
+   need the position of each *name* — so the next stage needs spans on `Expr`,
+   or at least on `Expr::Variable`.
+2. **A statement can run on after a typo.** Statements need no separator, so a
+   stray word often parses as an expression statement. The undefined-name check
+   catches it when the word is not a name; an expression statement with no
+   effect (a bare defined name, a literal) is still silent and deserves its own
+   warning.
+3. **No incremental text sync.** The server asks for the whole document on every
    change (`textDocumentSync: 1`). Fine for the file sizes Blaze sees today.
-6. **`type(x)` of an imported class is `"module.Name"`**, not `"Name"`. Accurate,
-   but not what code written against CPython expects.
-7. **A module can read its importer's globals.** A name a module uses but never
+4. **`type(x)` of an imported class is `"module.Name"`**, not `"Name"`.
+   Accurate, but not what code written against CPython expects.
+5. **A module can read its importer's globals.** A name a module uses but never
    defines resolves against the importing program's globals instead of failing.
    Harmless in practice, but not isolation.
-8. **Speed.** `lang.check` builds the parser on every call, and the interpreter
-   is several times slower than CPython. Not yet a problem at stage one's sizes.
+6. **Speed.** `lang.check` builds the parser on every call, and the interpreter
+   is several times slower than CPython. Not yet a problem at these sizes.
+7. **Not yet connected to VS Code.** Needs a client in `vscode-blaze/` using
+   `vscode-languageclient` from npm.

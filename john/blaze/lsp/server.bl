@@ -2,10 +2,10 @@
 #
 #     blaze run lsp/server.bl
 #
-# speaks the Language Server Protocol on standard input and output. Stage one:
-# it keeps every open document's text and publishes diagnostics for it — the
-# errors and type warnings `blaze run` would report — whenever it is opened or
-# changed. Diagnostics come from `lang.check`, which is the interpreter's own
+# speaks the Language Server Protocol on standard input and output. It keeps
+# every open document's text, publishes diagnostics for it — the errors and
+# warnings `blaze run` would report — whenever it is opened or changed, and
+# answers for its outline (document symbols). Diagnostics come from `lang.check`, which is the interpreter's own
 # lexer, parser, and checker, so the editor and the CLI cannot disagree.
 #
 # Logging goes to standard error: standard output belongs to the protocol.
@@ -20,6 +20,9 @@ SYNC_FULL = 1
 
 # Diagnostic severities.
 SEVERITY = {"error": 1, "warning": 2}
+
+# The protocol's SymbolKind numbers for what `lang.symbols` reports.
+SYMBOL_KIND = {"class": 5, "method": 6, "field": 8, "function": 12, "variable": 13}
 
 # uri -> the document's full current text.
 documents = {}
@@ -54,9 +57,29 @@ def publish(uri) {
 
 def initialize(params) {
     return {
-        "capabilities": {"textDocumentSync": SYNC_FULL},
+        "capabilities": {"textDocumentSync": SYNC_FULL, "documentSymbolProvider": true},
         "serverInfo": {"name": "blaze-lsp", "version": VERSION},
     }
+}
+
+def to_symbol(found) {
+    return {
+        "name": found["name"],
+        "kind": SYMBOL_KIND[found["kind"]],
+        "range": found["range"],
+        "selectionRange": found["selectionRange"],
+        "children": [to_symbol(child) for child in found["children"]],
+    }
+}
+
+# The outline: functions, classes with their methods and fields, and
+# module-level variables. Empty for a document that does not parse.
+def document_symbol(params) {
+    text = documents.get(params["textDocument"]["uri"])
+    if text == nil {
+        return []
+    }
+    return [to_symbol(found) for found in lang.symbols(text)]
 }
 
 def did_open(params) {
@@ -87,7 +110,7 @@ def did_close(params) {
 # Requests answer; notifications do not. A method not listed is answered with
 # MethodNotFound if it was a request, and ignored if it was a notification —
 # which is what the protocol asks for `$/cancelRequest` and friends.
-requests = {"initialize": initialize}
+requests = {"initialize": initialize, "textDocument/documentSymbol": document_symbol}
 notifications = {
     "textDocument/didOpen": did_open,
     "textDocument/didChange": did_change,

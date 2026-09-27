@@ -437,7 +437,13 @@ fn run_source(code: &str, file_path: &str) -> bool {
     };
 
     if let Err(e) = typechecker::check_program(&ast_tree) {
-        eprintln!("❌ Typechecker Error: {}", e);
+        match &e.span {
+            Some(span) => {
+                let (line, col, _) = line_col(&code, span.start);
+                eprintln!("❌ Typechecker Error at {}:{}:{}: {}", file_path, line, col, e);
+            }
+            None => eprintln!("❌ Typechecker Error: {}", e),
+        }
         return false;
     }
 
