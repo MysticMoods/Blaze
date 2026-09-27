@@ -1,17 +1,93 @@
 # A language server for Blaze, written in Blaze.
 #
-#     blaze run lsp/server.bl
+#     blaze lsp                  # the copy compiled into the binary
+#     blaze run lsp/server.bl    # this file, while working on it
 #
 # speaks the Language Server Protocol on standard input and output. It keeps
 # every open document's text, publishes diagnostics for it — the errors and
 # warnings `blaze run` would report — whenever it is opened or changed, and
-# answers for its outline (document symbols) and for where a name is defined. Diagnostics come from `lang.check`, which is the interpreter's own
-# lexer, parser, and checker, so the editor and the CLI cannot disagree.
+# answers for its outline (document symbols) and for where a name is defined.
+# Diagnostics come from `lang.check`, which is the interpreter's own lexer,
+# parser, and checker, so the editor and the CLI cannot disagree.
+#
+# It is one file with no imports of its own because `blaze lsp` runs it from
+# inside the binary, where there is no directory to import a sibling from.
 #
 # Logging goes to standard error: standard output belongs to the protocol.
 import sys
+import json
 import lang
-import protocol
+
+# --- The wire format --------------------------------------------------------
+#
+# JSON-RPC messages over standard input and output, each framed as
+#
+#     Content-Length: <bytes>\r\n
+#     \r\n
+#     <that many bytes of UTF-8 JSON>
+#
+# with no newline after the body, which is why this reads a byte count rather
+# than a line.
+
+# Why reading stopped without a message.
+class ProtocolError {
+    def init(self, message) {
+        self.kind = "ProtocolError"
+        self.message = message
+    }
+}
+
+# The next message as a dict, or nil once the client has closed the stream.
+def read_message() {
+    length = -1
+    while true {
+        line = sys.read_line()
+        if line == "" {
+            return nil
+        }
+        line = line.strip()
+        if line == "" {
+            break
+        }
+        parts = line.split(":", 1)
+        if len(parts) == 2 and parts[0].strip().lower() == "content-length" {
+            length = int(parts[1].strip())
+        }
+    }
+    if length < 0 {
+        throw ProtocolError("message without a Content-Length header")
+    }
+    body = sys.read_bytes(length)
+    if len(body) < length {
+        return nil
+    }
+    return json.parse(body.decode())
+}
+
+# Write one message. The header counts bytes, not characters.
+def send(message) {
+    data = json.stringify(message).encode()
+    sys.write("Content-Length: " + str(len(data)) + "\r\n\r\n", data)
+    sys.flush()
+}
+
+def respond(id, result) {
+    send({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+def respond_error(id, code, message) {
+    send({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+def notify(method, params) {
+    send({"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+# JSON-RPC's reserved error codes.
+METHOD_NOT_FOUND = -32601
+INTERNAL_ERROR = -32603
+
+# --- The server ----------------------------------------------------------------
 
 VERSION = "0.1.0"
 
@@ -52,7 +128,7 @@ def publish(uri) {
     if text != nil {
         found = [to_lsp(d) for d in lang.check(text)]
     }
-    protocol.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": found})
+    notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": found})
 }
 
 def initialize(params) {
@@ -124,7 +200,7 @@ def did_close(params) {
         documents.pop(uri)
     }
     # Closed documents keep no squiggles.
-    protocol.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": []})
+    notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": []})
 }
 
 # Requests answer; notifications do not. A method not listed is answered with
@@ -150,7 +226,7 @@ def handle(message) {
 
     if method == "shutdown" {
         shutting_down = true
-        protocol.respond(id, nil)
+        respond(id, nil)
         return
     }
     if method == "exit" {
@@ -158,9 +234,9 @@ def handle(message) {
     }
     if is_request {
         if method in requests {
-            protocol.respond(id, requests[method](params))
+            respond(id, requests[method](params))
         } else {
-            protocol.respond_error(id, protocol.METHOD_NOT_FOUND, "unhandled method " + str(method))
+            respond_error(id, METHOD_NOT_FOUND, "unhandled method " + str(method))
         }
     } elif method in notifications {
         notifications[method](params)
@@ -172,7 +248,7 @@ def main() {
     while true {
         message = nil
         try {
-            message = protocol.read_message()
+            message = read_message()
         } catch e {
             log("unreadable message: " + str(e.message))
             continue
@@ -188,7 +264,7 @@ def main() {
         } catch e {
             log("error handling " + str(message.get("method")) + ": " + str(e))
             if "id" in message {
-                protocol.respond_error(message["id"], protocol.INTERNAL_ERROR, str(e))
+                respond_error(message["id"], INTERNAL_ERROR, str(e))
             }
         }
     }

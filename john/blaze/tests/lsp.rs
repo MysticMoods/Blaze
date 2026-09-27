@@ -1,4 +1,5 @@
-//! The language server in `lsp/`, driven over real pipes as an editor would.
+//! The language server in `lsp/`, driven over real pipes as an editor would —
+//! started the way an editor starts it, as `blaze lsp`.
 //!
 //! Each test writes a whole session to the server's stdin, lets it run to
 //! `exit`, and then reads every framed message it wrote. Framing is checked
@@ -42,8 +43,12 @@ fn unframe(mut bytes: &[u8]) -> Vec<Value> {
 
 /// Run a session: the given messages, then `shutdown` and `exit`.
 fn session(input: &[u8]) -> (Vec<Value>, Option<i32>, String) {
+    session_with(&["lsp"], input)
+}
+
+fn session_with(command: &[&str], input: &[u8]) -> (Vec<Value>, Option<i32>, String) {
     let mut child = Command::new(BLAZE)
-        .args(["run", "lsp/server.bl"])
+        .args(command)
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -265,4 +270,18 @@ fn go_to_definition_answers_with_a_location() {
     assert_eq!(start(3), json!({"line": 0, "character": 0}));
     assert_eq!(start(4), json!({"line": 1, "character": 4}));
     assert!(answer(5).is_null());
+}
+
+#[test]
+fn the_source_file_serves_the_same_as_the_embedded_copy() {
+    // `blaze run lsp/server.bl` is how the server is worked on; `blaze lsp`
+    // runs the copy compiled into the binary. The two must answer alike.
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"capabilities": {}}}));
+    input.extend(frame(&open("file:///work/x.bl", "print(1 2)\n")));
+    input.extend(shutdown_and_exit());
+    let from_source = session_with(&["run", "lsp/server.bl"], &input);
+    let embedded = session_with(&["lsp"], &input);
+    assert_eq!(from_source.1, Some(0), "{}", from_source.2);
+    assert_eq!(from_source.0, embedded.0);
 }

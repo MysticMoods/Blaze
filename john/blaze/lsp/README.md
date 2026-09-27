@@ -4,8 +4,8 @@ A [Language Server Protocol](https://microsoft.github.io/language-server-protoco
 server for Blaze, written in Blaze.
 
 ```console
-$ cd john/blaze
-$ blaze run lsp/server.bl
+$ blaze lsp                    # the copy compiled into the binary
+$ blaze run lsp/server.bl      # this source, while working on it
 ```
 
 It speaks JSON-RPC on standard input and output and logs to standard error.
@@ -31,8 +31,7 @@ It speaks JSON-RPC on standard input and output and logs to standard error.
 
 | File | |
 |---|---|
-| `server.bl` | the request loop, documents, diagnostics |
-| `protocol.bl` | message framing and JSON-RPC helpers |
+| `server.bl` | message framing, the request loop, documents, diagnostics, symbols, definitions |
 | `GAPS.md` | every language gap found while building this, and its status |
 
 `tests/lsp.rs` drives the server over real pipes — framing with multi-byte
@@ -40,9 +39,7 @@ text, diagnostic positions, recovery from bad messages, and exit codes.
 
 ## Next stages
 
-1. Connect it to VS Code (`GAPS.md`).
-2. Go-to-definition across files (`module.name`) and on attributes, which
+1. Go-to-definition across files (`module.name`) and on attributes, which
    needs types; then completion.
 
-Connecting it to VS Code needs a small client in `vscode-blaze/` using
-`vscode-languageclient`, which has not been written yet.
+The VS Code client is in [`../vscode-blaze/`](../vscode-blaze/README.md).

@@ -201,6 +201,7 @@ fn print_usage() {
     println!("  blaze fmt <path>...       Format .bl files in place (--check to only report)");
     println!("  blaze install <package>   Install a package from GitHub or direct URL");
     println!("  blaze test                Run all test_*.bl files in the tests/ directory");
+    println!("  blaze lsp                 Run the language server on stdin/stdout (for editors)");
     println!("  blaze idle [file]         Start the GUI code editor (IDLE, Windows only)");
     println!("  blaze version             Print Blaze version");
     println!("  blaze                     Start the interactive REPL");
@@ -327,6 +328,12 @@ fn main() {
             }
         }
         "fmt" => run_fmt(&args[2..]),
+        // The language server, for an editor to start: `lsp/server.bl`,
+        // compiled into the binary so an installed `blaze` needs nothing else.
+        "lsp" => {
+            let _ = stdlib::SCRIPT_ARGS.set(vec!["blaze-lsp".to_string()]);
+            on_big_stack(|| run_source(LANGUAGE_SERVER, "<blaze lsp>"))
+        }
         "test" => on_big_stack(run_tests),
         // Not on the interpreter thread: the editor owns the GUI message loop,
         // and it embeds no VM -- it shells out to `blaze run`, which gets its own.
@@ -360,6 +367,9 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+/// The language server's source, run by `blaze lsp`.
+const LANGUAGE_SERVER: &str = include_str!("../lsp/server.bl");
 
 fn run_file(file_path: &str) -> bool {
     let path = Path::new(file_path);

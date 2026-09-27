@@ -1,0 +1,48 @@
+// Protocol values to VS Code's types. Takes the `vscode` module as a parameter
+// rather than requiring it, so test/convert.test.js can check the mapping with
+// a stand-in outside the editor.
+"use strict";
+
+function range(vscode, r) {
+  return new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character);
+}
+
+// The protocol numbers severities from 1 (Error); VS Code from 0.
+function severity(vscode, level) {
+  switch (level) {
+    case 1:
+      return vscode.DiagnosticSeverity.Error;
+    case 2:
+      return vscode.DiagnosticSeverity.Warning;
+    case 3:
+      return vscode.DiagnosticSeverity.Information;
+    default:
+      return vscode.DiagnosticSeverity.Hint;
+  }
+}
+
+function diagnostic(vscode, d) {
+  const out = new vscode.Diagnostic(range(vscode, d.range), d.message, severity(vscode, d.severity));
+  out.source = d.source || "blaze";
+  return out;
+}
+
+// The protocol's SymbolKind is VS Code's plus one: both enumerate the same
+// kinds in the same order, the protocol starting at File = 1.
+function documentSymbol(vscode, s) {
+  const out = new vscode.DocumentSymbol(
+    s.name,
+    "",
+    s.kind - 1,
+    range(vscode, s.range),
+    range(vscode, s.selectionRange),
+  );
+  out.children = (s.children || []).map((child) => documentSymbol(vscode, child));
+  return out;
+}
+
+function location(vscode, l) {
+  return new vscode.Location(vscode.Uri.parse(l.uri), range(vscode, l.range));
+}
+
+module.exports = { range, severity, diagnostic, documentSymbol, location };

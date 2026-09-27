@@ -46,6 +46,7 @@ The `blaze` CLI (see `print_usage` in [main.rs](john/blaze/src/main.rs)):
 | `blaze test` | run every `tests/test_*.bl`; exits 1 if any failed |
 | `blaze install <user/repo[/file]>` | fetch a `.bl` into `./blaze_packages/` |
 | `blaze idle` | Win32 GUI editor |
+| `blaze lsp` | the language server on stdin/stdout, for an editor to start (`lsp/server.bl`, compiled in) |
 | `blaze version` | version string |
 | `blaze <file.bl>` | legacy shorthand for `run` |
 
@@ -59,7 +60,8 @@ Two layers, and they are not interchangeable:
 
 **`cargo test`** — the real suite. Prefer this.
 
-- `tests/lsp.rs` drives the language server in `lsp/` over pipes (see "The language server").
+- `tests/lsp.rs` drives the language server (`blaze lsp`) over pipes (see "The language server").
+- `tests/vscode_client.rs` runs the VS Code extension's Node tests against this build, and skips itself when `node` is not installed.
 - `tests/cases/*.bl` each have a committed `.out`; [tests/golden.rs](john/blaze/tests/golden.rs) runs the script and diffs stdout byte-for-byte, so a wrong *answer* fails, not just a crash. Cases must be deterministic — no clock, network, or host OS.
 - Unit tests live beside the code in `src/lexer.rs` and `src/vm.rs` (bin crates support inline `#[cfg(test)]`; there is no lib target, which is why `golden.rs` drives the built binary via `env!("CARGO_BIN_EXE_blaze")` instead of importing).
 - After an intentional behaviour change: `BLESS=1 cargo test --test golden` rewrites every `.out`. **Read the diff** — blessing blindly enshrines bugs.
@@ -1573,7 +1575,11 @@ without saying so.
 
 ## The language server
 
-[lsp/](john/blaze/lsp/) is an LSP server **written in Blaze** (`blaze run lsp/server.bl`),
+[lsp/server.bl](john/blaze/lsp/server.bl) is an LSP server **written in Blaze**. It is
+`include_str!`ed into the binary and run by **`blaze lsp`**, which is what an editor
+starts — so it is one file with no imports of its own, since an embedded script has no
+directory to import a sibling from. `blaze run lsp/server.bl` runs the same file from
+source while working on it, and `tests/lsp.rs` checks the two answer alike. It is
 and it is also the project's main dogfooding exercise: a long-running, multi-module
 program speaking a real protocol. [lsp/GAPS.md](john/blaze/lsp/GAPS.md) is the log of
 every language gap it has found and what was done about each; **its Open list is the
@@ -1597,7 +1603,16 @@ bytes fails there exactly as it would in an editor.
 
 ## VS Code extension
 
-`vscode-blaze/` is the single TextMate grammar extension (a near-duplicate
-`vscode-extension/` was merged into it and deleted). It is unpublished. Note the
+`vscode-blaze/` is the single VS Code extension (a near-duplicate
+`vscode-extension/` was merged into it and deleted). It is unpublished. Besides the
+TextMate grammar and snippets it is the language server's client, and it has **no
+npm dependencies**: `client.js` is a small hand-written LSP client (JSON-RPC framing
+over the child's stdio), `convert.js` maps protocol values to VS Code types, and
+`extension.js` is only wiring. That split is what makes it testable without VS Code:
+`test/client.test.js` drives the client against the real `blaze lsp`, and
+`test/extension.test.js` activates `extension.js` against a stand-in `vscode` module
+that records what it registers. Every test cleans up its server in an `afterEach`,
+and `tests/vscode_client.rs` has a hard deadline — a failed assertion once left a
+server running and hung the run instead of failing it. Note the
 language configuration deliberately declares **no** `blockComment` — Blaze only has
 `#` line comments, so offering `/* */` would emit code that fails to lex.

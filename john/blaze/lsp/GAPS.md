@@ -43,6 +43,14 @@ No new language gap: the name under the cursor is found by lexing, and resolved
 through the function spans and bindings the earlier stages added, so it did not
 need positions on expressions after all.
 
+## Stage five (VS Code)
+
+`blaze lsp` runs the server from inside the binary, and `vscode-blaze/` is a
+dependency-free client for it. One structural consequence: an embedded script
+has no directory, so it cannot `import` a sibling — the server's framing module
+was folded into `server.bl`. A way to embed a multi-file Blaze program (a
+bundle's sources, or embedded user modules) would lift that.
+
 ## Open
 
 Roughly in the order the next stages will need them.
@@ -66,5 +74,3 @@ Roughly in the order the next stages will need them.
    Harmless in practice, but not isolation.
 6. **Speed.** `lang.check` builds the parser on every call, and the interpreter
    is several times slower than CPython. Not yet a problem at these sizes.
-7. **Not yet connected to VS Code.** Needs a client in `vscode-blaze/` using
-   `vscode-languageclient` from npm.

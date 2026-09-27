@@ -71,6 +71,7 @@ TCP sockets stay available either way — only HTTP needs `ureq`.
 | `blaze compile [target] <file>` | Build. Default target is C source — see below |
 | `blaze install <user/repo>` | Fetch a `.bl` file into `./blaze_packages/` |
 | `blaze idle [file]` | Launch the GUI editor, optionally on a file (Windows only) |
+| `blaze lsp` | Run the language server on stdin/stdout, for an editor to start |
 | `blaze version` | Print the version |
 
 All commands exit non-zero on failure.
@@ -864,16 +865,18 @@ has no basis to overrule.
 
 ## Editor support
 
-`vscode-blaze/` contains a VS Code extension with syntax highlighting and snippets.
-It is not published; install it by copying the directory into your VS Code extensions
-folder.
+`vscode-blaze/` contains a VS Code extension: syntax highlighting, snippets, and
+the language server — diagnostics as you type, the outline, and Go to Definition.
+It is not published and needs no `npm install`; see
+[its README](blaze/vscode-blaze/README.md) to install it.
 
 ### Language server
 
-[`blaze/lsp/`](blaze/lsp/) is a Language Server Protocol server written in Blaze
-(`blaze run lsp/server.bl`). Stage one publishes diagnostics — invalid input,
-syntax errors, and type warnings — for every open document as it changes. It is
-not yet wired into the VS Code extension. [`lsp/GAPS.md`](blaze/lsp/GAPS.md) logs
+`blaze lsp` runs a Language Server Protocol server written in Blaze
+([`blaze/lsp/server.bl`](blaze/lsp/server.bl), compiled into the binary). It
+publishes diagnostics — invalid input, syntax errors, undefined names, and type
+warnings — as each document changes, answers for the outline, and for Go to
+Definition. Any LSP-capable editor can start it; the VS Code extension does. [`lsp/GAPS.md`](blaze/lsp/GAPS.md) logs
 every language gap building it has turned up.
 
 ### IDLE
