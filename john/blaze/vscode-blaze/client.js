@@ -17,11 +17,13 @@ class LanguageClient {
    * @param {string[]} args   its arguments, e.g. ["lsp"]
    * @param {object} hooks    onNotification(method, params), onLog(text),
    *                          onExit(code, signal) — all optional
+   * @param {object} options  cwd: the directory to start the server in
    */
-  constructor(command, args, hooks = {}) {
+  constructor(command, args, hooks = {}, options = {}) {
     this.command = command;
     this.args = args;
     this.hooks = hooks;
+    this.options = options;
     this.nextId = 1;
     this.pending = new Map();
     this.buffer = Buffer.alloc(0);
@@ -32,7 +34,7 @@ class LanguageClient {
   /** Start the server. Resolves once the process is running, rejects if it cannot be started. */
   start() {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.command, this.args, { stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(this.command, this.args, { stdio: ["pipe", "pipe", "pipe"], cwd: this.options.cwd });
       this.process = child;
       child.once("error", (error) => {
         this.exited = true;

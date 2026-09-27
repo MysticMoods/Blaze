@@ -341,3 +341,39 @@ fn references_and_rename_over_the_protocol() {
     assert_eq!(answer(7)["error"]["code"], -32803);
     assert_eq!(answer(7)["error"]["message"], "'add' is already used in this file");
 }
+
+#[test]
+fn go_to_definition_crosses_into_an_imported_module() {
+    let dir = std::env::temp_dir().join("blaze_lsp_cross_file dir");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("helpers.bl"), "def double(x) {\n    return x * 2\n}\n").unwrap();
+    let main = dir.join("main.bl");
+    let text = "import helpers\nprint(helpers.double(4))\n";
+    std::fs::write(&main, text).unwrap();
+    // As an editor sends it: `/`-separated, percent-encoded (the space in the
+    // directory name, and on Windows the drive's colon).
+    let file_uri = |path: &Path| {
+        let mut text = path.display().to_string().replace('\\', "/");
+        if !text.starts_with('/') {
+            text.insert(0, '/');
+        }
+        format!("file://{}", text.replace(' ', "%20").replace(':', "%3A"))
+    };
+    let uri = file_uri(&main);
+
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"capabilities": {}}}));
+    input.extend(frame(&open(&uri, text)));
+    input.extend(frame(&json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition",
+                               "params": {"textDocument": {"uri": uri},
+                                          "position": {"line": 1, "character": 15}}})));
+    input.extend(shutdown_and_exit());
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+
+    let found = &messages.iter().find(|m| m["id"] == 2).unwrap()["result"];
+    assert_eq!(found["uri"], file_uri(&dir.join("helpers.bl")).as_str());
+    assert_eq!(found["range"]["start"], json!({"line": 0, "character": 4}));
+    let _ = std::fs::remove_dir_all(&dir);
+}

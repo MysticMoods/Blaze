@@ -18,6 +18,7 @@
 import sys
 import json
 import lang
+import urllib
 
 # --- The wire format --------------------------------------------------------
 #
@@ -174,8 +175,30 @@ def document_symbol(params) {
     return [to_symbol(found) for found in lang.symbols(text)]
 }
 
-# Where the name under the cursor is defined, in the same document, or nil for
-# a builtin, an attribute, or anything that is not a name.
+# A `file:` URI as a path, or nil for any other scheme (an unsaved document).
+# Windows URIs carry the drive as `/c%3A/...`; the leading slash goes.
+def path_of(uri) {
+    if not uri.startswith("file://") {
+        return nil
+    }
+    path = urllib.unquote(uri[7:])
+    if len(path) > 2 and path[0] == "/" and path[2] == ":" {
+        path = path[1:]
+    }
+    return path
+}
+
+def uri_of(path) {
+    path = path.replace("\\", "/")
+    if not path.startswith("/") {
+        path = "/" + path
+    }
+    return "file://" + urllib.quote(path)
+}
+
+# Where the name under the cursor is defined — in this document, or, through an
+# import, in the module's file — or nil for a builtin, an unknown attribute, or
+# anything that is not a name.
 def definition(params) {
     uri = params["textDocument"]["uri"]
     text = documents.get(uri)
@@ -183,11 +206,15 @@ def definition(params) {
         return nil
     }
     at = params["position"]
-    found = lang.definition(text, at["line"], at["character"])
+    found = lang.definition(text, at["line"], at["character"], path_of(uri))
     if found == nil {
         return nil
     }
-    return {"uri": uri, "range": found}
+    target = uri
+    if found["path"] != nil {
+        target = uri_of(found["path"])
+    }
+    return {"uri": target, "range": found["range"]}
 }
 
 def references_at(params) {

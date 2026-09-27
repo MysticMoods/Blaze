@@ -20,9 +20,10 @@ It speaks JSON-RPC on standard input and output and logs to standard error.
 - Answers `textDocument/documentSymbol` with the file's outline: functions,
   classes with their methods and fields, and module-level variables.
 - Answers `textDocument/definition`: where the name under the cursor is
-  defined in the same file — a parameter, a local (including from inside a
-  closure), a loop variable, a nested `def`, or a module-level function, class,
-  or variable — following the language's scoping and `global`.
+  defined — a parameter, a local (including from inside a closure), a loop
+  variable, a nested `def`, or a module-level function, class, or variable,
+  following the language's scoping and `global` — and through imports into the
+  module's file, found exactly as the interpreter finds it.
 - Answers `textDocument/references`, `prepareRename`, and `rename`: every use
   of the same variable (by resolving each name to its definition, so another
   function's same-named local is left alone), inside f-string holes too. A
@@ -43,7 +44,7 @@ text, diagnostic positions, recovery from bad messages, and exit codes.
 
 ## Next stages
 
-1. Go-to-definition across files (`module.name`) and on attributes, which
-   needs types; then completion.
+1. Go-to-definition on attributes (`obj.method`), which needs types; then
+   completion; references and rename across files.
 
 The VS Code client is in [`../vscode-blaze/`](../vscode-blaze/README.md).

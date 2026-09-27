@@ -1602,7 +1602,9 @@ It publishes diagnostics, answers for the document outline (`lang.symbols`,
 built on the `span` every `FunctionDef` and `ClassDef` carries), and for
 go-to-definition (`lang.definition`, which lexes the name under the cursor and
 resolves it by the language's scoping — innermost function out, honouring
-`global` — without needing spans on expressions), and for references and rename
+`global` — without needing spans on expressions; through an import it follows
+into the module's file, found by `vm::find_module_file`, the one list of candidate
+paths the VM itself uses), and for references and rename
 (`lang.references`/`lang.rename`: the uses are the name tokens that resolve to the
 same definition). `name_tokens` is where the lexing subtleties live — it reaches
 into f-string holes and marks attributes and keyword arguments, which look like

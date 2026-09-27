@@ -2747,44 +2747,13 @@ impl VM {
     /// Locate a `.bl` module on disk: alongside the importing script,
     /// relative to CWD, in `blaze_packages/`, then anywhere on `BLAZE_PATH`.
     fn resolve_module_path(&self, name: &str) -> Option<std::path::PathBuf> {
-        let mut candidates = Vec::new();
-
-        // 1. Sibling of the importing file (current module being loaded or the main script)
+        // The importing file: the module being loaded, or else the main script.
         let importing_file = self
             .loading_modules
             .last()
             .map(std::path::PathBuf::from)
             .or_else(|| GLOBAL_FILE.get().map(std::path::PathBuf::from));
-
-        if let Some(importing_path) = importing_file {
-            if let Some(parent) = importing_path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    candidates.push(parent.join(format!("{}.bl", name)));
-                    candidates.push(parent.join(format!("blaze_packages/{}.bl", name)));
-                    candidates.push(parent.join(format!("blaze_packages/{}/{}.bl", name, name)));
-                }
-            }
-        }
-
-        // 2. Relative to current working directory
-        candidates.push(std::path::PathBuf::from(format!("{}.bl", name)));
-        candidates.push(std::path::PathBuf::from(format!("blaze_packages/{}.bl", name)));
-        candidates.push(std::path::PathBuf::from(format!("blaze_packages/{}/{}.bl", name, name)));
-
-        // 3. BLAZE_PATH
-        if let Ok(paths_env) = std::env::var("BLAZE_PATH") {
-            let sep = if cfg!(windows) { ";" } else { ":" };
-            for p in paths_env.split(sep) {
-                candidates.push(std::path::PathBuf::from(p).join(format!("{}.bl", name)));
-                candidates.push(
-                    std::path::PathBuf::from(p)
-                        .join(name)
-                        .join(format!("{}.bl", name)),
-                );
-            }
-        }
-
-        candidates.into_iter().find(|p| p.exists())
+        find_module_file(name, importing_file.as_deref())
     }
 
     /// Load a stdlib module written in Blaze and compiled into the binary.
@@ -5280,6 +5249,39 @@ fn int_mod(x: i64, y: i64) -> Result<Option<i64>, String> {
     }
 }
 
+
+/// Where `import name` finds a `.bl` file, from a file at `importing_file`:
+/// beside it (and in its `blaze_packages/`), then relative to the working
+/// directory, then on `BLAZE_PATH`. The one list of candidates, used by the VM
+/// and by the language server's go-to-definition, so the two cannot disagree
+/// about which file a module is.
+///
+/// Built-in and embedded standard-library modules are found before any file and
+/// have none; callers check `stdlib` first.
+pub(crate) fn find_module_file(
+    name: &str,
+    importing_file: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(parent) = importing_file.and_then(|p| p.parent()) {
+        if !parent.as_os_str().is_empty() {
+            candidates.push(parent.join(format!("{}.bl", name)));
+            candidates.push(parent.join(format!("blaze_packages/{}.bl", name)));
+            candidates.push(parent.join(format!("blaze_packages/{}/{}.bl", name, name)));
+        }
+    }
+    candidates.push(std::path::PathBuf::from(format!("{}.bl", name)));
+    candidates.push(std::path::PathBuf::from(format!("blaze_packages/{}.bl", name)));
+    candidates.push(std::path::PathBuf::from(format!("blaze_packages/{}/{}.bl", name, name)));
+    if let Ok(paths_env) = std::env::var("BLAZE_PATH") {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        for p in paths_env.split(sep) {
+            candidates.push(std::path::PathBuf::from(p).join(format!("{}.bl", name)));
+            candidates.push(std::path::PathBuf::from(p).join(name).join(format!("{}.bl", name)));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
 
 fn get_line_info(code: &str, offset: usize) -> Option<(usize, usize, String)> {
     if offset >= code.len() {

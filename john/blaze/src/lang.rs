@@ -91,17 +91,36 @@ pub fn load() -> Value {
             _ => Err("lang.rename expects (source, line, character, new_name)".to_string()),
         }),
     );
+    // `(source, line, character, path)`: `path` is where the source lives, so an
+    // import can be followed into the module's file; `nil` for an unsaved one.
+    // The answer is `{"path": nil | file, "range": ..}`, `path` nil meaning this
+    // same source.
     dict.insert(
         "definition".to_string(),
         Value::NativeFunction(|args| match (args.first(), args.get(1), args.get(2)) {
             (Some(Value::Str(source)), Some(Value::Int(line)), Some(Value::Int(character))) => {
+                let path = match args.get(3) {
+                    Some(Value::Str(p)) => Some(std::path::PathBuf::from(p.as_str())),
+                    _ => None,
+                };
                 let offset = offset_of(source, (*line).max(0) as usize, (*character).max(0) as usize);
-                Ok(match definition(source, offset) {
-                    Some(span) => range_value(source, &span),
+                Ok(match definition_anywhere(source, offset, path.as_deref()) {
+                    Some(found) => {
+                        let mut fields = HashMap::new();
+                        fields.insert(
+                            "path".to_string(),
+                            match &found.file {
+                                Some(file) => Value::Str(file.display().to_string()),
+                                None => Value::Nil,
+                            },
+                        );
+                        fields.insert("range".to_string(), range_value(&found.text, &found.span));
+                        dict_from_strings(fields)
+                    }
                     None => Value::Nil,
                 })
             }
-            _ => Err("lang.definition expects (source, line, character)".to_string()),
+            _ => Err("lang.definition expects (source, line, character, [path])".to_string()),
         }),
     );
     dict_from_strings(dict)
@@ -136,6 +155,9 @@ struct NameToken {
     span: std::ops::Range<usize>,
     /// After a `.`: an attribute, which needs types to resolve.
     attribute: bool,
+    /// For `m.name`, the plain name `m` before the dot and where it is: what
+    /// go-to-definition needs to follow `name` into an imported module.
+    object: Option<(String, usize)>,
     /// `f(key=..)` or `case P(key=..)`: a keyword, not a use of a variable —
     /// renaming a variable called `key` must not touch it. A `def`'s own
     /// parameter list is the exception: there `n=1` *binds* `n`.
@@ -177,10 +199,20 @@ fn scan_names(text: &str, base: usize, out: &mut Vec<NameToken>) {
             }
             Ok(Token::Identifier(name)) => {
                 let followed_by_assign = matches!(tokens.get(i + 1), Some((Ok(Token::Assign), _)));
+                let attribute = i > 0 && matches!(tokens[i - 1].0, Ok(Token::Dot));
+                let object = match (attribute, i.checked_sub(2).map(|j| &tokens[j])) {
+                    (true, Some((Ok(Token::Identifier(obj)), obj_span)))
+                        if i < 3 || !matches!(tokens[i - 3].0, Ok(Token::Dot)) =>
+                    {
+                        Some((obj.clone(), base + obj_span.start))
+                    }
+                    _ => None,
+                };
                 out.push(NameToken {
                     name: name.clone(),
                     span: base + span.start..base + span.end,
-                    attribute: i > 0 && matches!(tokens[i - 1].0, Ok(Token::Dot)),
+                    attribute,
+                    object,
                     keyword_arg: followed_by_assign
                         && matches!(open.last(), Some(Open::Paren { params: false })),
                 });
@@ -285,14 +317,120 @@ fn resolve(
     first_binding(source, &program.statements, name)
 }
 
-/// Where the name under `offset` is defined; `None` for a builtin, an
-/// attribute (`obj.name` needs types), a keyword argument, or a program that
-/// does not parse.
-fn definition(source: &str, offset: usize) -> Option<std::ops::Range<usize>> {
+/// The import that bound whatever was defined at `at`, if it was an import.
+enum ImportBinding {
+    /// `import m`: the name *is* the module.
+    Module(String),
+    /// `from m import name`.
+    From(String, String),
+}
+
+/// `at` is where the bound name is written (a definition span from
+/// `resolve`), which for `from m import a, b` says which of the names it is.
+fn import_binding(source: &str, body: &[crate::ast::Statement], at: usize) -> Option<ImportBinding> {
+    use crate::ast::StatementNode as S;
+    for stmt in body {
+        if !stmt.span.contains(&at) {
+            continue;
+        }
+        match &stmt.node {
+            S::Import(module) => return Some(ImportBinding::Module(module.clone())),
+            S::ImportFrom { module, names } => {
+                let written: String = source[at..]
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let name = names.iter().find(|n| **n == written)?;
+                return Some(ImportBinding::From(module.clone(), name.clone()));
+            }
+            S::NestedFunction(def) => return import_binding(source, &def.body, at),
+            _ => {
+                for inner in blocks_of(stmt) {
+                    if let Some(found) = import_binding(source, inner, at) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The `.bl` file an `import` of `module` reads, from a file at `path` — or
+/// none for a built-in or embedded standard-library module.
+fn module_file(module: &str, path: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if crate::stdlib::NATIVE_MODULES.contains(&module) || crate::stdlib::embedded_source(module).is_some() {
+        return None;
+    }
+    crate::vm::find_module_file(module, path)
+}
+
+/// A definition, in this file (`file` is `None`) or another.
+struct Found {
+    file: Option<std::path::PathBuf>,
+    span: std::ops::Range<usize>,
+    /// The text `span` indexes into, to turn it into a position.
+    text: String,
+}
+
+/// `name`, defined at the top level of the module file `file`.
+fn in_module(file: std::path::PathBuf, name: Option<&str>) -> Option<Found> {
+    let text = std::fs::read_to_string(&file).ok()?;
+    let span = match name {
+        // The module itself: its first line.
+        None => 0..0,
+        Some(name) => {
+            let program = parse(&text)?;
+            resolve(&text, &program, name, 0)?
+        }
+    };
+    Some(Found { file: Some(file), span, text })
+}
+
+/// Go-to-definition, following imports into other files. `path` is where
+/// `source` lives on disk; without one, only this file is searched.
+fn definition_anywhere(source: &str, offset: usize, path: Option<&std::path::Path>) -> Option<Found> {
     let program = parse(source)?;
     let tokens = name_tokens(source);
-    let at = variable_at(&tokens, offset)?;
-    resolve(source, &program, &at.name, at.span.start)
+    let at = tokens.iter().find(|t| t.span.start <= offset && offset <= t.span.end)?;
+
+    // `m.name`, where `m` is a module this file imported.
+    if at.attribute {
+        let (object, object_at) = at.object.as_ref()?;
+        let bound = resolve(source, &program, object, *object_at)?;
+        return match import_binding(source, &program.statements, bound.start)
+            .or_else(|| {
+                program
+                    .functions
+                    .iter()
+                    .chain(program.classes.iter().flat_map(|c| c.methods.iter()))
+                    .find_map(|f| import_binding(source, &f.body, bound.start))
+            })? {
+            ImportBinding::Module(module) => in_module(module_file(&module, path)?, Some(&at.name)),
+            ImportBinding::From(..) => None,
+        };
+    }
+    if at.keyword_arg {
+        return None;
+    }
+    let span = resolve(source, &program, &at.name, at.span.start)?;
+    let binding = import_binding(source, &program.statements, span.start).or_else(|| {
+        program
+            .functions
+            .iter()
+            .chain(program.classes.iter().flat_map(|c| c.methods.iter()))
+            .find_map(|f| import_binding(source, &f.body, span.start))
+    });
+    match binding {
+        Some(ImportBinding::Module(module)) => {
+            module_file(&module, path).and_then(|file| in_module(file, None))
+        }
+        Some(ImportBinding::From(module, name)) => {
+            module_file(&module, path).and_then(|file| in_module(file, Some(&name)))
+        }
+        None => None,
+    }
+    .or(Some(Found { file: None, span, text: source.to_string() }))
 }
 
 /// The name under the cursor, its definition, and every use of that same
@@ -732,7 +870,7 @@ count = 0\n";
     /// (line, character), or `None`.
     fn goto(source: &str, word: &str, nth: usize) -> Option<(usize, usize)> {
         let offset = source.match_indices(word).nth(nth)?.0;
-        definition(source, offset + 1).map(|span| position(source, span.start))
+        definition_anywhere(source, offset + 1, None).map(|found| position(source, found.span.start))
     }
 
     #[test]
@@ -868,6 +1006,49 @@ limit = 5
         let at: Vec<(usize, usize)> = found.uses.iter().map(|r| position(source, r.start)).collect();
         assert_eq!(at, vec![(0, 0), (2, 11), (2, 20), (4, 9), (4, 14)]);
         assert_eq!(found.definition, 0..1);
+    }
+
+    #[test]
+    fn go_to_definition_follows_imports_into_other_files() {
+        let dir = std::env::temp_dir().join("blaze_lang_cross_file");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("shapes.bl"),
+            "UNIT = 1\nclass Square {\n    size = 1\n}\ndef area(s) {\n    return s * s\n}\n",
+        )
+        .unwrap();
+        let main = dir.join("main.bl");
+        let source = "import shapes\nfrom shapes import area, Square\nimport collections\n\
+print(shapes.area(2), area(3), Square(), shapes.UNIT, shapes.missing, collections.Counter)\n";
+        std::fs::write(&main, source).unwrap();
+
+        let at = |word: &str, nth: usize| {
+            let offset = source.match_indices(word).nth(nth).unwrap().0 + 1;
+            definition_anywhere(source, offset, Some(&main)).map(|found| {
+                let file = found.file.map(|f| f.file_name().unwrap().to_string_lossy().into_owned());
+                (file, position(&found.text, found.span.start))
+            })
+        };
+        let shapes = Some("shapes.bl".to_string());
+        // `module.name`: into the module, to the name's own definition.
+        assert_eq!(at("area", 1), Some((shapes.clone(), (4, 4))));
+        assert_eq!(at("UNIT", 0), Some((shapes.clone(), (0, 0))));
+        // A `from` import: through the import, to the definition.
+        assert_eq!(at("area", 2), Some((shapes.clone(), (4, 4))));
+        assert_eq!(at("Square", 1), Some((shapes.clone(), (1, 6))));
+        // The module's own name: the top of its file.
+        assert_eq!(at("shapes", 3), Some((shapes.clone(), (0, 0))));
+        // No such member, and a standard-library module, have nowhere to go.
+        assert_eq!(at("missing", 0), None);
+        assert_eq!(at("Counter", 0), None);
+        // Without a path, only this file is searched: the import itself.
+        assert_eq!(
+            definition_anywhere(source, source.find("area(3)").unwrap(), None)
+                .map(|f| (f.file.is_none(), position(&f.text, f.span.start))),
+            Some((true, (1, 19)))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

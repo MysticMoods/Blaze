@@ -23,6 +23,9 @@ async function activate(context) {
   context.subscriptions.push(output, diagnostics);
 
   const executable = config.get("path", "blaze");
+  // Started in the workspace folder, so an import that falls back to the
+  // working directory resolves as `blaze run` from the project root would.
+  const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   client = new LanguageClient(executable, ["lsp"], {
     onLog: (text) => output.append(text),
     onNotification(method, params) {
@@ -37,7 +40,7 @@ async function activate(context) {
       output.appendLine(`[extension] language server exited with ${code}`);
       diagnostics.clear();
     },
-  });
+  }, { cwd });
 
   try {
     await client.start();

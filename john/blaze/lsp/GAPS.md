@@ -61,6 +61,14 @@ names inside f-string holes (lexed as part of a string), and keyword arguments
 that some call passes by keyword is refused, since which function a keyword
 belongs to is not known without resolving the call.
 
+## Stage seven (definitions across files)
+
+`module.name`, `from module import name`, and the module's own name now lead
+into the module's file. The VM's list of where a module file may be was a
+method on `VM`, so it was extracted as `vm::find_module_file` and is now used by
+both — the editor cannot disagree with the interpreter about which file an
+import reads.
+
 ## Open
 
 Roughly in the order the next stages will need them.
