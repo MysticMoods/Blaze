@@ -170,3 +170,22 @@ fn exiting_without_shutdown_is_an_error_exit() {
     let (_, code, _) = session(b"");
     assert_eq!(code, Some(1));
 }
+
+#[test]
+fn an_undefined_name_is_a_warning_on_its_line() {
+    let uri = "file:///work/typo.bl";
+    // The typo stage one could not see: this parses, and failed only when run.
+    let mut input = frame(&open(
+        uri,
+        "def total(items) {\n    sum = 0\n    for item in items {\n        sum += itme\n    }\n    return sum\n}\n",
+    ));
+    input.extend(shutdown_and_exit());
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+    let published = diagnostics_for(&messages, uri);
+    let found = published[0].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{:#?}", found);
+    assert_eq!(found[0]["severity"], 2);
+    assert_eq!(found[0]["range"]["start"], json!({"line": 3, "character": 8}));
+    assert_eq!(found[0]["message"], "'itme' is not defined; did you mean 'item'?");
+}

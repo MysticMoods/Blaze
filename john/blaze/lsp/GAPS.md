@@ -19,15 +19,22 @@ the input to what gets fixed next.
 | **JSON `null` parsed as `0`**, and SQL `NULL` too. | Checking `json` for JSON-RPC | Both are `nil` |
 | **No `elif`.** Worse, `} elif c { }` was not a syntax error: newlines mean nothing to the parser, so it read as the variable `elif`, then `c`, then a set literal, and failed only when run. | The server's dispatch function | `elif` is a keyword, exactly `else if` |
 
+## Fixed in stage two
+
+| Gap | Found by | Fix |
+|---|---|---|
+| **No undefined-name check.** A misspelt name parsed and failed only when run. | The `elif` bug | `names.rs`: a warning for any name defined nowhere it could be visible, with "did you mean" when exactly one visible name is one edit away. Built never to report a correct program: the whole repository corpus (106 files, the standard library included) is a test that it stays silent |
+| **`logging` crashed when writing to a file**: it called an `fs_append` that never existed. | The undefined-name check, on its first run over the standard library | `fs.append_file`; `tests/cases/stdlib_logging_file.bl` |
+| **Functions and classes had no source position.** Top-level decorators were desugared into a statement placed at byte 0. | Placing undefined-name warnings in decorators | `FunctionDef.span` and `ClassDef.span` — which document symbols (stage three) need anyway |
+| **A swapped pair of letters was not "one edit"**, so `itme` got no suggestion of `item`. | The first undefined-name test | `within_one_edit` counts an adjacent transposition, which also improves `obj.typo` member suggestions |
+
 ## Open
 
 Roughly in the order the next stages will need them.
 
-1. **No undefined-name check.** The `elif` bug above only surfaced at run time
-   because nothing reports a name that is never defined. It is also the most
-   useful diagnostic a language server can offer after syntax errors. Needs:
-   module-level definitions (including ones after the use, and `global`),
-   imports, builtins, and a quiet answer for names a module cannot see.
+1. **Extending an undefined class runs.** `class W extends Nowhere { }` is
+   accepted at run time, and `W` simply has no base; Python raises `NameError`.
+   The undefined-name warning now reports it, but the VM should refuse it.
 2. **Hard type errors have no location.** `check_program`'s errors (a
    non-constant field initializer, an `await` outside `async def`, a bad
    pattern) are strings, so the server pins them to the top of the file.
@@ -37,8 +44,11 @@ Roughly in the order the next stages will need them.
    on `Expr`, or at least on names.
 4. **A statement can run on after a typo.** The `elif` failure mode is general:
    because statements need no separator, a stray identifier often parses as an
-   expression statement. An expression statement that is a bare name, or has no
-   effect, deserves a warning.
+   expression statement. The undefined-name check catches it when the word is
+   not a name; an expression statement with no effect (a bare defined name, a
+   literal) is still silent and deserves its own warning.
+9. **Undefined-name warnings are statement-level**, like every warning: a
+   `match` reports each problem at the `match`, not at the arm (see item 3).
 5. **No incremental text sync.** The server asks for the whole document on every
    change (`textDocumentSync: 1`). Fine for the file sizes Blaze sees today.
 6. **`type(x)` of an imported class is `"module.Name"`**, not `"Name"`. Accurate,

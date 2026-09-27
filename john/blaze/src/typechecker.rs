@@ -537,6 +537,7 @@ pub fn collect_warnings(program: &Program) -> Vec<Warning> {
             check_function(method, &env, Some(&class.name), &mut out);
         }
     }
+    out.extend(crate::names::undefined_names(program));
     out
 }
 
@@ -1720,10 +1721,20 @@ fn collect_member_names(env: &Env, class: &str, into: &mut Vec<String>, visited:
 }
 
 /// True when one insertion, deletion, or substitution turns `a` into `b`.
-fn within_one_edit(a: &str, b: &str) -> bool {
+pub(crate) fn within_one_edit(a: &str, b: &str) -> bool {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     if a.len().abs_diff(b.len()) > 1 {
         return false;
+    }
+    // Two neighbouring letters swapped — `itme` for `item` — is the commonest
+    // typo of all, and counts as one edit.
+    if a.len() == b.len() {
+        let differ: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        if let [i, j] = differ[..] {
+            if j == i + 1 && a[i] == b[j] && a[j] == b[i] {
+                return true;
+            }
+        }
     }
     let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
     let (mut i, mut j, mut budget) = (0, 0, 1);
@@ -2050,7 +2061,9 @@ print(r.extra)
     /// saw, so nothing about it is reported.
     #[test]
     fn a_partly_visible_hierarchy_is_left_alone() {
-        let source = "import collections
+        // A base the checker cannot see: imported, so its members are unknown.
+        // (`extends` takes a plain name, so an imported base arrives this way.)
+        let source = "from collections import Missing
 class Wrapper extends Missing {
     def init(self) { self.n = 1 }
 }

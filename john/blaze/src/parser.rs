@@ -1222,12 +1222,15 @@ where
                 return_type,
                 body,
                 is_async: is_async.is_some(),
+                span: span.clone(),
             })
         })
         .boxed();
 
-    decorators.then(def).map(|(decorators, mut f)| {
+    decorators.then(def).map_with_span(|(decorators, mut f), span| {
         f.decorators = decorators;
+        // Widened to take in the decorators above the `def`.
+        f.span = span;
         f
     })
 }
@@ -1271,7 +1274,7 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
         .then_ignore(just(Token::LeftBrace))
         .then(class_member.repeated())
         .then_ignore(just(Token::RightBrace))
-        .map(|((name, extends), members)| {
+        .map_with_span(|((name, extends), members), span| {
             let mut fields = Vec::new();
             let mut methods = Vec::new();
             for m in members {
@@ -1285,6 +1288,7 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
                 extends,
                 fields,
                 methods,
+                span,
             }
         })
 }
@@ -1347,7 +1351,8 @@ pub fn decorator_rebind(f: &FunctionDef) -> Option<Statement> {
             types: vec![None],
             values: vec![value],
         },
-        span: 0..0,
+        // The decorated definition, so a problem in a decorator is placed there.
+        span: f.span.clone(),
     })
 }
 

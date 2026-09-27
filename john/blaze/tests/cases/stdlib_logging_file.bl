@@ -1,0 +1,16 @@
+# `logging` with a `path` writes each record to that file. It called an
+# `fs_append` that never existed, so the first record crashed the program; the
+# undefined-name check found it.
+import logging
+import fs
+
+path = fs.temp_path("blaze_logging_file_case.txt")
+if fs.exists(path) {
+    fs.remove(path)
+}
+log = logging.get_logger("app", 10, path, false)
+log.debug("first")
+log.warning("second")
+log.info("third")
+print(fs.read_file(path).strip())
+fs.remove(path)

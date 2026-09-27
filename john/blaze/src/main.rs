@@ -11,6 +11,7 @@ mod builtins;
 mod callbacks;
 mod aio;
 mod lang;
+mod names;
 mod resolver;
 mod instructions;
 mod vm;

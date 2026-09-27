@@ -570,6 +570,8 @@ pub struct FunctionDef {
     /// exactly what a `yield` in the body does, which is why the two share
     /// `GenState` and every suspension mechanism beneath it.
     pub is_async: bool,
+    /// Byte range of the whole definition, decorators included.
+    pub span: std::ops::Range<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -580,6 +582,8 @@ pub struct ClassDef {
     pub extends: Vec<String>,
     pub fields: Vec<Statement>,
     pub methods: Vec<FunctionDef>,
+    /// Byte range of the whole class.
+    pub span: std::ops::Range<usize>,
 }
 
 // 4. The Root of the Tree

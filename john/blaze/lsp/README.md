@@ -10,13 +10,13 @@ $ blaze run lsp/server.bl
 
 It speaks JSON-RPC on standard input and output and logs to standard error.
 
-## What it does (stage one)
+## What it does (stages one and two)
 
 - Keeps each open document's text (full sync).
 - On open and on every change, publishes **diagnostics**: invalid input, syntax
-  errors, and type warnings — exactly what `blaze run` reports, because they come
-  from the interpreter's own lexer, parser, and checker through the built-in
-  `lang` module.
+  errors, undefined names (with "did you mean"), and type warnings — exactly
+  what `blaze run` reports, because they come from the interpreter's own lexer,
+  parser, and checker through the built-in `lang` module.
 - Answers `initialize`, `shutdown`, and `exit`; answers any other request with
   `MethodNotFound`; ignores unknown notifications; survives a message it cannot
   handle.
@@ -34,9 +34,8 @@ text, diagnostic positions, recovery from bad messages, and exit codes.
 
 ## Next stages
 
-1. Undefined-name diagnostics (`GAPS.md` item 1).
-2. Document symbols: functions, classes, and module-level names.
-3. Go-to-definition, then completion — both need positions on expressions
+1. Document symbols: functions, classes, and module-level names.
+2. Go-to-definition, then completion — both need positions on expressions
    (`GAPS.md` item 3).
 
 Connecting it to VS Code needs a small client in `vscode-blaze/` using

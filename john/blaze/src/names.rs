@@ -1,0 +1,674 @@
+// src/names.rs
+//! Names that are used but defined nowhere they could be visible.
+//!
+//! Blaze statements need no separator and newlines mean nothing, so a typo
+//! rarely fails to *parse*: `} elif c { }`, before `elif` existed, read as the
+//! variable `elif`, the expression `c`, and a set literal, and failed only when
+//! it ran. This pass is what catches that class of mistake before running.
+//!
+//! **It must never report a correct program.** A warning on working code trains
+//! people to ignore warnings, so every rule here errs towards silence:
+//!
+//! - A name counts as defined if it is bound *anywhere* in a scope that can see
+//!   it — no use-before-assignment reasoning. Module-level code may be reached
+//!   in any order a function body is called in.
+//! - Builtins are read from a freshly constructed VM, not listed by hand, so a
+//!   builtin added to the VM is known here the same day.
+//! - A function sees its own bindings (parameters, and every name assigned
+//!   anywhere in its body, as in Python), each enclosing function's, the
+//!   module's, and the builtins. A name any function declares `global` is a
+//!   module name.
+//! - Attributes (`obj.name`, `module.name`) are not names and are not checked.
+//!
+//! `children`, `statement_exprs`, and every match on `StatementNode` and
+//! `Pattern` here have no catch-all arm, deliberately: a new variant fails to
+//! compile until someone decides what it binds and what it reads.
+
+use crate::ast::{Expr, FunctionDef, Pattern, Program, Statement, StatementNode};
+use crate::typechecker::Warning;
+use std::collections::HashSet;
+
+thread_local! {
+    /// Every name the VM defines before running a program. A thread-local
+    /// rather than a static because building a VM creates `Rc`s.
+    static BUILTINS: HashSet<String> = {
+        let empty = crate::compiler::CompiledProgram {
+            instructions: vec![crate::instructions::Instruction::Halt],
+            instruction_spans: vec![0..0; 1],
+            functions: Default::default(),
+            function_params: Default::default(),
+            classes: Default::default(),
+            method_kinds: Default::default(),
+        };
+        crate::vm::VM::new(&empty).globals.keys().cloned().collect()
+    };
+}
+
+pub fn undefined_names(program: &Program) -> Vec<Warning> {
+    let mut module = HashSet::new();
+    for class in &program.classes {
+        module.insert(class.name.clone());
+    }
+    for func in &program.functions {
+        module.insert(func.name.clone());
+        collect_globals(&func.body, &mut module);
+    }
+    for class in &program.classes {
+        for method in &class.methods {
+            collect_globals(&method.body, &mut module);
+        }
+    }
+    bind_all(&program.statements, &mut module);
+    collect_globals(&program.statements, &mut module);
+
+    BUILTINS.with(|builtins| {
+        let mut checker = Checker { builtins, module, scopes: Vec::new(), out: Vec::new() };
+        // Includes each top-level function's decorators, which the parser
+        // desugars into an `f = deco(f)` statement placed on the `def`.
+        checker.body(&program.statements);
+        for func in &program.functions {
+            checker.function_body(func, Some(&func.span));
+        }
+        for class in &program.classes {
+            checker.names(class.extends.iter().map(|b| b.as_str()), Some(&class.span));
+            // Field initializers are constants; nothing in them is a name.
+            for method in &class.methods {
+                checker.method(method);
+            }
+        }
+        checker.out
+    })
+}
+
+struct Checker<'a> {
+    builtins: &'a HashSet<String>,
+    module: HashSet<String>,
+    /// Enclosing function scopes, innermost last. The module is below them.
+    scopes: Vec<HashSet<String>>,
+    out: Vec<Warning>,
+}
+
+impl Checker<'_> {
+    fn defined(&self, name: &str) -> bool {
+        self.scopes.iter().any(|s| s.contains(name))
+            || self.module.contains(name)
+            || self.builtins.contains(name)
+    }
+
+    fn report(&mut self, name: &str, span: Option<&std::ops::Range<usize>>) {
+        // A name is reported once per statement, however often it appears.
+        let message = format!("'{}' is not defined{}", name, self.suggestion(name));
+        if self.out.iter().any(|w| w.message == message && w.span.as_ref() == span) {
+            return;
+        }
+        self.out.push(Warning { span: span.cloned(), message });
+    }
+
+    /// "; did you mean 'x'?" for the one visible name a single edit away, and
+    /// nothing if there is none or more than one.
+    fn suggestion(&self, name: &str) -> String {
+        let mut close: Vec<&String> = self
+            .scopes
+            .iter()
+            .flatten()
+            .chain(self.module.iter())
+            .chain(self.builtins.iter())
+            .filter(|candidate| crate::typechecker::within_one_edit(candidate, name))
+            .collect();
+        close.sort();
+        close.dedup();
+        match close.as_slice() {
+            [only] => format!("; did you mean '{}'?", only),
+            _ => String::new(),
+        }
+    }
+
+    fn names<'n>(&mut self, names: impl Iterator<Item = &'n str>, span: Option<&std::ops::Range<usize>>) {
+        for name in names {
+            // `module.Class` in an `extends` or a pattern: only the first part
+            // is a name.
+            let head = name.split('.').next().unwrap_or(name);
+            if !self.defined(head) {
+                self.report(head, span);
+            }
+        }
+    }
+
+    /// A method's decorators are declarations — `@property`, `@x.setter`,
+    /// `@staticmethod`, `@classmethod` — not names, and anything else is
+    /// already a hard error. Only its body and defaults are checked.
+    fn method(&mut self, func: &FunctionDef) {
+        self.function_body(func, Some(&func.span));
+    }
+
+    fn function(&mut self, func: &FunctionDef, span: Option<&std::ops::Range<usize>>) {
+        // Decorators and parameter defaults are evaluated where the `def` is.
+        for decorator in &func.decorators {
+            self.expr(decorator, span);
+        }
+        self.function_body(func, span);
+    }
+
+    fn function_body(&mut self, func: &FunctionDef, span: Option<&std::ops::Range<usize>>) {
+        for param in &func.params {
+            if let Some(default) = &param.default {
+                self.expr(default, span);
+            }
+        }
+        let mut local: HashSet<String> = func.params.iter().map(|p| p.name.clone()).collect();
+        if let Some((vararg, _)) = &func.vararg {
+            local.insert(vararg.clone());
+        }
+        bind_all(&func.body, &mut local);
+        self.scopes.push(local);
+        self.body(&func.body);
+        self.scopes.pop();
+    }
+
+    fn body(&mut self, statements: &[Statement]) {
+        for statement in statements {
+            self.statement(statement);
+        }
+    }
+
+    fn statement(&mut self, stmt: &Statement) {
+        let span = Some(&stmt.span);
+        match &stmt.node {
+            StatementNode::Assignment { values, .. } => {
+                for value in values {
+                    self.expr(value, span);
+                }
+            }
+            StatementNode::SetProperty { obj, value, .. } => {
+                self.expr(obj, span);
+                self.expr(value, span);
+            }
+            StatementNode::SetIndex { target, index, value } => {
+                self.expr(target, span);
+                self.expr(index, span);
+                self.expr(value, span);
+            }
+            StatementNode::SetSlice { target, start, end, step, value } => {
+                self.expr(target, span);
+                for part in [start, end, step].into_iter().flatten() {
+                    self.expr(part, span);
+                }
+                self.expr(value, span);
+            }
+            // `x += 1` reads `x`, so it must already exist.
+            StatementNode::CompoundAssign { target, value, .. } => {
+                self.expr(target, span);
+                self.expr(value, span);
+            }
+            StatementNode::IfBlock { condition, body, else_body } => {
+                self.expr(condition, span);
+                self.body(body);
+                if let Some(else_body) = else_body {
+                    self.body(else_body);
+                }
+            }
+            StatementNode::WhileBlock { condition, body } => {
+                self.expr(condition, span);
+                self.body(body);
+            }
+            StatementNode::ForBlock { iterable, body, .. } => {
+                self.expr(iterable, span);
+                self.body(body);
+            }
+            StatementNode::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(value, span);
+                }
+            }
+            StatementNode::ExprStatement(e) | StatementNode::Throw(e) | StatementNode::Delete(e) => {
+                self.expr(e, span)
+            }
+            StatementNode::Assert(condition, message) => {
+                self.expr(condition, span);
+                if let Some(message) = message {
+                    self.expr(message, span);
+                }
+            }
+            StatementNode::Import(_)
+            | StatementNode::ImportFrom { .. }
+            | StatementNode::Break
+            | StatementNode::Continue
+            | StatementNode::Global(_)
+            | StatementNode::Nonlocal(_) => {}
+            StatementNode::WithBlock { value, body, .. } => {
+                self.expr(value, span);
+                self.body(body);
+            }
+            StatementNode::Match { subject, arms } => {
+                self.expr(subject, span);
+                for arm in arms {
+                    self.pattern(&arm.pattern, span);
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard, span);
+                    }
+                    self.body(&arm.body);
+                }
+            }
+            StatementNode::NestedFunction(def) => self.function(def, span),
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
+                self.body(try_body);
+                // The types in `catch e (TypeError)` are error kinds, which
+                // include ones that exist only in the VM's hierarchy table.
+                for clause in catches {
+                    self.body(&clause.body);
+                }
+                if let Some(finally_body) = finally_body {
+                    self.body(finally_body);
+                }
+            }
+        }
+    }
+
+    /// What a pattern *reads*: literal values and class names. What it binds
+    /// is collected by `bind_pattern`.
+    fn pattern(&mut self, pattern: &Pattern, span: Option<&std::ops::Range<usize>>) {
+        match pattern {
+            Pattern::Wildcard | Pattern::Capture(_) => {}
+            Pattern::Literal(e) => self.expr(e, span),
+            Pattern::Sequence { before, after, .. } => {
+                for p in before.iter().chain(after) {
+                    self.pattern(p, span);
+                }
+            }
+            Pattern::Mapping(entries) => {
+                for (key, p) in entries {
+                    self.expr(key, span);
+                    self.pattern(p, span);
+                }
+            }
+            Pattern::Class { name, fields } => {
+                self.names(std::iter::once(name.as_str()), span);
+                for (_, p) in fields {
+                    self.pattern(p, span);
+                }
+            }
+            Pattern::Or(alternatives) => {
+                for p in alternatives {
+                    self.pattern(p, span);
+                }
+            }
+            Pattern::As(p, _) => self.pattern(p, span),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, span: Option<&std::ops::Range<usize>>) {
+        match e {
+            Expr::Variable(name) => {
+                if !self.defined(name) {
+                    self.report(name, span);
+                }
+            }
+            Expr::Instantiate { class_name, .. } => {
+                self.names(std::iter::once(class_name.as_str()), span);
+                for child in children(e) {
+                    self.expr(child, span);
+                }
+            }
+            Expr::Comprehension { element, value, variable, iterable, condition, .. } => {
+                // The iterable is evaluated before the loop variable exists.
+                self.expr(iterable, span);
+                self.scopes.push(HashSet::from([variable.clone()]));
+                self.expr(element, span);
+                for part in [value, condition].into_iter().flatten() {
+                    self.expr(part, span);
+                }
+                self.scopes.pop();
+            }
+            _ => {
+                for child in children(e) {
+                    self.expr(child, span);
+                }
+            }
+        }
+    }
+}
+
+/// The expressions directly inside `e`. Exhaustive, so a new `Expr` variant
+/// cannot be silently skipped by either walk that uses this.
+fn children(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::String(_)
+        | Expr::Bytes(_)
+        | Expr::Bool(_)
+        | Expr::Nil
+        | Expr::Super
+        | Expr::Variable(_) => Vec::new(),
+        Expr::Await(inner) | Expr::Yield(inner) | Expr::YieldFrom(inner) => vec![inner],
+        Expr::Spread { value, .. } => vec![value],
+        Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter().collect(),
+        Expr::Dict(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+        Expr::Compare { first, rest } => {
+            std::iter::once(&**first).chain(rest.iter().map(|(_, e)| e)).collect()
+        }
+        Expr::Conditional { condition, then_val, else_val } => vec![condition, then_val, else_val],
+        Expr::UnaryOp { operand, .. } => vec![operand],
+        Expr::Index { array, index } => vec![array, index],
+        Expr::Comprehension { element, value, iterable, condition, .. } => {
+            let mut out: Vec<&Expr> = vec![iterable, element];
+            out.extend(value.iter().map(|v| &**v));
+            out.extend(condition.iter().map(|c| &**c));
+            out
+        }
+        Expr::Slice { array, start, end, step } => {
+            let mut out: Vec<&Expr> = vec![array];
+            out.extend([start, end, step].into_iter().flatten().map(|b| &**b));
+            out
+        }
+        Expr::BinaryOp { left, right, .. } => vec![left, right],
+        Expr::Call { callee, arguments, keywords } => std::iter::once(&**callee)
+            .chain(arguments)
+            .chain(keywords.iter().map(|(_, v)| v))
+            .collect(),
+        Expr::PropertyAccess { obj, .. } => vec![obj],
+        Expr::Instantiate { arguments, keywords, .. } => {
+            arguments.iter().chain(keywords.iter().map(|(_, v)| v)).collect()
+        }
+    }
+}
+
+/// A comprehension's variable outlives it — Blaze binds it in the enclosing
+/// scope, as a `for` does (`tests/cases/comprehensions.bl` pins this) — so it
+/// is a binding of that scope.
+fn bind_comprehensions(e: &Expr, out: &mut HashSet<String>) {
+    if let Expr::Comprehension { variable, .. } = e {
+        out.insert(variable.clone());
+    }
+    for child in children(e) {
+        bind_comprehensions(child, out);
+    }
+}
+
+/// The expressions a statement evaluates itself, not those in nested bodies.
+fn statement_exprs(stmt: &Statement) -> Vec<&Expr> {
+    match &stmt.node {
+        StatementNode::Assignment { values, .. } => values.iter().collect(),
+        StatementNode::SetProperty { obj, value, .. } => vec![obj, value],
+        StatementNode::SetIndex { target, index, value } => vec![target, index, value],
+        StatementNode::SetSlice { target, start, end, step, value } => {
+            let mut out = vec![target, value];
+            out.extend([start, end, step].into_iter().flatten().map(|b| &**b));
+            out
+        }
+        StatementNode::CompoundAssign { target, value, .. } => vec![target, value],
+        StatementNode::IfBlock { condition, .. } | StatementNode::WhileBlock { condition, .. } => {
+            vec![condition]
+        }
+        StatementNode::ForBlock { iterable, .. } => vec![iterable],
+        StatementNode::Return(value) => value.iter().collect(),
+        StatementNode::ExprStatement(e) | StatementNode::Throw(e) | StatementNode::Delete(e) => vec![e],
+        StatementNode::Assert(condition, message) => {
+            std::iter::once(condition).chain(message.iter()).collect()
+        }
+        StatementNode::WithBlock { value, .. } => vec![value],
+        StatementNode::Match { subject, arms } => std::iter::once(subject)
+            .chain(arms.iter().filter_map(|arm| arm.guard.as_ref()))
+            .collect(),
+        StatementNode::Import(_)
+        | StatementNode::ImportFrom { .. }
+        | StatementNode::Break
+        | StatementNode::Continue
+        | StatementNode::Global(_)
+        | StatementNode::Nonlocal(_)
+        | StatementNode::NestedFunction(_)
+        | StatementNode::TryCatch { .. } => Vec::new(),
+    }
+}
+
+/// Every name a block of statements binds, not descending into nested function
+/// bodies (whose names are their own) but including the nested function's name.
+fn bind_all(statements: &[Statement], out: &mut HashSet<String>) {
+    for stmt in statements {
+        for e in statement_exprs(stmt) {
+            bind_comprehensions(e, out);
+        }
+        match &stmt.node {
+            StatementNode::Assignment { names, .. } => out.extend(names.iter().cloned()),
+            StatementNode::ForBlock { loop_variable, body, .. } => {
+                out.insert(loop_variable.clone());
+                bind_all(body, out);
+            }
+            StatementNode::Import(name) => {
+                out.insert(name.clone());
+            }
+            StatementNode::ImportFrom { names, .. } => out.extend(names.iter().cloned()),
+            StatementNode::WithBlock { name, body, .. } => {
+                if let Some(name) = name {
+                    out.insert(name.clone());
+                }
+                bind_all(body, out);
+            }
+            StatementNode::NestedFunction(def) => {
+                out.insert(def.name.clone());
+            }
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
+                bind_all(try_body, out);
+                for clause in catches {
+                    out.insert(clause.name.clone());
+                    bind_all(&clause.body, out);
+                }
+                if let Some(finally_body) = finally_body {
+                    bind_all(finally_body, out);
+                }
+            }
+            StatementNode::IfBlock { body, else_body, .. } => {
+                bind_all(body, out);
+                if let Some(else_body) = else_body {
+                    bind_all(else_body, out);
+                }
+            }
+            StatementNode::WhileBlock { body, .. } => bind_all(body, out),
+            StatementNode::Match { arms, .. } => {
+                for arm in arms {
+                    bind_pattern(&arm.pattern, out);
+                    bind_all(&arm.body, out);
+                }
+            }
+            // `nonlocal x` refers to an enclosing function's `x`, which that
+            // function binds; `global x` is collected as a module name.
+            StatementNode::Global(_)
+            | StatementNode::Nonlocal(_)
+            | StatementNode::SetProperty { .. }
+            | StatementNode::SetIndex { .. }
+            | StatementNode::SetSlice { .. }
+            | StatementNode::CompoundAssign { .. }
+            | StatementNode::Return(_)
+            | StatementNode::ExprStatement(_)
+            | StatementNode::Break
+            | StatementNode::Continue
+            | StatementNode::Throw(_)
+            | StatementNode::Assert(..)
+            | StatementNode::Delete(_) => {}
+        }
+    }
+}
+
+fn bind_pattern(pattern: &Pattern, out: &mut HashSet<String>) {
+    match pattern {
+        Pattern::Wildcard | Pattern::Literal(_) => {}
+        Pattern::Capture(name) => {
+            out.insert(name.clone());
+        }
+        Pattern::Sequence { before, rest, after } => {
+            for p in before.iter().chain(after) {
+                bind_pattern(p, out);
+            }
+            if let Some(Some(name)) = rest {
+                out.insert(name.clone());
+            }
+        }
+        Pattern::Mapping(entries) => {
+            for (_, p) in entries {
+                bind_pattern(p, out);
+            }
+        }
+        Pattern::Class { fields, .. } => {
+            for (_, p) in fields {
+                bind_pattern(p, out);
+            }
+        }
+        Pattern::Or(alternatives) => {
+            for p in alternatives {
+                bind_pattern(p, out);
+            }
+        }
+        Pattern::As(p, name) => {
+            bind_pattern(p, out);
+            out.insert(name.clone());
+        }
+    }
+}
+
+/// Names declared `global` anywhere in a body, including nested functions':
+/// each is a module name, whichever function assigns it.
+fn collect_globals(statements: &[Statement], out: &mut HashSet<String>) {
+    for stmt in statements {
+        match &stmt.node {
+            StatementNode::Global(names) => out.extend(names.iter().cloned()),
+            StatementNode::NestedFunction(def) => collect_globals(&def.body, out),
+            StatementNode::IfBlock { body, else_body, .. } => {
+                collect_globals(body, out);
+                if let Some(else_body) = else_body {
+                    collect_globals(else_body, out);
+                }
+            }
+            StatementNode::WhileBlock { body, .. }
+            | StatementNode::ForBlock { body, .. }
+            | StatementNode::WithBlock { body, .. } => collect_globals(body, out),
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
+                collect_globals(try_body, out);
+                for clause in catches {
+                    collect_globals(&clause.body, out);
+                }
+                if let Some(finally_body) = finally_body {
+                    collect_globals(finally_body, out);
+                }
+            }
+            StatementNode::Match { arms, .. } => {
+                for arm in arms {
+                    collect_globals(&arm.body, out);
+                }
+            }
+            StatementNode::Assignment { .. }
+            | StatementNode::SetProperty { .. }
+            | StatementNode::SetIndex { .. }
+            | StatementNode::SetSlice { .. }
+            | StatementNode::CompoundAssign { .. }
+            | StatementNode::Return(_)
+            | StatementNode::ExprStatement(_)
+            | StatementNode::Import(_)
+            | StatementNode::ImportFrom { .. }
+            | StatementNode::Break
+            | StatementNode::Continue
+            | StatementNode::Nonlocal(_)
+            | StatementNode::Throw(_)
+            | StatementNode::Assert(..)
+            | StatementNode::Delete(_) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chumsky::Parser;
+    use logos::Logos;
+
+    fn undefined(source: &str) -> Vec<String> {
+        let tokens = crate::lexer::Token::lexer(source)
+            .spanned()
+            .filter_map(|(t, s)| t.ok().map(|t| (t, s)));
+        let stream = chumsky::Stream::from_iter(source.len()..source.len(), tokens);
+        let program = crate::parser::program_parser().parse(stream).expect("parses");
+        undefined_names(&program).into_iter().map(|w| w.message).collect()
+    }
+
+    #[test]
+    fn typos_are_reported_wherever_they_are() {
+        let found = undefined(
+            "def f(items) {\n    total = 0\n    for x in items { total += x }\n    return totl\n}\n\
+             def g() {\n    def inner() { return missing }\n    return inner\n}\n\
+             ys = [y for y in range(3) if y > limitt]\n\
+             print(f\"{lenn(ys)}\")\n\
+             p = new Pointt(1)\n\
+             class Wrapper extends Nowhere { }\n",
+        );
+        assert_eq!(
+            found,
+            vec![
+                "'limitt' is not defined",
+                "'lenn' is not defined; did you mean 'len'?",
+                "'Pointt' is not defined",
+                "'totl' is not defined; did you mean 'total'?",
+                "'missing' is not defined",
+                "'Nowhere' is not defined",
+            ]
+        );
+        // Neighbouring letters swapped is the commonest typo, and one edit.
+        assert_eq!(
+            undefined("item = 1\nprint(itme)\n"),
+            vec!["'itme' is not defined; did you mean 'item'?"]
+        );
+    }
+
+    #[test]
+    fn every_way_of_binding_a_name_counts() {
+        let found = undefined(
+            "import json\nfrom math import sqrt\n\
+             def later_user() { return later() + CONST }\n\
+             def later() { return 1 }\n\
+             CONST = 2\n\
+             def sets() {\n    global made\n    made = 1\n}\n\
+             def counter() {\n    n = 0\n    def bump() {\n        nonlocal n\n        n += 1\n        return n\n    }\n    return bump\n}\n\
+             def varargs(a, *rest) { return [a, rest] }\n\
+             def pattern(v) {\n    match v {\n        case [first, ...others] { return [first, others] }\n        case {\"k\": inner} as whole { return [inner, whole] }\n    }\n}\n\
+             try { x = 1 } catch err { print(err) }\n\
+             with open(\"f\", \"r\") as handle { print(handle) }\n\
+             squares = [k * k for k in range(3)]\n\
+             print(k, made, json, sqrt, StopIteration, ValueError, print, len)\n",
+        );
+        assert!(found.is_empty(), "{:?}", found);
+    }
+
+    /// The guard against false positives: every Blaze program in the
+    /// repository, standard library included, is correct, so the only name any
+    /// of them may be told is undefined is the one a test uses on purpose.
+    #[test]
+    fn the_repository_corpus_has_no_undefined_names() {
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|e| e == "bl") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    let tokens = crate::lexer::Token::lexer(&source)
+                        .spanned()
+                        .filter_map(|(t, s)| t.ok().map(|t| (t, s)));
+                    let stream = chumsky::Stream::from_iter(source.len()..source.len(), tokens);
+                    let Ok(program) = crate::parser::program_parser().parse(stream) else {
+                        continue;
+                    };
+                    for warning in undefined_names(&program) {
+                        found.push(format!("{}: {}", path.display(), warning.message));
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut found = Vec::new();
+        for dir in ["src", "tests", "lsp"] {
+            walk(&root.join(dir), &mut found);
+        }
+        // exception_types.bl reads an undefined name to test the runtime error.
+        found.retain(|f| !f.ends_with("'undefined_name' is not defined"));
+        assert!(found.is_empty(), "{:#?}", found);
+    }
+}
