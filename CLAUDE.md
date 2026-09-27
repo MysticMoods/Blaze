@@ -76,6 +76,19 @@ cargo run -- test                       # host-OS scripts; `tests` path is relat
 cargo run -- run tests\test_ffi.bl      # single script
 ```
 
+### Checking Windows from Linux
+
+Development also happens on Linux, where no build ever compiles the
+`#[cfg(windows)]` code — IDLE, `tkinter`, `blazew` — so a mistake there is
+invisible until a Windows build. **`tools/check-windows.sh`** (run from
+`john/blaze`) type-checks the whole crate for `x86_64-pc-windows-gnu`, all
+targets, default features, with `-D warnings` as CI's Windows job builds. It needs
+no root: build scripts compile a little C (`stacker`, bundled SQLite, `ring`), for
+which it downloads Zig once into `~/.cache/blaze-tools`; and `build.rs`'s
+`windres` is stubbed, since a check never links. It is a *type check* — proof the
+code compiles for Windows, not that it runs. A type error planted in `idle.rs`
+passes `cargo build` on Linux and fails this, which is the point of it.
+
 ### Checking portability from Windows
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds and tests on all
