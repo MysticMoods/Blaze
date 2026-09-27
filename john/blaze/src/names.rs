@@ -427,6 +427,107 @@ fn statement_exprs(stmt: &Statement) -> Vec<&Expr> {
     }
 }
 
+/// Expression statements that cannot do anything: `x`, `3`, `a + b`, and above
+/// all `a == b` where `a = b` was meant. Statements need no separator in Blaze,
+/// so a stray word or a mistyped `=` parses and silently does nothing.
+///
+/// Only expressions built entirely from names, number/bool/nil literals,
+/// operators, comparisons, conditionals, and containers of those count.
+/// Anything that could have an effect is left alone: a call (an f-string is
+/// one), `await`/`yield`, an attribute (it may run a `@property`), an index (it
+/// may run `__getitem__`, or be there to raise), and a lone string, which is how
+/// Python writes a docstring.
+pub fn pointless_statements(program: &Program) -> Vec<Warning> {
+    let mut out = Vec::new();
+    pointless_in(&program.statements, &mut out);
+    for func in &program.functions {
+        pointless_in(&func.body, &mut out);
+    }
+    for class in &program.classes {
+        for method in &class.methods {
+            pointless_in(&method.body, &mut out);
+        }
+    }
+    out
+}
+
+fn pointless_in(statements: &[Statement], out: &mut Vec<Warning>) {
+    for stmt in statements {
+        match &stmt.node {
+            StatementNode::ExprStatement(e) if is_pure(e) && !matches!(e, Expr::String(_)) => {
+                let message = match e {
+                    Expr::Compare { rest, .. }
+                        if rest.len() == 1 && matches!(rest[0].0, crate::ast::Operator::Eq) =>
+                    {
+                        "this comparison has no effect; did you mean '=' (assignment)?".to_string()
+                    }
+                    _ => "this statement has no effect".to_string(),
+                };
+                out.push(Warning { span: Some(stmt.span.clone()), message });
+            }
+            StatementNode::NestedFunction(def) => pointless_in(&def.body, out),
+            StatementNode::IfBlock { body, else_body, .. } => {
+                pointless_in(body, out);
+                if let Some(else_body) = else_body {
+                    pointless_in(else_body, out);
+                }
+            }
+            StatementNode::WhileBlock { body, .. }
+            | StatementNode::ForBlock { body, .. }
+            | StatementNode::WithBlock { body, .. } => pointless_in(body, out),
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
+                pointless_in(try_body, out);
+                for clause in catches {
+                    pointless_in(&clause.body, out);
+                }
+                if let Some(finally_body) = finally_body {
+                    pointless_in(finally_body, out);
+                }
+            }
+            StatementNode::Match { arms, .. } => {
+                for arm in arms {
+                    pointless_in(&arm.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Built only from parts that cannot have an effect. Exhaustive on purpose: a
+/// new `Expr` variant must be classified before this compiles.
+fn is_pure(e: &Expr) -> bool {
+    match e {
+        Expr::Int(_)
+        | Expr::BigInt(_)
+        | Expr::Float(_)
+        | Expr::Bool(_)
+        | Expr::Nil
+        | Expr::String(_)
+        | Expr::Bytes(_)
+        | Expr::Variable(_) => true,
+        Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter().all(is_pure),
+        Expr::Dict(entries) => entries.iter().all(|(k, v)| is_pure(k) && is_pure(v)),
+        Expr::Compare { first, rest } => is_pure(first) && rest.iter().all(|(_, e)| is_pure(e)),
+        Expr::Conditional { condition, then_val, else_val } => {
+            is_pure(condition) && is_pure(then_val) && is_pure(else_val)
+        }
+        Expr::UnaryOp { operand, .. } => is_pure(operand),
+        Expr::BinaryOp { left, right, .. } => is_pure(left) && is_pure(right),
+        Expr::Await(_)
+        | Expr::Yield(_)
+        | Expr::YieldFrom(_)
+        | Expr::Spread { .. }
+        | Expr::Index { .. }
+        | Expr::Comprehension { .. }
+        | Expr::Slice { .. }
+        | Expr::Call { .. }
+        | Expr::PropertyAccess { .. }
+        | Expr::Super
+        | Expr::Instantiate { .. } => false,
+    }
+}
+
 /// Every name a block of statements binds, not descending into nested function
 /// bodies (whose names are their own) but including the nested function's name.
 fn bind_all(statements: &[Statement], out: &mut HashSet<String>) {
@@ -642,11 +743,56 @@ mod tests {
         assert!(found.is_empty(), "{:?}", found);
     }
 
+    fn pointless(source: &str) -> Vec<String> {
+        let tokens = crate::lexer::Token::lexer(source)
+            .spanned()
+            .filter_map(|(t, s)| t.ok().map(|t| (t, s)));
+        let stream = chumsky::Stream::from_iter(source.len()..source.len(), tokens);
+        let program = crate::parser::program_parser().parse(stream).expect("parses");
+        pointless_statements(&program)
+            .into_iter()
+            .map(|w| format!("{}: {}", &source[w.span.unwrap()], w.message))
+            .collect()
+    }
+
+    #[test]
+    fn statements_that_do_nothing_are_reported() {
+        let found = pointless(
+            "total = 0\n\
+             for i in range(3) {\n    total == total + i\n}\n\
+             def f(x) {\n    x + 1\n    return x\n}\n\
+             count = 1 extra\n",
+        );
+        assert_eq!(
+            found,
+            vec![
+                "total == total + i: this comparison has no effect; did you mean '=' (assignment)?",
+                "extra: this statement has no effect",
+                "x + 1: this statement has no effect",
+            ]
+        );
+    }
+
+    #[test]
+    fn anything_that_could_have_an_effect_is_left_alone() {
+        let found = pointless(
+            "\"a docstring-style string\"\n\
+             print(1)\n\
+             f\"{print(2)}\"\n\
+             d = {}\n\
+             d[\"k\"] if false else nil\n\
+             obj = nil\n\
+             def g() {\n    yield 1\n}\n",
+        );
+        // A conditional over an index still has the index in it.
+        assert!(found.is_empty(), "{:?}", found);
+    }
+
     /// The guard against false positives: every Blaze program in the
     /// repository, standard library included, is correct, so the only name any
     /// of them may be told is undefined is the one a test uses on purpose.
     #[test]
-    fn the_repository_corpus_has_no_undefined_names() {
+    fn the_repository_corpus_has_no_undefined_names_or_pointless_statements() {
         fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
@@ -661,7 +807,7 @@ mod tests {
                     let Ok(program) = crate::parser::program_parser().parse(stream) else {
                         continue;
                     };
-                    for warning in undefined_names(&program) {
+                    for warning in undefined_names(&program).into_iter().chain(pointless_statements(&program)) {
                         found.push(format!("{}: {}", path.display(), warning.message));
                     }
                 }

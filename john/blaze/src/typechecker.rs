@@ -583,6 +583,7 @@ pub fn collect_warnings(program: &Program) -> Vec<Warning> {
         }
     }
     out.extend(crate::names::undefined_names(program));
+    out.extend(crate::names::pointless_statements(program));
     out
 }
 

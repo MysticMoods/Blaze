@@ -3,8 +3,9 @@
 Syntax highlighting, snippets, and the Blaze language server:
 
 - **Diagnostics as you type**: syntax errors, invalid characters, undefined
-  names (with "did you mean"), and type warnings — the same checks `blaze run`
-  makes before running.
+  names (with "did you mean"), statements with no effect (`a == b` meant as
+  `a = b`), and type warnings — the same checks `blaze run` makes before
+  running.
 - **The outline**: the Outline view, breadcrumbs, and Go to Symbol in Editor
   (`Ctrl+Shift+O`) list functions, classes with their methods and fields, and
   module-level variables.

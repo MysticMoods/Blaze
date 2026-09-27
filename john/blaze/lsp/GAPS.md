@@ -69,6 +69,16 @@ method on `VM`, so it was extracted as `vm::find_module_file` and is now used by
 both — the editor cannot disagree with the interpreter about which file an
 import reads.
 
+## Stage eight (statements with no effect)
+
+`a == b` where `a = b` was meant, a stray word after a statement, `x + 1` on
+its own: each parses (statements need no separator) and silently does nothing.
+`names::pointless_statements` reports an expression statement built only from
+parts that cannot have an effect, with a "did you mean '='" for a lone `==`.
+Calls, attributes (a `@property` may run), indexing, and a lone string (a
+docstring) are left alone, and the repository corpus is again the guard that it
+reports nothing in working code.
+
 ## Open
 
 Roughly in the order the next stages will need them.
@@ -77,17 +87,12 @@ Roughly in the order the next stages will need them.
    statement, so a `match` reports each problem at the `match`, not at the arm.
    The editor features work around it by lexing; a warning placed on the exact
    expression would need spans on `Expr`.
-2. **A statement can run on after a typo.** Statements need no separator, so a
-   stray word often parses as an expression statement. The undefined-name check
-   catches it when the word is not a name; an expression statement with no
-   effect (a bare defined name, a literal) is still silent and deserves its own
-   warning.
-3. **No incremental text sync.** The server asks for the whole document on every
+2. **No incremental text sync.** The server asks for the whole document on every
    change (`textDocumentSync: 1`). Fine for the file sizes Blaze sees today.
-4. **`type(x)` of an imported class is `"module.Name"`**, not `"Name"`.
+3. **`type(x)` of an imported class is `"module.Name"`**, not `"Name"`.
    Accurate, but not what code written against CPython expects.
-5. **A module can read its importer's globals.** A name a module uses but never
+4. **A module can read its importer's globals.** A name a module uses but never
    defines resolves against the importing program's globals instead of failing.
    Harmless in practice, but not isolation.
-6. **Speed.** `lang.check` builds the parser on every call, and the interpreter
+5. **Speed.** `lang.check` builds the parser on every call, and the interpreter
    is several times slower than CPython. Not yet a problem at these sizes.
