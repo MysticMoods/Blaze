@@ -1,0 +1,150 @@
+# A language server for Blaze, written in Blaze.
+#
+#     blaze run lsp/server.bl
+#
+# speaks the Language Server Protocol on standard input and output. Stage one:
+# it keeps every open document's text and publishes diagnostics for it — the
+# errors and type warnings `blaze run` would report — whenever it is opened or
+# changed. Diagnostics come from `lang.check`, which is the interpreter's own
+# lexer, parser, and checker, so the editor and the CLI cannot disagree.
+#
+# Logging goes to standard error: standard output belongs to the protocol.
+import sys
+import lang
+import protocol
+
+VERSION = "0.1.0"
+
+# Text document sync kinds.
+SYNC_FULL = 1
+
+# Diagnostic severities.
+SEVERITY = {"error": 1, "warning": 2}
+
+# uri -> the document's full current text.
+documents = {}
+
+# Set by `shutdown`, which a client must send before `exit`.
+shutting_down = false
+
+def log(message) {
+    sys.eprint("[blaze-lsp]", message)
+}
+
+def to_lsp(found) {
+    return {
+        "range": {
+            "start": {"line": found["line"], "character": found["character"]},
+            "end": {"line": found["end_line"], "character": found["end_character"]},
+        },
+        "severity": SEVERITY[found["severity"]],
+        "source": "blaze",
+        "message": found["message"],
+    }
+}
+
+def publish(uri) {
+    text = documents.get(uri)
+    found = []
+    if text != nil {
+        found = [to_lsp(d) for d in lang.check(text)]
+    }
+    protocol.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": found})
+}
+
+def initialize(params) {
+    return {
+        "capabilities": {"textDocumentSync": SYNC_FULL},
+        "serverInfo": {"name": "blaze-lsp", "version": VERSION},
+    }
+}
+
+def did_open(params) {
+    document = params["textDocument"]
+    documents[document["uri"]] = document["text"]
+    publish(document["uri"])
+}
+
+def did_change(params) {
+    # Full sync: the last change carries the whole new text.
+    uri = params["textDocument"]["uri"]
+    changes = params["contentChanges"]
+    if len(changes) > 0 {
+        documents[uri] = changes[-1]["text"]
+    }
+    publish(uri)
+}
+
+def did_close(params) {
+    uri = params["textDocument"]["uri"]
+    if uri in documents {
+        documents.pop(uri)
+    }
+    # Closed documents keep no squiggles.
+    protocol.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": []})
+}
+
+# Requests answer; notifications do not. A method not listed is answered with
+# MethodNotFound if it was a request, and ignored if it was a notification —
+# which is what the protocol asks for `$/cancelRequest` and friends.
+requests = {"initialize": initialize}
+notifications = {
+    "textDocument/didOpen": did_open,
+    "textDocument/didChange": did_change,
+    "textDocument/didClose": did_close,
+}
+
+def handle(message) {
+    global shutting_down
+    method = message.get("method")
+    id = message.get("id")
+    params = message.get("params")
+    is_request = "id" in message
+
+    if method == "shutdown" {
+        shutting_down = true
+        protocol.respond(id, nil)
+        return
+    }
+    if method == "exit" {
+        sys.exit(0 if shutting_down else 1)
+    }
+    if is_request {
+        if method in requests {
+            protocol.respond(id, requests[method](params))
+        } else {
+            protocol.respond_error(id, protocol.METHOD_NOT_FOUND, "unhandled method " + str(method))
+        }
+    } elif method in notifications {
+        notifications[method](params)
+    }
+}
+
+def main() {
+    log("started, version " + VERSION)
+    while true {
+        message = nil
+        try {
+            message = protocol.read_message()
+        } catch e {
+            log("unreadable message: " + str(e.message))
+            continue
+        }
+        if message == nil {
+            log("input closed")
+            # Losing the client without `shutdown`/`exit` is an abnormal end.
+            sys.exit(0 if shutting_down else 1)
+        }
+        # One bad message must not take the server down with it.
+        try {
+            handle(message)
+        } catch e {
+            log("error handling " + str(message.get("method")) + ": " + str(e))
+            if "id" in message {
+                protocol.respond_error(message["id"], protocol.INTERNAL_ERROR, str(e))
+            }
+        }
+    }
+}
+
+main()

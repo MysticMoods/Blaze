@@ -1,0 +1,17 @@
+# A missing value is nil wherever it comes from. JSON's null and SQL's NULL both
+# used to arrive as the integer 0, indistinguishable from a stored zero.
+import json
+import sqlite
+
+parsed = json.parse("{\"a\": null, \"b\": [1, null, 0], \"c\": 0}")
+print(parsed["a"], parsed["b"], parsed["c"])
+print(parsed["a"] == nil, parsed["b"][1] == nil, parsed["b"][2] == nil)
+print(json.parse("null"))
+# And back out again unchanged.
+print(json.stringify(parsed))
+
+db = sqlite.connect(":memory:")
+sqlite.execute(db, "CREATE TABLE t (id INTEGER, note TEXT, n INTEGER)")
+sqlite.execute(db, "INSERT INTO t VALUES (1, NULL, 0)")
+row = sqlite.query(db, "SELECT id, note, n FROM t")[0]
+print(row["note"], row["note"] == nil, row["n"], row["n"] == nil)

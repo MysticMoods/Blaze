@@ -10,6 +10,7 @@ mod bundle;
 mod builtins;
 mod callbacks;
 mod aio;
+mod lang;
 mod resolver;
 mod instructions;
 mod vm;
@@ -51,14 +52,38 @@ fn report_parse_errors(code: &str, file: &str, errors: &[chumsky::error::Simple<
     for e in errors {
         let (line, col, text) = line_col(code, e.span().start);
         eprintln!("❌ Parse error at {}:{}:{}", file, line, col);
-        match e.found() {
-            Some(tok) => eprintln!("   unexpected {:?}", tok),
-            None => eprintln!("   unexpected end of input"),
+        // A custom reason says what is wrong in words; the found token is only
+        // where the parser gave up.
+        if let chumsky::error::SimpleReason::Custom(reason) = e.reason() {
+            eprintln!("   {}", reason);
+        } else {
+            match e.found() {
+                Some(tok) => eprintln!("   unexpected {:?}", tok),
+                None => eprintln!("   unexpected end of input"),
+            }
         }
         if !text.trim().is_empty() {
             eprintln!("   {}", text.trim_end());
         }
     }
+}
+
+/// Report input the lexer could not tokenize, returning whether there was any.
+///
+/// Checked before every parse: the token stream handed to the parser has these
+/// filtered out, so without this an invalid character is silently dropped and
+/// the program that runs is not the one on the page.
+fn report_invalid_input(code: &str, file: &str) -> bool {
+    let bad = lexer::invalid_spans(code);
+    for span in &bad {
+        let (line, col, text) = line_col(code, span.start);
+        eprintln!("❌ Invalid input at {}:{}:{}", file, line, col);
+        eprintln!("   unrecognized {:?}", &code[span.clone()]);
+        if !text.trim().is_empty() {
+            eprintln!("   {}", text.trim_end());
+        }
+    }
+    !bad.is_empty()
 }
 
 /// Parse-check a program and return the first error's line, column, and byte
@@ -68,6 +93,10 @@ fn report_parse_errors(code: &str, file: &str, errors: &[chumsky::error::Simple<
 /// the caret on it — rather than print it, and printing is all a CLI needs.
 #[cfg(windows)]
 pub fn parse_errors(code: &str) -> Option<(usize, usize, usize)> {
+    if let Some(bad) = lexer::invalid_spans(code).first() {
+        let (line, column, _) = line_col(code, bad.start);
+        return Some((line, column, bad.start));
+    }
     let iter = Token::lexer(code).spanned().filter_map(|(t, s)| match t {
         Ok(token) => Some((token, s)),
         Err(_) => None,
@@ -88,6 +117,9 @@ pub fn parse_errors(code: &str) -> Option<(usize, usize, usize)> {
 /// The lex-then-`Stream`-then-parse dance was written out at five call sites and
 /// is now written once. `None` means it has already been reported.
 fn parse_program(code: &str, file: &str) -> Option<ast::Program> {
+    if report_invalid_input(code, file) {
+        return None;
+    }
     let iter = Token::lexer(code).spanned().filter_map(|(t, s)| match t {
         Ok(token) => Some((token, s)),
         Err(_) => None,
@@ -411,7 +443,13 @@ fn run_source(code: &str, file_path: &str) -> bool {
     // Type findings are advisory: reported, but never a reason to refuse to run.
     // A gap in inference must not block a working script.
     for warning in typechecker::collect_warnings(&ast_tree) {
-        eprintln!("⚠️  {}", warning.message);
+        match &warning.span {
+            Some(span) => {
+                let (line, col, _) = line_col(&code, span.start);
+                eprintln!("⚠️  {}:{}:{}: {}", file_path, line, col, warning.message);
+            }
+            None => eprintln!("⚠️  {}", warning.message),
+        }
     }
 
     let bytecode = compiler::compile_to_bytecode(ast_tree, 0);
@@ -431,6 +469,9 @@ fn run_source(code: &str, file_path: &str) -> bool {
 /// assumes a well-formed program — and rewriting a file whose syntax the author
 /// is still in the middle of fixing is not a service.
 fn parses(code: &str, file: &str) -> bool {
+    if report_invalid_input(code, file) {
+        return false;
+    }
     let iter = Token::lexer(code).spanned().filter_map(|(t, s)| match t {
         Ok(token) => Some((token, s)),
         Err(_) => None,
@@ -588,6 +629,9 @@ fn run_repl() {
             continue;
         }
         
+        if report_invalid_input(trimmed, "<stdin>") {
+            continue;
+        }
         let lex = Token::lexer(trimmed);
         let iter = lex.spanned().filter_map(|(t, s)| match t {
             Ok(token) => Some((token, s)),
@@ -660,6 +704,11 @@ fn run_tests() -> bool {
             }
         };
 
+        if report_invalid_input(&code, &file) {
+            println!("❌ FAILED (Invalid input)");
+            failed += 1;
+            continue;
+        }
         let lex = Token::lexer(&code);
         let iter = lex.spanned().filter_map(|(t, s)| match t {
             Ok(token) => Some((token, s)),

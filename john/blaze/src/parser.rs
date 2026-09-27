@@ -90,6 +90,12 @@ fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, 
                     parts.push(Expr::String(std::mem::take(&mut literal)));
                 }
 
+                if !crate::lexer::invalid_spans(&source).is_empty() {
+                    return Err(Simple::custom(
+                        span,
+                        format!("invalid input in interpolated string: {{{}}}", source.trim()),
+                    ));
+                }
                 let tokens = Token::lexer(&source)
                     .spanned()
                     .filter_map(|(t, s)| t.ok().map(|tok| (tok, s)));
@@ -751,14 +757,32 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
         let block_body = statement.clone().repeated().delimited_by(just(Token::LeftBrace), just(Token::RightBrace))
             .or(statement.clone().map(|s| vec![s]));
 
+        // What follows an `if` body: `else <body>`, or `elif <cond> <body>`
+        // (and whatever follows *that*), which is an `else` whose body is one
+        // `if` statement — so `elif` needs nothing past the parser.
+        let else_tail = recursive(|else_tail| {
+            let plain_else = just(Token::KwElse)
+                .ignore_then(just(Token::Colon).or_not())
+                .ignore_then(block_body.clone());
+            let elif = just(Token::KwElif)
+                .ignore_then(expr.clone())
+                .then_ignore(just(Token::Colon).or_not())
+                .then(block_body.clone())
+                .then(else_tail.or_not())
+                .map_with_span(|((condition, body), else_body), span| {
+                    vec![Statement {
+                        node: StatementNode::IfBlock { condition, body, else_body },
+                        span,
+                    }]
+                });
+            plain_else.or(elif)
+        })
+        .boxed();
+
         let if_block = just(Token::KwIf).ignore_then(expr.clone())
             .then_ignore(just(Token::Colon).or_not())
             .then(block_body.clone())
-            .then(
-                just(Token::KwElse).ignore_then(just(Token::Colon).or_not())
-                .ignore_then(block_body.clone())
-                .or_not()
-            )
+            .then(else_tail.or_not())
             .map(|((condition, body), else_body)| StatementNode::IfBlock { condition, body, else_body });
 
         let while_block = just(Token::KwWhile).ignore_then(expr.clone())
@@ -1225,7 +1249,7 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
             statement_parser()
                 .try_map(|stmt, span| match stmt.node {
                     StatementNode::NestedFunction(_) => {
-                        Err(Simple::custom(span, "methods are parsed separately"))
+                        Err(Simple::custom(span, "invalid method definition"))
                     }
                     _ => Ok(ClassMember::Field(stmt)),
                 }),

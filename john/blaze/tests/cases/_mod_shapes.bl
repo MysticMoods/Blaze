@@ -1,0 +1,17 @@
+# Imported by modules.bl (and by _mod_handlers.bl, so it is imported twice).
+class Shape {
+    def init(self, name) {
+        self.name = name
+    }
+    def describe(self) {
+        return "shape " + self.name
+    }
+}
+class Square extends Shape {
+    def describe(self) {
+        return "square " + self.name
+    }
+}
+unit = Square("unit")
+loads = 0
+loads += 1

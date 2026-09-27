@@ -1,0 +1,35 @@
+# Imported modules run in the importing VM, in their own namespace -- a dict
+# that is both where their globals live and the module value the importer holds.
+import _mod_handlers
+import _mod_shapes
+
+# A module calls into a module it imported itself. The inner module's code used
+# to be spliced into a throwaway VM, so this failed with "Function not found".
+print(_mod_handlers.describe_unit())
+
+# Values created while a module loads carry the module's own names: a function
+# in a dispatch table, an object of one of its classes.
+print(_mod_handlers.dispatch("open", 1), _mod_handlers.table["close"](2))
+print(_mod_handlers.made.describe(), _mod_shapes.unit.describe())
+
+# A module imported twice runs once.
+print("loads:", _mod_shapes.loads)
+
+# Its attributes are live, in both directions.
+print(_mod_handlers.bump(), _mod_handlers.bump(), _mod_handlers.counter)
+_mod_handlers.counter = 10
+print(_mod_handlers.bump())
+
+# `from m import C` binds the same class, and a class equals itself.
+print(_mod_handlers.Square == _mod_shapes.Square, _mod_shapes.Square is _mod_shapes.Square)
+print(_mod_shapes.Square == _mod_shapes.Shape)
+
+# try/catch/finally at a module's top level.
+print(_mod_handlers.risky, _mod_handlers.cleaned)
+
+# An error raised while a module loads keeps its kind.
+try {
+    import _mod_bad
+} catch e (KeyError) {
+    print("import raised", e.kind)
+}

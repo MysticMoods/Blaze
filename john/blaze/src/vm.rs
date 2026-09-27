@@ -33,6 +33,15 @@ pub struct Frame {
     pub discard_return: bool,
 }
 
+/// Which file a run of instructions was compiled from, so a traceback can name
+/// it. The main script needs no entry; it falls back to `GLOBAL_FILE`.
+#[derive(Clone)]
+struct SourceRegion {
+    pcs: std::ops::Range<usize>,
+    file: Rc<str>,
+    code: Rc<str>,
+}
+
 pub struct VM {
     pub stack: Vec<Value>,
     pub frames: Vec<Frame>,
@@ -86,14 +95,14 @@ pub struct VM {
     /// Values builtins have rooted for the duration of the current instruction;
     /// see [`VM::root`].
     native_roots: Vec<Value>,
-    /// Roots of the VM that is importing a module through this one.
-    ///
-    /// A module runs in a child VM, but the collector's registries are
-    /// thread-local and so *shared*: a collection in the child sees every
-    /// container the importer owns and, without these, none of the importer's
-    /// references to them — so importing a module that allocated enough wiped
-    /// the importer's data.
-    inherited_roots: Rc<Vec<Value>>,
+    /// The files imported modules' instructions came from. Spans are byte
+    /// offsets into *their* source, not the main script's — reading them
+    /// against the main script named the wrong file and quoted the wrong line.
+    sources: Vec<SourceRegion>,
+    /// Addresses of imported modules' namespace dicts, which alone among dicts
+    /// accept attribute assignment. Each is held by `module_cache` for the whole
+    /// run, so an address cannot be reused by another dict.
+    module_namespaces: std::collections::HashSet<usize>,
 }
 
 /// Never collect below this many live dicts; below it a collection cannot pay
@@ -612,7 +621,8 @@ impl VM {
             throwing: None,
             scheduler: None,
             native_roots: Vec::new(),
-            inherited_roots: Rc::new(Vec::new()),
+            sources: Vec::new(),
+            module_namespaces: std::collections::HashSet::new(),
             pending_error: None,
             native_depth: 0,
             method_kinds: program.method_kinds.clone(),
@@ -1281,6 +1291,23 @@ impl VM {
                         Instruction::StoreGlobal(name) => {
                             let val = self.stack.pop().ok_or("Stack underflow")?;
                             self.globals.insert(name, val);
+                        }
+                        Instruction::LoadModuleGlobal(slot) => {
+                            let Value::Dict(namespace) = &slot.namespace else {
+                                return Err("Corrupt module namespace".to_string());
+                            };
+                            let value = namespace.borrow().get(&slot.key).cloned();
+                            match value {
+                                Some(value) => self.stack.push(value),
+                                None => return Err(format!("Var {} not found", slot.qualified)),
+                            }
+                        }
+                        Instruction::StoreModuleGlobal(slot) => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let Value::Dict(namespace) = &slot.namespace else {
+                                return Err("Corrupt module namespace".to_string());
+                            };
+                            namespace.borrow_mut().insert(slot.key.clone(), value);
                         }
                         Instruction::LoadGlobal(name) => {
                             if let Some(val) = self.globals.get(&name) {
@@ -2421,6 +2448,14 @@ impl VM {
                                         d.borrow_mut().insert(Key::from(prop.as_str()), value);
                                     }
                                 }
+                                // `module.name = value`, as Python allows. Only
+                                // for a module's namespace: on an ordinary dict
+                                // it stays an error, as `d.x = 1` is in Python.
+                                Value::Dict(ref d)
+                                    if self.module_namespaces.contains(&(Rc::as_ptr(d) as usize)) =>
+                                {
+                                    d.borrow_mut().insert(Key::from(prop.as_str()), value);
+                                }
                                 _ => return Err("Cannot set property on non-object".to_string()),
                             }
                         }
@@ -2670,15 +2705,17 @@ impl VM {
                         }
                         self.frames.last_mut().unwrap().pc = pc;
                     } else {
-                        let file_name = GLOBAL_FILE.get().map(|s| s.as_str()).unwrap_or("<unknown>");
                         let mut trace = "Traceback (most recent call last):\n".to_string();
                         for (_i, frame) in self.frames.iter().enumerate().rev() {
                             let f_name = frame.func_name.as_deref().unwrap_or("<unknown>");
                             let mut line_info_str = String::new();
                             let current_pc = if frame.pc > 0 { frame.pc - 1 } else { 0 };
+                            let (file_name, code) = self.source_of(current_pc);
                             if let Some(span) = self.instruction_spans.get(current_pc) {
                                 if span.start > 0 || span.end > 0 {
-                                    if let Some((line_num, _, line_content)) = get_line_info(span.start) {
+                                    if let Some((line_num, _, line_content)) =
+                                        code.and_then(|code| get_line_info(code, span.start))
+                                    {
                                         line_info_str = format!("  File \"{}\", line {}, in {}\n    {}\n", file_name, line_num, f_name, line_content.trim());
                                     }
                                 }
@@ -2758,7 +2795,7 @@ impl VM {
         }
 
         self.loading_modules.push(key.clone());
-        let result = self.build_module(name, source);
+        let result = self.build_module(name, source, &format!("<stdlib {}>", name));
         self.loading_modules.pop();
 
         let module = result?;
@@ -2800,7 +2837,16 @@ impl VM {
             .map_err(|e| format!("Failed to read module {}: {}", name, e))?;
 
         self.loading_modules.push(key.clone());
-        let result = self.build_module(name, &code);
+        // Named relative to the working directory when it is under it, as the
+        // main script is; nested lookups start from a canonical path.
+        let shown = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| {
+                let absolute = std::fs::canonicalize(&path).ok()?;
+                absolute.strip_prefix(cwd).ok().map(|p| p.to_path_buf())
+            })
+            .unwrap_or_else(|| path.clone());
+        let result = self.build_module(name, &code, &shown.display().to_string());
         self.loading_modules.pop();
 
         let module = result?;
@@ -2810,10 +2856,23 @@ impl VM {
 
     /// Compile a module's source, run it for its side effects, and splice its
     /// functions into this VM under a `module.name` prefix.
-    fn build_module(&mut self, name: &str, code: &str) -> Result<Value, String> {
+    fn build_module(&mut self, name: &str, code: &str, file: &str) -> Result<Value, String> {
         use chumsky::Parser;
         use logos::Logos;
 
+        // Invalid input is refused here as it is for the main script; it used
+        // to be dropped from the token stream without a word.
+        if let Some(bad) = crate::lexer::invalid_spans(code).first() {
+            let line = code[..bad.start].matches('\n').count() + 1;
+            let column = bad.start - code[..bad.start].rfind('\n').map(|i| i + 1).unwrap_or(0) + 1;
+            return Err(format!(
+                "Syntax error in module {} at line {}, column {}: unrecognized {:?}",
+                name,
+                line,
+                column,
+                &code[bad.clone()]
+            ));
+        }
         let lex = crate::lexer::Token::lexer(code);
         let iter = lex.spanned().filter_map(|(t, s)| match t {
             Ok(token) => Some((token, s)),
@@ -2851,41 +2910,28 @@ impl VM {
         crate::typechecker::check_program(&ast_tree)
             .map_err(|e| format!("Type error in module {}: {}", name, e))?;
 
-        // Compiled twice, and it has to be. Every jump target and function start
-        // the compiler emits is absolute, so code compiled for index 0 cannot be
-        // pasted anywhere else -- a `while` inside a module function would jump
-        // into whatever host instruction happened to sit at that index. The child
-        // VM runs the copy built for 0; the copy spliced in below is built for the
-        // index it will actually live at.
+        // Compiled for the index it will live at: every jump target and function
+        // start the compiler emits is absolute, so code built for anywhere else
+        // would jump into whatever host instruction sat at that index.
         let offset = self.instructions.len();
-        let bytecode = crate::compiler::compile_to_bytecode(ast_tree.clone(), 0);
         let spliced = crate::compiler::compile_to_bytecode(ast_tree, offset);
-        let mut module_vm = VM::new(&bytecode);
-        // Everything the module VM starts with is a builtin (or a class, which is
-        // seeded before the run). Anything else in its globals afterwards is a
-        // module-level binding, and those are what have to be namespaced below.
-        let builtins: std::collections::HashSet<String> =
-            module_vm.globals.keys().cloned().collect();
-        // Nested imports inside the module share this VM's cycle stack.
-        module_vm.loading_modules = self.loading_modules.clone();
-        // And its collections have to respect everything this VM holds, since
-        // they sweep the same thread-local registries. This VM is paused on the
-        // `Import` instruction for the whole run, so a snapshot stays accurate —
-        // and it includes this VM's own inherited roots, so nesting composes.
-        module_vm.inherited_roots = Rc::new(self.root_snapshot());
-        module_vm
-            .run()
-            .map_err(|e| format!("Runtime error in module {}: {}", name, e))?;
+        let file: Rc<str> = Rc::from(file);
+        let source: Rc<str> = Rc::from(code);
 
         let qualify = |n: &str| format!("{}.{}", name, n);
 
-        // The module's own top-level names. A method's key already contains a
-        // `.`, which is what distinguishes it from a plain function.
-        let mut owned: std::collections::HashSet<String> = module_vm
-            .globals
-            .keys()
-            .filter(|k| !builtins.contains(*k))
-            .cloned()
+        // The module's own top-level names: whatever its code stores globally
+        // (assignments, imports, loop variables, `global x` inside a function,
+        // compiler temporaries), plus its functions and classes. A method's key
+        // already contains a `.`, which is what distinguishes it from a plain
+        // function. Anything else it reads -- `print`, `len` -- is a builtin.
+        let mut owned: std::collections::HashSet<String> = spliced
+            .instructions
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::StoreGlobal(n) | Instruction::DeclareGlobal(n) => Some(n.clone()),
+                _ => None,
+            })
             .collect();
         owned.extend(spliced.classes.keys().cloned());
         owned.extend(
@@ -2896,18 +2942,42 @@ impl VM {
                 .cloned(),
         );
 
+        // The module's namespace, created before it runs and filled as it runs,
+        // as Python's is. It is the storage for every name the module owns, and
+        // also the module value the importer holds — one place, so a module
+        // function updating its own global is seen through `mod.name`.
+        let namespace = Value::new_dict(HashMap::new());
+        // Held only by the instructions below until the importer caches it, and
+        // the top level about to run can allocate enough to collect.
+        self.root(namespace.clone());
+        if let Value::Dict(ns) = &namespace {
+            self.module_namespaces.insert(Rc::as_ptr(ns) as usize);
+        }
+        let mut slots: HashMap<String, Rc<crate::instructions::ModuleSlot>> = HashMap::new();
+        let mut slot_for = |n: &str| {
+            slots
+                .entry(n.to_string())
+                .or_insert_with(|| {
+                    Rc::new(crate::instructions::ModuleSlot {
+                        namespace: namespace.clone(),
+                        key: Key::from(n),
+                        qualified: qualify(n),
+                    })
+                })
+                .clone()
+        };
+
         // Every global reference in the module's code is name-keyed and resolved
-        // at *run* time against whichever VM is executing. Once its instructions
-        // are spliced into this one, `helper()` inside the module would look up a
-        // host global called `helper` -- so each reference to a name the module
-        // owns is rewritten to the namespaced one it is registered under. Without
+        // at *run* time. Spliced into this VM, `helper()` inside the module would
+        // look up an importer global called `helper` -- so each reference to a
+        // name the module owns is rewritten to its slot in the namespace. Without
         // this a module function could not call its own sibling, and two modules
         // defining `Node` would share one method table.
-        let rewritten = spliced.instructions.iter().map(|instruction| {
+        let rewritten: Vec<Instruction> = spliced.instructions.iter().map(|instruction| {
             use Instruction::*;
             match instruction {
-                LoadGlobal(n) if owned.contains(n) => LoadGlobal(qualify(n)),
-                StoreGlobal(n) if owned.contains(n) => StoreGlobal(qualify(n)),
+                LoadGlobal(n) if owned.contains(n) => LoadModuleGlobal(slot_for(n)),
+                StoreGlobal(n) if owned.contains(n) => StoreModuleGlobal(slot_for(n)),
                 DeclareGlobal(n) if owned.contains(n) => DeclareGlobal(qualify(n)),
                 Instantiate(c, argc, kw) if owned.contains(c) => {
                     Instantiate(qualify(c), *argc, kw.clone())
@@ -2920,19 +2990,27 @@ impl VM {
                 }
                 other => other.clone(),
             }
-        });
+        }).collect();
+        let splice_start = self.instructions.len();
         self.instructions.extend(rewritten);
         self.instruction_spans
             .extend(spliced.instruction_spans.clone());
+        self.sources.push(SourceRegion {
+            pcs: splice_start..self.instructions.len(),
+            file,
+            code: source,
+        });
 
-        let mut exports = HashMap::new();
-
+        // Functions and classes are registered before the top level runs, since
+        // it may well call and instantiate them.
+        let mut exports: HashMap<Key, Value> = HashMap::new();
         for (f_name, start_pc) in &spliced.functions {
             let namespaced = qualify(f_name);
             self.functions.insert(namespaced.clone(), *start_pc);
-            // A method is reached through its class, never by name.
-            if !f_name.contains('.') {
-                exports.insert(f_name.clone(), Value::Function(namespaced));
+            // A method is reached through its class, never by name, and a nested
+            // `def`'s mangled name is not one anybody wrote.
+            if !f_name.contains('.') && !f_name.contains('#') {
+                exports.insert(Key::from(f_name.as_str()), Value::Function(namespaced));
             }
         }
         for (f_name, params_data) in &spliced.function_params {
@@ -2962,22 +3040,48 @@ impl VM {
                 .collect();
             let qualified =
                 Value::Class(qualify(c_name), bases, decls.clone(), Rc::clone(fields));
+            // Also in the globals, under the namespaced name, because that is
+            // where `Instantiate` and the method lookup find a class.
             self.globals.insert(qualify(c_name), qualified.clone());
-            exports.insert(c_name.clone(), qualified);
+            exports.insert(Key::from(c_name.as_str()), qualified);
+        }
+        if let Value::Dict(ns) = &namespace {
+            ns.borrow_mut().extend(exports);
         }
 
-        // Module-level data, under the name its own code will now ask for.
-        for key in &owned {
-            if let Some(value) = module_vm.globals.get(key) {
-                if matches!(value, Value::Class(..)) {
-                    continue; // Already registered above, with its bases fixed up.
-                }
-                self.globals.insert(qualify(key), value.clone());
-                exports.entry(key.clone()).or_insert_with(|| value.clone());
+        // Run the top level here, in this VM, from the spliced copy.
+        //
+        // It used to run in a throwaway child VM from a second copy compiled for
+        // index 0, and every value it created there carried the child's
+        // *unqualified* names: a function stored in a dispatch table, an object
+        // of one of its own classes, and above all the modules *it* imported,
+        // whose code was spliced into the child and discarded with it — so a
+        // module could not call anything from a module it imported. Running the
+        // namespaced code in place makes every name right from the start, sends
+        // nested imports through this VM's module cache, and leaves the collector
+        // nothing extra to know about.
+        let base = self.frames.len();
+        self.frames.push(Frame {
+            pc: splice_start,
+            slots: Vec::new(),
+            cells: HashMap::new(),
+            captured: Vec::new(),
+            func_name: Some(format!("<module {}>", name)),
+            discard_return: false,
+        });
+        self.native_depth += 1;
+        let outcome = self.run_until(base);
+        self.native_depth -= 1;
+        if outcome.is_err() {
+            // Not cached, so nothing will keep the dict alive; its address must
+            // not stay marked as a module's once another dict can reuse it.
+            if let Value::Dict(ns) = &namespace {
+                self.module_namespaces.remove(&(Rc::as_ptr(ns) as usize));
             }
         }
+        outcome?;
 
-        Ok(crate::instructions::dict_from_strings(exports))
+        Ok(namespace)
     }
 
     /// Field initializers declared by a class's ancestors, nearest parent first.
@@ -3271,6 +3375,19 @@ impl VM {
         });
     }
 
+    /// The file and source text the instruction at `pc` was compiled from. The
+    /// innermost region wins, so a module imported by a module is attributed
+    /// to itself.
+    fn source_of(&self, pc: usize) -> (&str, Option<&str>) {
+        match self.sources.iter().rev().find(|r| r.pcs.contains(&pc)) {
+            Some(region) => (&region.file, Some(&region.code)),
+            None => (
+                GLOBAL_FILE.get().map(|s| s.as_str()).unwrap_or("<unknown>"),
+                GLOBAL_CODE.get().map(|s| s.as_str()),
+            ),
+        }
+    }
+
     /// Visit every value the VM itself holds: the collector's roots.
     ///
     /// **Anything that can be the only reference to a container belongs here.**
@@ -3322,10 +3439,6 @@ impl VM {
         for value in &self.native_roots {
             visit(value);
         }
-        // The importing VM's roots, while this VM runs a module for it.
-        for value in self.inherited_roots.iter() {
-            visit(value);
-        }
         // A `yield` in flight between the instruction and `resume_generator`.
         if let Some(value) = &self.yielded {
             visit(value);
@@ -3350,13 +3463,6 @@ impl VM {
     /// as the instruction that made it.
     pub fn root(&mut self, value: Value) {
         self.native_roots.push(value);
-    }
-
-    /// Every root of this VM, cloned, to be inherited by a VM run on its behalf.
-    fn root_snapshot(&self) -> Vec<Value> {
-        let mut roots = Vec::new();
-        self.for_each_root(&mut |value| roots.push(value.clone()));
-        roots
     }
 
     /// Leave the current function, but run any `finally` this frame still owes
@@ -5074,8 +5180,7 @@ fn int_mod(x: i64, y: i64) -> Result<Option<i64>, String> {
 }
 
 
-fn get_line_info(offset: usize) -> Option<(usize, usize, String)> {
-    let code = GLOBAL_CODE.get()?;
+fn get_line_info(code: &str, offset: usize) -> Option<(usize, usize, String)> {
     if offset >= code.len() {
         return None;
     }

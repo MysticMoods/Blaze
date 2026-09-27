@@ -184,7 +184,9 @@ print("big" if square(9) > 50 else "small")
 # Control flow — blocks are braces; the colon is optional.
 # `range` is lazy, so looping over a huge one costs no memory.
 for i in range(5) {
-    if i % 2 == 0 {
+    if i == 0 {
+        print(i, "is zero")
+    } elif i % 2 == 0 {                  # `elif` is exactly `else if`
         print(i, "is even")
     } else {
         print(i, "is odd")
@@ -567,6 +569,7 @@ cannot tell them apart from a script.
 | `unittest` | assertions and a suite that keeps going after a failure and reports a count |
 | `sys`, `time`, `random`, `json` | argv/env/exit; UTC clock; seedable RNG; parse/stringify |
 | `sqlite`, `ffi`, `process`, `aio`, `tkinter` | database, C calls, subprocesses, event loop, Windows GUI |
+| `lang` | Blaze's own lexer, parser, and checker: `lang.check(source)` returns every diagnostic `blaze run` would report, with editor-ready positions |
 
 Still missing: `struct` (binary packing), `getattr` (and so
 `operator.attrgetter` and `methodcaller`), `dataclasses`, and TLS for raw
@@ -591,7 +594,9 @@ print(sys.getenv("HOME", "(unset)"), sys.platform, sys.cwd())
 ```
 
 `sys` provides `argv`, `platform`, `version`, `getenv`, `setenv`, `environ`,
-`cwd`, `exit`, and `eprint`.
+`cwd`, `exit`, and `eprint` — plus raw stdio for programs that speak a protocol
+over standard streams: `read_line()` (keeps the newline, and returns `""` only at
+end of input), `read_bytes(n)`, `write(...)` (adds no newline), and `flush()`.
 
 ```python
 import process
@@ -814,7 +819,7 @@ After an intentional behaviour change, regenerate the goldens and review the dif
 $ BLESS=1 cargo test --test golden
 ```
 
-CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the build and
+CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml), at the repository root) runs the build and
 `cargo test` on Windows, Linux, and macOS, plus a `--no-default-features` build.
 
 To sanity-check portability locally without a second machine:
@@ -862,6 +867,14 @@ has no basis to overrule.
 `vscode-blaze/` contains a VS Code extension with syntax highlighting and snippets.
 It is not published; install it by copying the directory into your VS Code extensions
 folder.
+
+### Language server
+
+[`blaze/lsp/`](blaze/lsp/) is a Language Server Protocol server written in Blaze
+(`blaze run lsp/server.bl`). Stage one publishes diagnostics — invalid input,
+syntax errors, and type warnings — for every open document as it changes. It is
+not yet wired into the VS Code extension. [`lsp/GAPS.md`](blaze/lsp/GAPS.md) logs
+every language gap building it has turned up.
 
 ### IDLE
 

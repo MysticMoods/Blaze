@@ -123,6 +123,11 @@ pub enum Token {
     #[token("class")] KwClass,
     #[token("if")] KwIf,
     #[token("else")] KwElse,
+    /// `elif c { .. }` is exactly `else if c { .. }`. Blaze had only the second
+    /// spelling, and because newlines mean nothing to the parser, the first
+    /// did not fail to parse: `} elif c { .. }` read as the variable `elif`,
+    /// the expression `c`, and a set literal, and failed only when run.
+    #[token("elif")] KwElif,
     #[token("while")] KwWhile,
     #[token("return")] KwReturn,
     #[token("yield")] KwYield,
@@ -269,6 +274,32 @@ pub enum Token {
     Error,
 }
 
+/// Byte ranges of `code` that are not any token: a stray `$` or backtick, an
+/// unterminated string.
+///
+/// Every caller used to `filter_map` these out of the token stream before
+/// parsing, so an invalid character simply **vanished**: `x = 10 $ 3` ran as
+/// `x = 10` followed by a bare `3`, with no diagnostic at all. Anything that
+/// parses source has to check this first and refuse.
+///
+/// A leading UTF-8 byte-order mark is not an error. Editors write one, and the
+/// formatter already preserves it.
+pub fn invalid_spans(code: &str) -> Vec<std::ops::Range<usize>> {
+    let bom = if code.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    for (token, span) in Token::lexer(code).spanned() {
+        if !matches!(token, Err(_) | Ok(Token::Error)) || span.end <= bom {
+            continue;
+        }
+        // Adjacent bad bytes are one problem, not one per character.
+        match spans.last_mut() {
+            Some(last) if last.end == span.start => last.end = span.end,
+            _ => spans.push(span),
+        }
+    }
+    spans
+}
+
 impl Token {
     /// If this token is a keyword, its spelling.
     ///
@@ -281,6 +312,7 @@ impl Token {
             Token::KwClass => Some("class"),
             Token::KwIf => Some("if"),
             Token::KwElse => Some("else"),
+            Token::KwElif => Some("elif"),
             Token::KwWhile => Some("while"),
             Token::KwReturn => Some("return"),
             Token::KwYield => Some("yield"),
@@ -322,6 +354,43 @@ impl Token {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_input_is_reported_not_dropped() {
+        assert_eq!(invalid_spans("x = 10 $ 3"), vec![7..8]);
+        // A run of bad characters is one span.
+        assert_eq!(invalid_spans("a = 1 $$ 2"), vec![6..8]);
+        assert_eq!(invalid_spans("print(\"open"), vec![6..11]);
+        assert!(invalid_spans("x = 1  # $ in a comment is fine").is_empty());
+        assert!(invalid_spans("s = \"$ in a string\"").is_empty());
+        assert!(invalid_spans("\u{feff}print(1)").is_empty());
+        assert!(invalid_spans("x = 1\r\ny = 2\r\n").is_empty());
+    }
+
+    #[test]
+    fn the_repository_corpus_has_no_invalid_input() {
+        // Refusing invalid input must not refuse any real program.
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|e| e == "bl") {
+                    let code = std::fs::read_to_string(&path).unwrap();
+                    let bad = invalid_spans(&code);
+                    if !bad.is_empty() {
+                        found.push(format!("{}: {:?}", path.display(), bad));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        walk(&root.join("src"), &mut found);
+        walk(&root.join("tests"), &mut found);
+        walk(&root.join("lsp"), &mut found);
+        assert!(found.is_empty(), "{:#?}", found);
+    }
 
     #[test]
     fn every_keyword_has_its_spelling() {

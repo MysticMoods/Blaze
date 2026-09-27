@@ -1,0 +1,10 @@
+square unit
+open 1 close 2
+square made square unit
+loads: 1
+1 2 2
+11
+true true
+false
+caught ZeroDivisionError true
+import raised KeyError

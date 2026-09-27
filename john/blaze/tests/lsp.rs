@@ -1,0 +1,172 @@
+//! The language server in `lsp/`, driven over real pipes as an editor would.
+//!
+//! Each test writes a whole session to the server's stdin, lets it run to
+//! `exit`, and then reads every framed message it wrote. Framing is checked
+//! strictly — a `Content-Length` that counted characters instead of bytes would
+//! misparse the next message here exactly as it would in VS Code.
+
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const BLAZE: &str = env!("CARGO_BIN_EXE_blaze");
+
+fn frame(message: &Value) -> Vec<u8> {
+    let body = serde_json::to_vec(message).unwrap();
+    let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    out.extend(body);
+    out
+}
+
+/// Split the server's stdout back into messages, failing on any framing error.
+fn unframe(mut bytes: &[u8]) -> Vec<Value> {
+    let mut messages = Vec::new();
+    while !bytes.is_empty() {
+        let header_end = bytes
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("a header terminated by a blank line");
+        let header = std::str::from_utf8(&bytes[..header_end]).unwrap();
+        let length: usize = header
+            .strip_prefix("Content-Length: ")
+            .expect("a Content-Length header")
+            .parse()
+            .unwrap();
+        let body = &bytes[header_end + 4..header_end + 4 + length];
+        messages.push(serde_json::from_slice(body).expect("a JSON body of exactly that length"));
+        bytes = &bytes[header_end + 4 + length..];
+    }
+    messages
+}
+
+/// Run a session: the given messages, then `shutdown` and `exit`.
+fn session(input: &[u8]) -> (Vec<Value>, Option<i32>, String) {
+    let mut child = Command::new(BLAZE)
+        .args(["run", "lsp/server.bl"])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the server");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        unframe(&output.stdout),
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn shutdown_and_exit() -> Vec<u8> {
+    let mut out = frame(&json!({"jsonrpc": "2.0", "id": 99, "method": "shutdown"}));
+    out.extend(frame(&json!({"jsonrpc": "2.0", "method": "exit"})));
+    out
+}
+
+fn open(uri: &str, text: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+           "params": {"textDocument": {"uri": uri, "languageId": "blaze", "version": 1, "text": text}}})
+}
+
+fn change(uri: &str, version: i64, text: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "textDocument/didChange",
+           "params": {"textDocument": {"uri": uri, "version": version},
+                      "contentChanges": [{"text": text}]}})
+}
+
+fn diagnostics_for<'a>(messages: &'a [Value], uri: &str) -> Vec<&'a Value> {
+    messages
+        .iter()
+        .filter(|m| m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri)
+        .map(|m| &m["params"]["diagnostics"])
+        .collect()
+}
+
+#[test]
+fn a_session_publishes_diagnostics_as_the_document_changes() {
+    let uri = "file:///work/app.bl";
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"capabilities": {}}}));
+    input.extend(frame(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})));
+    // A parse error on the second line.
+    input.extend(frame(&open(uri, "x = 1\nprint(x 2)\n")));
+    // Fixed, but now a type warning — inside a block, so its position is the
+    // inner statement's. The non-ASCII text makes byte and character counts
+    // differ, in the input and in the diagnostic's message.
+    input.extend(frame(&change(uri, 2, "s = \"é\"\nif true {\n    y = s // 2\n}\n")));
+    // Invalid input: reported alone, and quoted in the message.
+    input.extend(frame(&change(uri, 3, "z = 1 € 2\n")));
+    // Clean.
+    input.extend(frame(&change(uri, 4, "print(1)\n")));
+    input.extend(shutdown_and_exit());
+
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+
+    let init = &messages[0];
+    assert_eq!(init["id"], 1);
+    assert_eq!(init["result"]["capabilities"]["textDocumentSync"], 1);
+    assert_eq!(init["result"]["serverInfo"]["name"], "blaze-lsp");
+
+    let published = diagnostics_for(&messages, uri);
+    assert_eq!(published.len(), 4, "{:#?}", messages);
+
+    assert_eq!(published[0].as_array().unwrap().len(), 1);
+    let parse_error = &published[0][0];
+    assert_eq!(parse_error["severity"], 1);
+    assert_eq!(parse_error["range"]["start"], json!({"line": 1, "character": 8}));
+    assert_eq!(parse_error["message"], "unexpected \"2\"");
+
+    let warning = &published[1][0];
+    assert_eq!(warning["severity"], 2);
+    assert_eq!(warning["range"]["start"], json!({"line": 2, "character": 4}));
+    assert_eq!(warning["message"], "'//' expects numbers, got str and int");
+
+    let invalid = &published[2][0];
+    assert_eq!(invalid["severity"], 1);
+    assert_eq!(invalid["range"]["start"], json!({"line": 0, "character": 6}));
+    assert_eq!(invalid["range"]["end"], json!({"line": 0, "character": 7}));
+    assert_eq!(invalid["message"], "unrecognized input \"€\"");
+
+    assert_eq!(published[3], &json!([]));
+
+    let shutdown = messages.last().unwrap();
+    assert_eq!(shutdown["id"], 99);
+    assert!(shutdown["result"].is_null());
+    assert!(shutdown.as_object().unwrap().contains_key("result"));
+}
+
+#[test]
+fn unknown_and_malformed_messages_do_not_stop_the_server() {
+    let uri = "file:///work/b.bl";
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/hover", "params": {}}));
+    // A notification it does not know is ignored, as the protocol requires.
+    input.extend(frame(&json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 1}})));
+    // A known notification with missing parameters fails inside the handler.
+    input.extend(frame(&json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {}})));
+    // The server is still working afterwards.
+    input.extend(frame(&open(uri, "print(1)\n")));
+    input.extend(frame(&json!({"jsonrpc": "2.0", "method": "textDocument/didClose",
+                               "params": {"textDocument": {"uri": uri}}})));
+    input.extend(shutdown_and_exit());
+
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+    assert_eq!(messages[0]["id"], 1);
+    assert_eq!(messages[0]["error"]["code"], -32601);
+    // Opened clean, then closed with its squiggles cleared.
+    assert_eq!(diagnostics_for(&messages, uri), vec![&json!([]), &json!([])]);
+    assert!(stderr.contains("error handling textDocument/didOpen"), "{}", stderr);
+}
+
+#[test]
+fn exiting_without_shutdown_is_an_error_exit() {
+    let input = frame(&json!({"jsonrpc": "2.0", "method": "exit"}));
+    let (_, code, _) = session(&input);
+    assert_eq!(code, Some(1));
+    // Losing the client mid-session likewise.
+    let (_, code, _) = session(b"");
+    assert_eq!(code, Some(1));
+}

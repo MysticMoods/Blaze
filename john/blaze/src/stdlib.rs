@@ -88,7 +88,7 @@ pub fn embedded_source(name: &str) -> Option<&'static str> {
 /// that check the two lists have not drifted apart.
 pub const NATIVE_MODULES: &[&str] = &[
     "sys", "math", "time", "random", "fs", "json", "net", "thread", "crypto", "sqlite", "ffi",
-    "process", "aio", "regex", "tkinter",
+    "process", "aio", "regex", "tkinter", "lang",
 ];
 
 /// The error for an `import` that resolved to nothing.
@@ -203,6 +203,8 @@ pub fn load_module(name: &str) -> Option<Value> {
         "regex" => Some(load_regex()),
         // Named `aio` because `async` is a keyword: `import async` would not parse.
         "aio" => Some(crate::aio::load()),
+        // Blaze's own lexer, parser, and checker, for tools written in Blaze.
+        "lang" => Some(crate::lang::load()),
         _ => None,
     }
 }
@@ -265,6 +267,75 @@ fn load_sys() -> Value {
         use std::io::Write;
         let _ = std::io::stdout().flush();
         std::process::exit(code);
+    }));
+
+    // Raw standard streams, for programs that speak a protocol over them — a
+    // language server's messages are a `Content-Length:` header and then exactly
+    // that many bytes of JSON, with no newline to stop at. `input()` cannot read
+    // one: it reads a whole line and trims it.
+    //
+    // All four share Rust's process-wide handles, so the buffering is consistent
+    // however they are mixed: a `read_line` followed by `read_bytes` gets the
+    // bytes after the line, not the rest of some earlier buffer.
+    dict.insert("read_line".to_string(), Value::NativeFunction(|_args| {
+        // The line *with* its terminator, and "" only at end of input — so an
+        // empty line ("\n") and end of input can be told apart, which trimming
+        // makes impossible.
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| format!("sys.read_line: {}", e))?;
+        Ok(Value::Str(line))
+    }));
+
+    dict.insert("read_bytes".to_string(), Value::NativeFunction(|args| {
+        use std::io::Read;
+        let n = match args.first() {
+            Some(Value::Int(n)) if *n >= 0 => *n as usize,
+            Some(other) => {
+                return Err(format!(
+                    "sys.read_bytes expects a non-negative int, got {}",
+                    crate::vm::type_name(other)
+                ))
+            }
+            None => return Err("sys.read_bytes expects a byte count".to_string()),
+        };
+        // Exactly `n` bytes, or fewer only at end of input: a short read in the
+        // middle of a message is not the end of the message.
+        let mut buf = Vec::with_capacity(n.min(1 << 20));
+        std::io::stdin()
+            .lock()
+            .take(n as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("sys.read_bytes: {}", e))?;
+        Ok(Value::Bytes(std::rc::Rc::new(buf)))
+    }));
+
+    dict.insert("write".to_string(), Value::NativeFunction(|args| {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        for arg in &args {
+            let written = match arg {
+                Value::Str(s) => out.write_all(s.as_bytes()),
+                Value::Bytes(b) => out.write_all(b),
+                other => {
+                    return Err(format!(
+                        "sys.write expects str or bytes, got {}",
+                        crate::vm::type_name(other)
+                    ))
+                }
+            };
+            written.map_err(|e| format!("sys.write: {}", e))?;
+        }
+        Ok(Value::Nil)
+    }));
+
+    dict.insert("flush".to_string(), Value::NativeFunction(|_args| {
+        use std::io::Write;
+        std::io::stdout()
+            .flush()
+            .map_err(|e| format!("sys.flush: {}", e))?;
+        Ok(Value::Nil)
     }));
 
     dict.insert("eprint".to_string(), Value::NativeFunction(|args| {
@@ -1725,7 +1796,9 @@ fn value_to_json(v: &Value) -> serde_json::Value {
 
 fn json_to_value(jv: &serde_json::Value) -> Value {
     match jv {
-        serde_json::Value::Null => Value::Int(0),
+        // JSON's null is Blaze's nil. It was `0`, which made a missing value
+        // indistinguishable from a real zero — `[1, null]` read back as `[1, 0]`.
+        serde_json::Value::Null => Value::Nil,
         serde_json::Value::Bool(b) => Value::Bool(*b),
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
@@ -2898,7 +2971,9 @@ fn load_sqlite() -> Value {
                         for (i, name) in column_names.iter().enumerate() {
                             let val: rusqlite::types::Value = row.get(i).map_err(|e| e.to_string())?;
                             let blaze_val = match val {
-                                rusqlite::types::Value::Null => Value::Int(0),
+                                // SQL NULL is nil, not a zero that
+                                // could be mistaken for stored data.
+                                rusqlite::types::Value::Null => Value::Nil,
                                 rusqlite::types::Value::Integer(i) => Value::Int(i),
                                 rusqlite::types::Value::Real(f) => Value::Float(f),
                                 rusqlite::types::Value::Text(t) => Value::Str(t),

@@ -1,0 +1,52 @@
+# `elif c { .. }` is exactly `else if c { .. }`.
+def size(n) {
+    if n < 0 {
+        return "negative"
+    } elif n == 0 {
+        return "zero"
+    } elif n < 10 {
+        return "small"
+    } else {
+        return "large"
+    }
+}
+print(size(-1), size(0), size(5), size(50))
+
+# No final `else`: nothing runs when no branch matches.
+def only_ifs(n) {
+    out = "none"
+    if n == 1 {
+        out = "one"
+    } elif n == 2 {
+        out = "two"
+    }
+    return out
+}
+print(only_ifs(1), only_ifs(2), only_ifs(3))
+
+# Nested, with the optional colon, and at module level.
+for n in range(4) {
+    if n % 2 == 0: {
+        if n == 0 {
+            print(n, "zero")
+        } elif n == 2 {
+            print(n, "two")
+        }
+    } elif n == 1 {
+        print(n, "one")
+    } else {
+        print(n, "odd")
+    }
+}
+
+# The two spellings are the same program.
+def spelled_out(n) {
+    if n == 1 {
+        return "a"
+    } else if n == 2 {
+        return "b"
+    } else {
+        return "c"
+    }
+}
+print(spelled_out(1), spelled_out(2), spelled_out(3))

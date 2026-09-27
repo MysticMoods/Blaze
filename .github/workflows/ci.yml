@@ -11,9 +11,11 @@ env:
   # Fail the build on warnings so the lint baseline cannot quietly grow.
   RUSTFLAGS: -D warnings
 
+# The crate lives in john/blaze, not at the repository root. This file has to be
+# at the root: GitHub only reads workflows from the root's .github/ directory.
 defaults:
   run:
-    working-directory: blaze
+    working-directory: john/blaze
 
 jobs:
   test:
@@ -31,7 +33,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: blaze
+          workspaces: john/blaze
 
       - name: Build
         run: cargo build --verbose
@@ -41,10 +43,11 @@ jobs:
       - name: Test
         run: cargo test --verbose
 
-      # The .bl scripts under tests/ shell out to kernel32 and cmd.exe, so they
-      # only make sense on Windows.
-      - name: Interpreter scripts (Windows only)
-        if: runner.os == 'Windows'
+      # The .bl scripts under tests/ load a C library through the FFI and spawn a
+      # subprocess, choosing each by platform. Verified on Windows and Linux;
+      # macOS (libSystem) has not been run yet, so it is left out until it has.
+      - name: Interpreter scripts
+        if: runner.os != 'macOS'
         run: cargo run -- test
 
       # Proves the interpreter is usable without a C toolchain and without the
@@ -57,7 +60,7 @@ jobs:
       # byte for byte, so a line-ending or BOM difference between checkouts shows
       # up here rather than silently.
       - name: Blaze sources are formatted
-        run: cargo run -- fmt --check tests
+        run: cargo run -- fmt --check tests src lsp
 
   lint:
     name: clippy + fmt
@@ -71,7 +74,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: blaze
+          workspaces: john/blaze
 
       # Not yet `-D warnings`: there is a pre-existing backlog (mostly
       # `result_large_err` from chumsky's `select!` macro). Tighten once cleared.

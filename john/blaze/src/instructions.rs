@@ -711,6 +711,22 @@ impl NativeVmDef {
 /// unwinding.
 pub const NO_CATCH: usize = usize::MAX;
 
+/// Where an imported module keeps one of its own globals: a key in the module's
+/// namespace dict — the same dict the importer holds as the module.
+///
+/// One storage, so there is nothing to keep in step. Module-level names used to
+/// live in the importer's globals under `mod.name`, with a *copy* exported in
+/// the module dict at import time: a module function that updated its own
+/// counter changed the global, and `mod.counter` went on reading the old copy.
+#[derive(Debug)]
+pub struct ModuleSlot {
+    /// Always a `Value::Dict`: the module's namespace.
+    pub namespace: Value,
+    pub key: Key,
+    /// `module.name`, for error messages.
+    pub qualified: String,
+}
+
 /// Why a `finally` block was entered, as the VM hands it over.
 ///
 /// Falling out of the `try` needs no marker — the compiler pushes `Nil` — so
@@ -1231,6 +1247,10 @@ impl PartialEq for Value {
                 true
             }
             (Value::Object(_, a), Value::Object(_, b)) => Rc::ptr_eq(a, b),
+            // A class is its name: names are unique in a VM, since an imported
+            // module's classes are namespaced. With no arm here, `A == A` was
+            // false — and so was `A is A`, which falls through to this.
+            (Value::Class(a, ..), Value::Class(b, ..)) => a == b,
             // Two references to the same function are equal. This held for free
             // while a function *was* its name as a string; separating the types
             // means saying so.
@@ -1344,6 +1364,10 @@ pub enum Instruction {
     StoreLocal(u16),
     /// Read a module-level binding by name.
     LoadGlobal(String),
+    /// A module's own global, read from its namespace dict. See [`ModuleSlot`].
+    LoadModuleGlobal(Rc<ModuleSlot>),
+    /// A module's own global, written to its namespace dict.
+    StoreModuleGlobal(Rc<ModuleSlot>),
     /// Write a module-level binding by name.
     StoreGlobal(String),
     Store(String),

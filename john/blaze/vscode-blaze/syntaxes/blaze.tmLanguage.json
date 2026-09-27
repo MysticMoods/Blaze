@@ -28,7 +28,7 @@
       "patterns": [
         {
           "name": "keyword.control.blaze",
-          "match": "\\b(if|else|while|for|in|return|try|catch)\\b"
+          "match": "\\b(if|elif|else|while|for|in|return|try|catch)\\b"
         },
         {
           "name": "keyword.declaration.blaze",

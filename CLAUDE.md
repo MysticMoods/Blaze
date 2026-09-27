@@ -22,7 +22,7 @@ Two optional, default-on features exist so the crate can build without a C toolc
 
 ## Directory layout
 
-The Cargo crate is **not** at the workspace root — it lives at `john/blaze/`. The git repo root is `john/`. Run all `cargo` commands from `john/blaze/`.
+The Cargo crate is **not** at the workspace root — it lives at `john/blaze/`. The git repo root is the workspace root, one level above `john/`, and the CI workflow is at `.github/workflows/ci.yml` there — GitHub reads workflows only from the root's `.github/`, so it never ran from `john/.github/`. Run all `cargo` commands from `john/blaze/`.
 
 ## Commands
 
@@ -59,12 +59,13 @@ Two layers, and they are not interchangeable:
 
 **`cargo test`** — the real suite. Prefer this.
 
+- `tests/lsp.rs` drives the language server in `lsp/` over pipes (see "The language server").
 - `tests/cases/*.bl` each have a committed `.out`; [tests/golden.rs](john/blaze/tests/golden.rs) runs the script and diffs stdout byte-for-byte, so a wrong *answer* fails, not just a crash. Cases must be deterministic — no clock, network, or host OS.
 - Unit tests live beside the code in `src/lexer.rs` and `src/vm.rs` (bin crates support inline `#[cfg(test)]`; there is no lib target, which is why `golden.rs` drives the built binary via `env!("CARGO_BIN_EXE_blaze")` instead of importing).
 - After an intentional behaviour change: `BLESS=1 cargo test --test golden` rewrites every `.out`. **Read the diff** — blessing blindly enshrines bugs.
 - Nine cases carry `# golden: cpython-derived` on the first line. Their `.out` files hold **CPython's** output, not Blaze's, so `BLESS=1` deliberately refuses to touch them and prints why; they are still compared, so a divergence fails the run instead of quietly updating a file. Regenerate them with the scripts in [tests/tools/](john/blaze/tests/tools/) — never by blessing.
 
-**`blaze test`** — runs `tests/test_*.bl`, which load a C library through the FFI and spawn a subprocess. Non-hermetic, so these live outside `tests/cases/`; a hermetic regression script belongs in `tests/cases/` instead, where it runs on all three CI platforms. Each script must `throw` on a wrong answer — the runner only sees whether the script raised, so a printed `FAILED` is a pass. All seven pass on Windows *and* Linux (`test_process.bl` runs `cmd.exe` or `sh` by platform): `test_ffi.bl` picks its library from `sys.platform` (msvcrt, libc.so.6, or libSystem) and calls `abs`, which every C runtime exports and whose answer can actually be checked. CI still gates this suite to Windows.
+**`blaze test`** — runs `tests/test_*.bl`, which load a C library through the FFI and spawn a subprocess. Non-hermetic, so these live outside `tests/cases/`; a hermetic regression script belongs in `tests/cases/` instead, where it runs on all three CI platforms. Each script must `throw` on a wrong answer — the runner only sees whether the script raised, so a printed `FAILED` is a pass. All seven pass on Windows *and* Linux (`test_process.bl` runs `cmd.exe` or `sh` by platform): `test_ffi.bl` picks its library from `sys.platform` (msvcrt, libc.so.6, or libSystem) and calls `abs`, which every C runtime exports and whose answer can actually be checked. CI runs this suite on Windows and Linux; macOS (libSystem) is left out until it has been run once.
 
 ```powershell
 cd john\blaze
@@ -75,7 +76,7 @@ cargo run -- run tests\test_ffi.bl      # single script
 
 ### Checking portability from Windows
 
-CI ([.github/workflows/ci.yml](john/.github/workflows/ci.yml)) builds and tests on all
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds and tests on all
 three OSes and is the authoritative check — **and it has never run**, because the repo
 has no remote. Until it does, the checks below are what stands in for it.
 
@@ -156,9 +157,9 @@ building outside `Temp` avoids it entirely.
 
 `blaze run` is a five-stage pipeline, each stage a standalone module with no shared state:
 
-1. **[lexer.rs](john/blaze/src/lexer.rs)** — `logos` derive macro on `enum Token`. Whitespace and `#` comments are `logos::skip`ed, so **the language is whitespace-insensitive**; blocks are `{ }`, and `:` before a block is optional (`.or_not()` everywhere in the parser).
+1. **[lexer.rs](john/blaze/src/lexer.rs)** — `logos` derive macro on `enum Token`. Whitespace and `#` comments are `logos::skip`ed, so **the language is whitespace-insensitive**; blocks are `{ }`, and `:` before a block is optional (`.or_not()` everywhere in the parser). **Every caller must check `lexer::invalid_spans` before parsing**: the token stream handed to the parser has lexer errors filtered out, so an invalid character used to *vanish* — `x = 10 $ 3` ran as `x = 10` and a bare `3`. `blaze run`, `blaze test`, `blaze fmt`, the REPL, imported modules, and f-string holes all refuse it now, with a location.
 2. **[parser.rs](john/blaze/src/parser.rs)** — `chumsky` combinators over the token stream, producing [ast.rs](john/blaze/src/ast.rs) types. `statement_parser()` is one big `recursive(...)`; precedence is the hand-rolled ladder `unary → power → mul_div → add_sub → comparison → and → or`. `program_parser()` sorts top-level items into `Program { classes, functions, statements }`.
-3. **[typechecker.rs](john/blaze/src/typechecker.rs)** — a real gradual checker. `check_program` raises the few *hard* errors (a class field initializer must be constant); `collect_warnings` infers and reports findings that `main` prints and then **ignores**. Type findings never stop a program running, by design. `BlazeType::consistent_with` is gradual typing's consistency relation: `Any ~ T` both ways, and deliberately not transitive, so unannotated code passes through without unifying unrelated types. Unions (`int | str`, `int?`) and flow-sensitive narrowing exist; there are still no generics.
+3. **[typechecker.rs](john/blaze/src/typechecker.rs)** — a real gradual checker. A `Warning` carries the span of the innermost *statement* it was raised in (expressions have no spans); `check_body` stamps it on the way out, so the fifteen sites that raise warnings never need to know where they are, and the CLI prints `file:line:col`. `check_program` raises the few *hard* errors (a class field initializer must be constant); `collect_warnings` infers and reports findings that `main` prints and then **ignores**. Type findings never stop a program running, by design. `BlazeType::consistent_with` is gradual typing's consistency relation: `Any ~ T` both ways, and deliberately not transitive, so unannotated code passes through without unifying unrelated types. Unions (`int | str`, `int?`) and flow-sensitive narrowing exist; there are still no generics.
 4. **[compiler.rs](john/blaze/src/compiler.rs)** — flattens the AST to a `Vec<Instruction>` (`CompiledProgram`).
 5. **[vm.rs](john/blaze/src/vm.rs)** — stack machine over that vector.
 
@@ -322,7 +323,7 @@ whitespace class entirely. CRLF sources therefore produced an error token per
 line, invisibly. The line ending written back is whichever the file mostly used,
 so a CRLF checkout does not come back as an LF diff.
 
-`blaze fmt --check tests` runs in CI. A generated corpus must therefore be
+`blaze fmt --check tests src lsp` runs in CI. A generated corpus must therefore be
 generated already-formatted — see `tests/tools/gen_callbacks.py`.
 
 ### `match` and patterns
@@ -1124,33 +1125,47 @@ to the importing file) → `./<name>.bl` → `./blaze_packages/<name>.bl` →
 usual cause is a module under another name (`aio` for `async`, `fs` for `os`,
 `regex` for `re`).
 
-A `.bl` module is compiled, run in a **throwaway child VM** to collect its
-globals, and then its instruction vector is appended to the host VM's. Four
-things have to happen at that splice, and each was silently missing before:
+A `.bl` module is compiled **once, for the index it will occupy**, spliced onto
+the importing VM's instruction vector, and its top level is then **run in that
+VM**, in a frame of its own (`<module name>`). Every jump target and function
+start the compiler emits is absolute, which is why it is compiled for its
+offset; running it in place is what makes every name it creates correct.
 
-1. **It is compiled twice — for index 0 and for the splice offset.** Every jump
-   target and function start the compiler emits is absolute, so code built for
-   index 0 cannot be pasted anywhere else: a `while` inside a module function
-   jumped into whatever host instruction sat at that index. The child VM runs the
-   copy built for 0; the copy spliced in is built for where it will live.
-2. **Every global reference is rewritten to a namespaced name.** `LoadGlobal`,
-   `StoreGlobal`, `DeclareGlobal`, `Instantiate`, and `MakeClosure` all name a
-   global at *run* time and resolve against whichever VM is executing — so
-   `helper()` inside a module would otherwise look up a *host* global called
-   `helper`. Rewriting is also what stops two modules that each define `Node`
-   from sharing one method table.
-3. **A function exports as `Value::Function`**, not `Value::Str`. It was the
-   latter, from before functions had their own type, so *every* call to a module
-   function reported `'string' object is not callable` — multi-file programs did
-   not work at all.
-4. **Classes are registered under their namespaced name** in the host globals,
-   with their `extends` rewritten to match, because `find_method` mangles
-   `Class.method` and `new_instance` looks the class up by name.
+It used to run in a throwaway child VM, from a second copy compiled for index 0,
+and anything the top level created carried the child's names — so a module
+could not call anything from a module *it* imported (that code was spliced into
+the child and discarded), and a function stored in a dispatch table or an object
+of the module's own class came out wrong.
 
-`function_params` and `method_kinds` are namespaced alongside, or keyword
-arguments and `@property` stop working across a module boundary.
+Four things happen at the splice:
 
-The module's globals become a `Value::Dict` bound to the module name.
+1. **Every name the module owns is rewritten** — what its code stores globally
+   (assignments, imports, loop variables, `global x` in a function, compiler
+   temporaries), its functions, and its classes, all found statically from the
+   compiled code. Loads and stores of them become `LoadModuleGlobal` /
+   `StoreModuleGlobal`, which go straight to the module's **namespace dict**.
+   Without the rewrite `helper()` inside a module would find an importer global
+   called `helper`, and two modules defining `Node` would share a method table.
+2. **The namespace dict is the module value**, created before the top level runs
+   and filled as it runs. One storage, so a module function updating its own
+   counter is seen through `mod.counter` (it used to be a copy taken at import
+   time), and `mod.x = 1` from outside is seen by the module's code. Attribute
+   assignment is allowed on a module namespace and still refused on an ordinary
+   dict, as in Python; `module_namespaces` is how the VM tells them apart.
+3. **Functions and classes are registered under `module.name` before it runs.**
+   A class also goes into the importer's globals under that name, because
+   `find_method` mangles `Class.method` and `new_instance` looks classes up there;
+   its `extends` is rewritten to match. `function_params` and `method_kinds` are
+   namespaced alongside, or keyword arguments and `@property` stop working across
+   a module boundary.
+4. **The splice is recorded in `sources`**, so a traceback names each frame's own
+   file and quotes its own line. Spans are byte offsets into the module's source,
+   and reading them against the main script's quoted whatever sat there.
+
+Nested imports go through the same VM and the same `module_cache`, so a module
+imported from two places runs once. An error in a module's top level keeps its
+own message and kind (`catch e (KeyError)` around an `import` works), and the
+module frame appears in the traceback.
 
 ### Garbage collection
 
@@ -1167,9 +1182,10 @@ missing key, far from the cause; every entry below was once exactly that bug:
   which are built once and deep-copied into each call;
 - `native_roots` — values a builtin holds in Rust across a callback (see the
   sixth rule under "Builtins that call back into the VM");
-- `inherited_roots` — a module runs in a child VM, but the registries are
-  thread-local and so *shared*, and without the importer's roots a collection in
-  the child cleared the importer's data;
+- *(historical)* modules used to run in a child VM that shared the thread-local
+  registries without the importer's roots, and a heavy import cleared the
+  importer's data. Modules now run in the importing VM, so there is no second
+  root set to forget;
 - a `yield` in flight (`yielded`, `suspended`), and every task of a running
   `aio` loop, since a coroutine awaiting a child is held by nothing else.
 
@@ -1261,6 +1277,12 @@ group takes a function outright, and the last two need the VM to run a `__str__`
 
 Both were verified the same way, and it is the way to verify the next one: generate a corpus, run it under CPython, and diff. `tests/cases/methods_str.out` and `methods_collections.out` **are CPython's output**, not merely what Blaze printed — so `BLESS=1` on those two is only ever correct if the generator was re-run too.
 
+`sys.read_line`, `sys.read_bytes(n)`, `sys.write`, and `sys.flush` are raw stdio,
+for programs that speak a protocol — a language server's message is a
+`Content-Length:` header and then exactly that many bytes, with no newline to
+stop at, which `input()` (it reads a line and trims it) cannot read. They share
+Rust's process-wide handles, so mixing a line read and a byte read is consistent.
+
 `sys.argv` comes from `stdlib::SCRIPT_ARGS`, a `OnceLock` that `main` fills with everything from the script path onward — so `blaze run x.bl --flag` gives the script `["x.bl", "--flag"]`. It must be set before the VM starts, and both the `run` subcommand and the bare `blaze x.bl` shorthand set it.
 
 Resources that can't be represented as a `Value` (files, sockets, sqlite connections, loaded libraries, GUI widgets) are kept in **thread-local `RefCell<HashMap<i64, T>>` tables with an incrementing counter, and Blaze code holds an opaque `Value::Int` handle**. This pattern recurs in `vm.rs` (`FILES`), `stdlib.rs` (`SOCKETS`, `SQLITE_DBS`, `WINDOWS`/`BUTTONS`/`LABELS`/`TEXT_INPUTS`), and `ffi.rs` (`LIBRARIES`).
@@ -1302,11 +1324,6 @@ ones — the whole point of a lock is that another thread can reach it.
 ## Known rough edges
 
 Treat these as pre-existing, not as things you broke:
-
-- **A traceback raised inside an imported module names the wrong file.**
-  `GLOBAL_FILE` and `GLOBAL_CODE` are process-wide and hold the *main* script,
-  so a module's frames are reported against the main script's name and lines.
-  The error message itself is right; only the location is wrong.
 
 - The typechecker reports, never blocks: every finding is a warning, so a gap in inference cannot break a working script. It knows class shapes, field types, unions, and optionals, and narrows on `!= nil` and `type(x) == "..."`. It has **no generics**, so a container's element type comes from its literal or its annotation and never from a call; and narrowing sees only the conditions listed above — a helper like `is_present(x)` proves nothing.
 - **`f(*xs)` and `f(**d)` both spread**, into any call including constructors and
@@ -1359,6 +1376,14 @@ Treat these as pre-existing, not as things you broke:
 - Collection helpers exist in both spellings — `append(xs, v)` and `xs.append(v)` are the same function (see `builtins::install`).
 
 Recently fixed — do not "re-fix" or re-document these as broken:
+
+- **`elif` exists**, as a keyword meaning exactly `else if` (`else_tail` in the
+  parser nests it as an `else` holding one `if`). Before it did, `} elif c { }`
+  *parsed* — as the variable `elif`, the expression `c`, and a set literal — because
+  statements need no separator. That class of typo is still possible for other
+  words; `lsp/GAPS.md` tracks the undefined-name check that would catch it.
+- JSON `null` and SQL `NULL` are `nil`. Both were the integer `0`.
+- A class equals itself: `Value::Class` compares by name, which is unique in a VM.
 
 - `DEBUG: STORE/LOAD` `println!`s in the VM are gone.
 - `a, b = 1, 2` binds every target and swaps correctly. `a, b = xs` destructures a sequence via `Instruction::Unpack`; its arity is checked at *runtime*, since a sequence's length is not known at compile time. Any other arity mismatch is still a parse error.
@@ -1534,6 +1559,25 @@ wrap: `WM_SETREDRAW` around a repaint, `EM_REPLACESEL` for auto-indent,
 GDI really gave us the font we asked for — a missing family is substituted
 silently, so "Cascadia Mono" would otherwise fall back to something proportional
 without saying so.
+
+## The language server
+
+[lsp/](john/blaze/lsp/) is an LSP server **written in Blaze** (`blaze run lsp/server.bl`),
+and it is also the project's main dogfooding exercise: a long-running, multi-module
+program speaking a real protocol. [lsp/GAPS.md](john/blaze/lsp/GAPS.md) is the log of
+every language gap it has found and what was done about each; **its Open list is the
+roadmap**, so add to it rather than working around a gap in the server.
+
+Stage one publishes diagnostics. They come from the built-in `lang` module
+([lang.rs](john/blaze/src/lang.rs)), whose `lang.check(source)` runs exactly what
+`blaze run` runs before executing — invalid input, then the parser, then the checker —
+and returns positions already in the protocol's shape: 0-based lines, and characters
+counted in **UTF-16 code units**, which is what VS Code counts. A byte or `char` offset
+would drift on the first non-ASCII character.
+
+[tests/lsp.rs](john/blaze/tests/lsp.rs) drives the server over real pipes and parses
+its output frame by frame, so a `Content-Length` that counted characters instead of
+bytes fails there exactly as it would in an editor.
 
 ## VS Code extension
 

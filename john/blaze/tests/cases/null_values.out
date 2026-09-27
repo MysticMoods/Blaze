@@ -1,0 +1,5 @@
+nil [1, nil, 0] 0
+true true false
+nil
+{"a":null,"b":[1,null,0],"c":0}
+nil true 0 false

@@ -668,3 +668,55 @@ print(s1 == s2, s1 is s2, s1 is s3)
     assert_eq!(lines[1], "true false false true", "dicts compare structurally");
     assert_eq!(lines[2], "true false true", "set equality is not identity");
 }
+
+#[test]
+fn a_traceback_names_the_file_each_frame_came_from() {
+    let sandbox = Sandbox::new("module_traceback");
+    sandbox.write("leaf.bl", "def boom(d) {\n    return d[\"missing\"]\n}\n");
+    sandbox.write("mid.bl", "import leaf\n\ndef fails() {\n    return leaf.boom({})\n}\n");
+    sandbox.write("app.bl", "import mid\nprint(mid.fails())\n");
+
+    let output = sandbox.run(&["run", "app.bl"]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    // Each frame against its own file and line. They all used to be read
+    // against the main script, which quoted whatever sat on that line there.
+    assert!(err.contains("File \"leaf.bl\", line 2, in leaf.boom"), "{}", err);
+    assert!(err.contains("return d[\"missing\"]"), "{}", err);
+    assert!(err.contains("File \"mid.bl\", line 4, in mid.fails"), "{}", err);
+    assert!(err.contains("File \"app.bl\", line 2, in <main>"), "{}", err);
+}
+
+#[test]
+fn invalid_input_is_refused_with_its_location() {
+    let sandbox = Sandbox::new("invalid_input");
+    // The `$` used to be dropped silently, so this ran as `x = 10` and then a
+    // bare `3`, and printed 10.
+    sandbox.write("app.bl", "x = 10 $ 3\nprint(x)\n");
+    let output = sandbox.run(&["run", "app.bl"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "", "nothing may run");
+    assert!(stderr(&output).contains("Invalid input at app.bl:1:8"), "{}", stderr(&output));
+
+    // The same inside an imported module...
+    sandbox.write("lib.bl", "y = 2 ` 3\n");
+    sandbox.write("main.bl", "import lib\n");
+    let output = sandbox.run(&["run", "main.bl"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("line 1, column 7"), "{}", stderr(&output));
+
+    // ...and inside an f-string hole.
+    sandbox.write("fs.bl", "x = 1\nprint(f\"{x $ 2}\")\n");
+    let output = sandbox.run(&["run", "fs.bl"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("invalid input in interpolated string"), "{}", stderr(&output));
+}
+
+#[test]
+fn type_warnings_carry_their_location() {
+    let sandbox = Sandbox::new("warning_location");
+    sandbox.write("app.bl", "x = 1\n\ny = \"s\" // 2\n");
+    let output = sandbox.run(&["run", "app.bl"]);
+    let err = stderr(&output);
+    assert!(err.contains("app.bl:3:1: '//' expects numbers"), "{}", err);
+}

@@ -19,6 +19,13 @@ use crate::ast::{BlazeType, ClassDef, Expr, FunctionDef, Operator, Pattern, Prog
 /// One thing the checker wants to tell the user. Never fatal.
 pub struct Warning {
     pub message: String,
+    /// Byte range of the innermost statement the finding was made in.
+    ///
+    /// Statement-level, not expression-level: expressions carry no spans, and
+    /// every warning is raised from inside some statement. `check_body` fills
+    /// it in on the way out, innermost first, so the sites that raise warnings
+    /// never have to know where they are.
+    pub span: Option<std::ops::Range<usize>>,
 }
 
 /// How a name on an instance is reached. The three behave differently at a call
@@ -922,7 +929,13 @@ fn is_constant(expr: &Expr) -> bool {
 
 fn check_body(statements: &[Statement], env: &mut Env, out: &mut Vec<Warning>) {
     for stmt in statements {
+        let first = out.len();
         check_statement(stmt, env, out);
+        // A nested body has already stamped its own statements' warnings, so
+        // only those raised directly by this statement are still unplaced.
+        for warning in &mut out[first..] {
+            warning.span.get_or_insert_with(|| stmt.span.clone());
+        }
     }
 }
 
@@ -946,6 +959,7 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
                     Some(expected) => {
                         if !actual.consistent_with(expected) {
                             out.push(Warning {
+                                span: None,
                                 message: format!(
                                     "'{}' is declared {} but assigned {}",
                                     name,
@@ -968,6 +982,7 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
             if let Some(expected) = env.ret.clone() {
                 if !actual.consistent_with(&expected) {
                     out.push(Warning {
+                        span: None,
                         message: format!(
                             "function declared to return {} returns {}",
                             expected.render(),
@@ -1064,6 +1079,7 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
                     // caught early.
                     Some(Member::Property(_)) if !env.has_setter(class, property) => {
                         out.push(Warning {
+                            span: None,
                             message: format!(
                                 "'{}.{}' is a read-only property: it has no '@{}.setter'",
                                 class, property, property
@@ -1072,6 +1088,7 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
                     }
                     Some(Member::Field(expected)) if !actual.consistent_with(&expected) => {
                         out.push(Warning {
+                            span: None,
                             message: format!(
                                 "'{}.{}' holds {} but is assigned {}",
                                 class,
@@ -1536,6 +1553,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                         None => format!("at least {}", required),
                     };
                     out.push(Warning {
+                        span: None,
                         message: format!(
                             "{} takes {} argument(s) but {} given",
                             name,
@@ -1547,6 +1565,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                     for (i, (actual, expected)) in args.iter().zip(params).enumerate() {
                         if !actual.consistent_with(expected) {
                             out.push(Warning {
+                                span: None,
                                 message: format!(
                                     "{}: argument {} is {} but {} expected",
                                     name,
@@ -1591,6 +1610,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                     // never saw, and guessing there would be noise.
                     if env.fully_known(class) {
                         out.push(Warning {
+                            span: None,
                             message: format!(
                                 "'{}' has no member '{}'{}",
                                 class,
@@ -1632,6 +1652,7 @@ fn check_construction(
                     None => format!("at least {}", required),
                 };
                 out.push(Warning {
+                    span: None,
                     message: format!(
                         "{}() takes {} argument(s) but {} given",
                         class,
@@ -1644,6 +1665,7 @@ fn check_construction(
             for (i, (actual, expected)) in args.iter().zip(&params).enumerate() {
                 if !actual.consistent_with(expected) {
                     out.push(Warning {
+                        span: None,
                         message: format!(
                             "{}(): argument {} is {} but {} expected",
                             class,
@@ -1657,6 +1679,7 @@ fn check_construction(
         }
         // No `init` at all, so nothing may be passed.
         None if env.fully_known(class) && !args.is_empty() => out.push(Warning {
+            span: None,
             message: format!(
                 "{}() takes no arguments: the class defines no init",
                 class
@@ -1737,6 +1760,7 @@ fn join_all(items: &[Expr], env: &Env, out: &mut Vec<Warning>) -> BlazeType {
 fn warn_unless(actual: &BlazeType, expected: &BlazeType, context: &str, out: &mut Vec<Warning>) {
     if !actual.consistent_with(expected) {
         out.push(Warning {
+            span: None,
             message: format!("{}, got {}", context, actual.render()),
         });
     }
@@ -1801,6 +1825,7 @@ fn binary_result(
         let ok = |t: &BlazeType| matches!(t, T::Int | T::Float | T::Bool | T::Any | T::Custom(_));
         if !ok(l) || !ok(r) {
             out.push(Warning {
+                span: None,
                 message: format!(
                     "'{}' expects numbers, got {} and {}",
                     render_op(op),
@@ -1833,6 +1858,7 @@ fn binary_result(
             (T::Custom(_), _) | (_, T::Custom(_)) => T::Any,
             (T::Str, other) | (other, T::Str) => {
                 out.push(Warning {
+                    span: None,
                     message: format!("cannot add str and {}", other.render()),
                 });
                 T::Any
@@ -1854,6 +1880,7 @@ fn binary_result(
             let ok = |t: &BlazeType| matches!(t, T::Int | T::Any);
             if !ok(l) || !ok(r) {
                 out.push(Warning {
+                    span: None,
                     message: format!(
                         "'{}' expects {} operands, got {} and {}",
                         render_op(op),
