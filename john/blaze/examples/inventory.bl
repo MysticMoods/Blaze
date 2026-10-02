@@ -1,0 +1,114 @@
+# A small business report: CSV in, typed records with validation, grouping
+# and statistics, a formatted table, and a JSON export read back to check it.
+#
+#     blaze run examples/inventory.bl
+
+import csv
+import json
+import statistics
+import textwrap
+from collections import Counter
+
+class InvalidRow extends ValueError {
+}
+
+class Item {
+    def init(self, sku: str, name: str, category: str, price: float, stock: int) {
+        self.sku = sku
+        self.name = name
+        self.category = category
+        self.price = price
+        self.stock = stock
+    }
+
+    @property
+    def value(self) -> float {
+        return self.price * self.stock
+    }
+
+    @property
+    def low_stock(self) -> bool {
+        return self.stock < 5
+    }
+
+    @classmethod
+    def from_row(cls, row) {
+        sku = row["sku"]
+        try {
+            price = float(row["price"])
+            stock = int(row["stock"])
+        } catch e {
+            throw InvalidRow(f"{sku}: {e.message}")
+        }
+        if price < 0 {
+            throw InvalidRow(f"{sku}: negative price")
+        }
+        return cls(row["sku"], row["name"], row["category"], price, stock)
+    }
+
+    def to_dict(self) {
+        return {"sku": self.sku, "name": self.name, "price": self.price, "stock": self.stock}
+    }
+}
+
+DATA = "\n".join([
+    "sku,name,category,price,stock",
+    "A100,\"Widget, small\",hardware,2.50,120",
+    "A101,Widget large,hardware,4.75,3",
+    "B200,Notebook,stationery,1.20,400",
+    "B201,Fountain pen,stationery,18.00,2",
+    "B202,Ink,stationery,6.40,0",
+    "C300,Desk lamp,lighting,32.00,14",
+    "C301,Bulb,lighting,abc,10",
+    "C302,Shade,lighting,-1,4",
+])
+
+items = []
+rejected = []
+for row in csv.parse_dicts(DATA) {
+    try {
+        items.append(Item.from_row(row))
+    } catch e (InvalidRow) {
+        rejected.append(e.message)
+    }
+}
+
+print(f"{len(items)} items loaded, {len(rejected)} rejected:")
+for reason in rejected {
+    print("  -", reason)
+}
+print()
+
+# A table of everything, most valuable first.
+def by_value(item) {
+    return item.value
+}
+rows = [["SKU", "Name", "Price", "Stock", "Value"]]
+for item in sorted(items, key=by_value, reverse=true) {
+    flag = " (low)" if item.low_stock else ""
+    rows.append([item.sku, item.name, f"{item.price:.2f}", f"{item.stock}{flag}", f"{item.value:.2f}"])
+}
+print(textwrap.table(rows))
+print()
+
+# Per category: how many, total value, and the median price.
+by_category = {}
+for item in items {
+    by_category.setdefault(item.category, []).append(item)
+}
+for category in sorted(by_category) {
+    group = by_category[category]
+    total = sum([i.value for i in group])
+    median = statistics.median([i.price for i in group])
+    print(f"{category:<11} {len(group)} items  value {total:>8.2f}  median price {median:.2f}")
+}
+
+counts = Counter([i.category for i in items if i.low_stock])
+print("low stock by category:", counts.most_common())
+
+# Export, then read the export back and check it says what we meant.
+exported = json.stringify([i.to_dict() for i in items])
+restored = json.parse(exported)
+assert len(restored) == len(items), "export lost items"
+assert restored[0]["name"] == "Widget, small", "a quoted CSV field survived"
+print(f"exported {len(exported)} bytes of JSON; round trip ok")

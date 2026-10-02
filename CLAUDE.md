@@ -62,6 +62,9 @@ Two layers, and they are not interchangeable:
 
 - `tests/lsp.rs` drives the language server (`blaze lsp`) over pipes (see "The language server").
 - `tests/vscode_client.rs` runs the VS Code extension's Node tests against this build, and skips itself when `node` is not installed.
+- `tests/examples.rs` runs every program in `examples/` against its committed
+  `.out` and fails on any stderr output, so an example that stops working — or
+  draws a checker warning — fails the build. `BLESS=1` rewrites those too.
 - `tests/cases/*.bl` each have a committed `.out`; [tests/golden.rs](john/blaze/tests/golden.rs) runs the script and diffs stdout byte-for-byte, so a wrong *answer* fails, not just a crash. Cases must be deterministic — no clock, network, or host OS.
 - Unit tests live beside the code in `src/lexer.rs` and `src/vm.rs` (bin crates support inline `#[cfg(test)]`; there is no lib target, which is why `golden.rs` drives the built binary via `env!("CARGO_BIN_EXE_blaze")` instead of importing).
 - After an intentional behaviour change: `BLESS=1 cargo test --test golden` rewrites every `.out`. **Read the diff** — blessing blindly enshrines bugs.
@@ -343,7 +346,7 @@ whitespace class entirely. CRLF sources therefore produced an error token per
 line, invisibly. The line ending written back is whichever the file mostly used,
 so a CRLF checkout does not come back as an LF diff.
 
-`blaze fmt --check tests src lsp` runs in CI. A generated corpus must therefore be
+`blaze fmt --check tests src lsp examples` runs in CI. A generated corpus must therefore be
 generated already-formatted — see `tests/tools/gen_callbacks.py`.
 
 ### `match` and patterns

@@ -1,0 +1,77 @@
+# Conway's Game of Life on an unbounded board: the live cells are a set of
+# (x, y) tuples, each generation comes from a generator, and a Counter
+# tallies neighbours in one pass.
+#
+#     blaze run examples/life.bl
+
+from collections import Counter
+from itertools import islice
+
+def neighbours(cell) {
+    x, y = cell
+    for dx in [-1, 0, 1] {
+        for dy in [-1, 0, 1] {
+            if dx != 0 or dy != 0 {
+                yield (x + dx, y + dy)
+            }
+        }
+    }
+}
+
+def step(live) {
+    counts = Counter()
+    for cell in live {
+        counts.update(list(neighbours(cell)))
+    }
+    return {cell for cell in counts.keys() if counts[cell] == 3 or (counts[cell] == 2 and cell in live)}
+}
+
+def generations(live) {
+    while true {
+        yield live
+        live = step(live)
+    }
+}
+
+def render(live, width, height) {
+    rows = []
+    for y in range(height) {
+        rows.append("".join(["#" if (x, y) in live else "." for x in range(width)]))
+    }
+    return "\n".join(rows)
+}
+
+def parse(picture) {
+    cells = set()
+    for y, row in enumerate(picture) {
+        for x, c in enumerate(row) {
+            if c == "#" {
+                cells.add((x, y))
+            }
+        }
+    }
+    return cells
+}
+
+glider = parse([
+    ".#....",
+    "..#...",
+    "###...",
+    "......",
+    "......",
+    "......",
+])
+
+for n, board in enumerate(islice(generations(glider), 5)) {
+    print(f"generation {n}: {len(board)} cells")
+    print(render(board, 6, 6))
+    print()
+}
+
+# A glider returns to its own shape every 4 generations, moved one cell
+# diagonally. Check that rather than trusting the pictures.
+start = glider
+later = list(islice(generations(glider), 5))[4]
+moved = {(x + 1, y + 1) for x, y in start}
+assert later == moved, "a glider should move by (1, 1) every 4 generations"
+print("glider moved by (1, 1) after 4 generations: ok")

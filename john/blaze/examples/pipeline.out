@@ -1,0 +1,28 @@
+timeline:
+  start   fetch
+    fetch    step 1
+    fetch    step 2
+  done    fetch
+  start   lint
+  start   compile
+  start   docs
+    lint     step 1
+  done    lint
+    compile  step 1
+    docs     step 1
+  failed  docs
+    compile  step 2
+    compile  step 3
+  done    compile
+  start   test
+    test     step 1
+    test     step 2
+  done    test
+  start   package
+    package  step 1
+  done    package
+  skipped publish (waiting on docs)
+
+finished: 5 jobs ["compile", "fetch", "lint", "package", "test"]
+blocked:  ["docs", "publish"]
+work done: 9 steps

@@ -28,6 +28,11 @@ name = "Blaze"
 print("Hello from", name)
 ```
 
+Then try the [examples](blaze/examples/): a small language implemented in
+Blaze, a CSV-to-report pipeline, a concurrent build runner on the event loop,
+and the Game of Life — each a complete program whose output `cargo test` checks.
+`blaze` with no arguments starts a REPL.
+
 ## Platform support
 
 The interpreter builds and runs on **Windows, Linux, and macOS**. A plain

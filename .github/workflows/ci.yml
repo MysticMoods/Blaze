@@ -60,7 +60,7 @@ jobs:
       # byte for byte, so a line-ending or BOM difference between checkouts shows
       # up here rather than silently.
       - name: Blaze sources are formatted
-        run: cargo run -- fmt --check tests src lsp
+        run: cargo run -- fmt --check tests src lsp examples
 
   lint:
     name: clippy + fmt

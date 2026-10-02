@@ -1,0 +1,18 @@
+6 items loaded, 2 rejected:
+  - C301: Cannot convert "abc" to float
+  - C302: negative price
+
+SKU   Name           Price  Stock    Value
+----  -------------  -----  -------  ------
+B200  Notebook       1.20   400      480.00
+C300  Desk lamp      32.00  14       448.00
+A100  Widget, small  2.50   120      300.00
+B201  Fountain pen   18.00  2 (low)  36.00
+A101  Widget large   4.75   3 (low)  14.25
+B202  Ink            6.40   0 (low)  0.00
+
+hardware    2 items  value   314.25  median price 3.62
+lighting    1 items  value   448.00  median price 32.00
+stationery  3 items  value   516.00  median price 6.40
+low stock by category: [("stationery", 2), ("hardware", 1)]
+exported 348 bytes of JSON; round trip ok

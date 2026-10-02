@@ -1,0 +1,110 @@
+# A build pipeline: jobs with dependencies run concurrently on the `aio`
+# event loop, each waiting only for what it needs. Events stream out of a
+# generator and are summarised with pattern matching.
+#
+#     blaze run examples/pipeline.bl
+
+import aio
+
+class Job {
+    def init(self, name, needs, steps, fails=false) {
+        self.name = name
+        self.needs = needs
+        self.steps = steps
+        self.fails = fails
+    }
+}
+
+class JobFailed extends RuntimeError {
+}
+
+JOBS = [
+    Job("fetch", [], 2),
+    Job("lint", ["fetch"], 1),
+    Job("compile", ["fetch"], 3),
+    Job("test", ["compile"], 2),
+    Job("docs", ["fetch"], 1, true),
+    Job("package", ["test", "lint"], 1),
+    Job("publish", ["package", "docs"], 1),
+]
+
+log = []
+
+def record(kind, job, detail=nil) {
+    log.append({"kind": kind, "job": job, "detail": detail})
+}
+
+async def run_job(job, started) {
+    # Wait for every dependency; a failed one stops this job before it starts.
+    for need in job.needs {
+        try {
+            await started[need]
+        } catch e (JobFailed) {
+            record("skipped", job.name, need)
+            throw JobFailed(f"{job.name} needs {need}")
+        }
+    }
+    record("start", job.name)
+    for step in range(job.steps) {
+        # Each step yields to the loop, so independent jobs interleave.
+        await aio.sleep(0)
+        record("step", job.name, step + 1)
+    }
+    if job.fails {
+        record("failed", job.name)
+        throw JobFailed(f"{job.name} failed")
+    }
+    record("done", job.name)
+    return job.steps
+}
+
+async def main() {
+    started = {}
+    for job in JOBS {
+        started[job.name] = aio.spawn(run_job(job, started))
+    }
+    results = {}
+    for job in JOBS {
+        try {
+            results[job.name] = await started[job.name]
+        } catch e (JobFailed) {
+            results[job.name] = nil
+        }
+    }
+    return results
+}
+
+results = aio.run(main())
+
+# The timeline, one line per event, in the order the loop produced them.
+def timeline(events) {
+    for event in events {
+        match event {
+            case {"kind": "start", "job": job} {
+                yield f"  start   {job}"
+            }
+            case {"kind": "step", "job": job, "detail": n} {
+                yield f"    {job:<8} step {n}"
+            }
+            case {"kind": "done", "job": job} {
+                yield f"  done    {job}"
+            }
+            case {"kind": "failed" | "skipped" as kind, "job": job, "detail": why} {
+                reason = f" (waiting on {why})" if why != nil else ""
+                yield f"  {kind:<7} {job}{reason}"
+            }
+        }
+    }
+}
+
+print("timeline:")
+for line in timeline(log) {
+    print(line)
+}
+
+finished = sorted([name for name in results if results[name] != nil])
+blocked = sorted([name for name in results if results[name] == nil])
+print()
+print(f"finished: {len(finished)} jobs {finished}")
+print(f"blocked:  {blocked}")
+print(f"work done: {sum([n for n in results.values() if n != nil])} steps")
