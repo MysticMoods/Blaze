@@ -49,10 +49,12 @@ pub(crate) fn is_builtin(name: &str) -> bool {
     BUILTINS.with(|builtins| builtins.contains(name))
 }
 
-/// Iterate over every name the VM defines before running a program.
+/// Iterate over every name the VM defines before running a program -- every
+/// name a program can *write*, that is: one holding a `#` (the name f-strings
+/// call `format` by) is internal, and offering it to an editor would be noise.
 pub(crate) fn for_each_builtin<F: FnMut(&str)>(mut f: F) {
     BUILTINS.with(|builtins| {
-        for b in builtins {
+        for b in builtins.iter().filter(|b| !b.contains('#')) {
             f(b);
         }
     });
@@ -323,10 +325,12 @@ impl Checker<'_> {
                     self.expr(child, span);
                 }
             }
-            Expr::Comprehension { element, value, variable, iterable, condition, .. } => {
+            Expr::Comprehension { element, value, variable, unpack, iterable, condition, .. } => {
                 // The iterable is evaluated before the loop variable exists.
                 self.expr(iterable, span);
-                self.scopes.push(HashSet::from([variable.clone()]));
+                let mut bound = HashSet::from([variable.clone()]);
+                bound.extend(unpack.iter().cloned());
+                self.scopes.push(bound);
                 self.expr(element, span);
                 for part in [value, condition].into_iter().flatten() {
                     self.expr(part, span);
@@ -392,8 +396,9 @@ fn children(e: &Expr) -> Vec<&Expr> {
 /// scope, as a `for` does (`tests/cases/comprehensions.bl` pins this) — so it
 /// is a binding of that scope.
 fn bind_comprehensions(e: &Expr, out: &mut HashSet<String>) {
-    if let Expr::Comprehension { variable, .. } = e {
+    if let Expr::Comprehension { variable, unpack, .. } = e {
         out.insert(variable.clone());
+        out.extend(unpack.iter().cloned());
     }
     for child in children(e) {
         bind_comprehensions(child, out);

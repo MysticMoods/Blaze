@@ -206,6 +206,13 @@ for i in range(10) {
     print(i)
 }
 
+# A loop (or a comprehension) can destructure each element
+prices = {"apple": 3, "fig": 2}
+for name, price in sorted(prices.items()) {
+    print(f"{name:<8}{price:>6.2f}")     # format specs, as in Python
+}
+print([f"{i}:{c!r}" for i, c in enumerate("ab")])   # ["0:\"a\"", "1:\"b\""]
+
 # Membership
 print(2 in [1, 2, 3], "ell" in "hello", "k" not in {"a": 1})
 
@@ -377,11 +384,17 @@ try {
     print("always runs")
 }
 
-# Libraries can signal typed failures
+# Your own error types extend a built-in one, and are caught by either
+class PortError extends ValueError {}
 def parse_port(s) {
     n = int(s)
-    if not (0 < n < 65536) { throw {"kind": "ValueError", "message": "out of range"} }
+    if not (0 < n < 65536) { throw PortError(f"{n} is out of range") }
     return n
+}
+try {
+    parse_port("70000")
+} catch e (ValueError) {
+    print(e.kind, e.message)          # PortError 70000 is out of range
 }
 
 # Modules
@@ -401,7 +414,11 @@ Integer literals accept `0xff`, `0b1010`, `0o17`, and `_` separators; floats acc
 exponents (`1.5e3`, `1e-2`). `assert cond, "message"` and `del d["k"]` are statements.
 
 Strings support escapes (`\n`, `\t`, `\"`, `\\`) and interpolation with `f"..."`;
-inside a hole any expression is allowed, and `{{`/`}}` are literal braces.
+inside a hole any expression is allowed, and `{{`/`}}` are literal braces. A hole
+takes Python's conversions and format specs — `{x!r}`, `{price:>10,.2f}`,
+`{n:#x}`, `{name:{width}}` — and `format(value, spec)` is the same thing as a
+function. Strings are double-quoted and on one line, so a string literal cannot
+appear inside a hole; bind it to a name first.
 
 Closures capture by reference, so `nonlocal` (like `global`) is needed to rebind an
 enclosing variable rather than shadow it.
@@ -758,6 +775,11 @@ Blaze is early and these are real. They are being worked on in roughly this orde
 - **Parameter defaults and class fields must be constants.** Both are evaluated once
   at compile time then deep-copied per use, so a mutable one cannot accumulate.
   Anything depending on runtime state belongs in `init`.
+- **No `lambda`.** Define a function with `def` — nested `def`s are closures, and
+  a function is a value, so `sorted(xs, key=by_price)` reads fine.
+- **A `for` target is flat.** `for k, v in d.items()` and `for (a, b) in pairs`
+  work, in loops and comprehensions; a nested target like `for i, (k, v) in ...`
+  does not parse yet.
 - **No async generators**, and no `async for`/`async with`. A function is a
   generator or a coroutine, not both.
 - **`math` and `range` do not accept arbitrary-precision integers.** `math` is

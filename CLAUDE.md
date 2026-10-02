@@ -306,6 +306,11 @@ indentation, inter-token spacing, blank lines (at most one, never against a
 delimiter), trailing whitespace, and the final newline. Idempotence follows —
 the output's line structure is the input's.
 
+**Indentation counts lines, not delimiters**: a line is indented once for
+each earlier line that still holds an open bracket, so `f([` — two openers, one
+line — indents its contents once, and a line starting with a closer sits where
+the line that opened it did (`])` comes back flush).
+
 For the same reason, **a gap of two or more spaces survives** at a normalized
 width of two. With no terminator, that gap is the only thing separating two
 statements on one line (`global n  n = n + 1`), and collapsing it would leave the
@@ -379,6 +384,10 @@ Four rules:
 4. **`true`, `false`, and `nil` match by identity**, via `MatchOp::Singleton`.
    Python's rule for those three literals, and it matters now that `1 == true`:
    `case true` must still not match `1`.
+
+`as` binds looser than `|`: `case "a" | "b" as k` is `("a" | "b") as k`, as in
+Python's grammar. It used to bind tighter, which made that pattern a hard error
+for binding `k` on one side only.
 
 Divergences from Python, both deliberate: class patterns are **keyword-only**
 (there is no `__match_args__`, so `Point(a, b)` has no field order to bind
@@ -1241,6 +1250,43 @@ compiler cannot see a module-level `def len` — nor one from an earlier REPL
 entry — so the instruction checks at run time that `len` is still the builtin,
 and calls whatever the name is bound to otherwise. Before that, a top-level
 `def len` was silently ignored by direct calls even in a script.
+
+### f-strings, `format`, and loop targets
+
+**A hole is `expression[!conversion][:spec]`.** `split_hole` in the parser
+finds the first `!` (never `!=`) or `:` outside every bracket and string, so
+`{d[1:2]}` and `{a != b}` stay whole. `!r` becomes a call to `repr`, and a spec
+becomes a call to `format` under the name **`fstring#format`** — a `#` starts
+a comment, so no program can spell or shadow it, and a module defining its own
+`format` (csv does) cannot capture its own f-strings. The spec is itself parsed
+as an f-string, which is what makes `{x:{width}}` work. Only the expression part
+is lexed for invalid input: `!` alone is not a token.
+
+[format_spec.rs](john/blaze/src/format_spec.rs) is the mini-language —
+fill/align/sign/`#`/`0`/width/grouping/precision/type — as pure functions over a
+`Value` and its already-rendered text, with its expected strings checked against
+CPython. **Global `format` is Python's `format(value, spec)`** now; it used to be
+the free-function form of `str.format`, which nothing called. The method is
+unaffected, since methods dispatch straight to their implementation.
+
+**`for a, b in xs` is desugared in the parser** into a loop over a hidden
+`for#<offset>` whose body begins `a, b = for#<offset>`, so every later pass sees
+only an ordinary loop and an ordinary destructuring assignment. A comprehension
+has no body to prepend to, so `Expr::Comprehension` grew an `unpack` field, and
+its compiled loop emits the same `Unpack` the assignment does; `variable` holds
+the first name so passes that read only `variable` still see a binding. Targets
+are flat — a nested `(k, v)` inside a target list does not parse.
+
+`Unpack` drains any iterable through `iterable_to_vec` (`a, b = gen()` works) and
+fails as CPython does: `ValueError: too many values to unpack (expected 2)`, and
+`TypeError: cannot unpack non-iterable int object`.
+
+**A user error class needs no `init`.** One whose hierarchy reaches a built-in
+kind takes the built-in constructor — an optional message, and `kind`/`message`
+fields shaped like `ValueError("...")`'s (`seed_error_fields`) — and with no
+`__str__` it prints as its message. A traceback's last line names the kind
+(`PortError: 70000 is out of range`), as Python's does; it said `Error:` for
+everything.
 
 ### Garbage collection
 

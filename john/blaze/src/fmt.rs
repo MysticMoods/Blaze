@@ -194,8 +194,12 @@ fn harvest_comments(gap: &str, items: &mut Vec<Item>) -> usize {
 struct Emitter<'a> {
     out: String,
     newline: &'a str,
-    depth: usize,
+    /// The open delimiters, each with the line it was opened on.
     stack: Vec<Delim>,
+    opened_on: Vec<usize>,
+    /// Counts line breaks written, so an opener knows its line.
+    line: usize,
+
     /// The previous *token*; comments are skipped, since they carry no syntax.
     prev: Option<Token>,
     /// The previous token was a prefix operator (`-x`, `~x`, `*args`), which
@@ -213,13 +217,21 @@ impl<'a> Emitter<'a> {
         Emitter {
             out: String::new(),
             newline,
-            depth: 0,
             stack: Vec::new(),
+            opened_on: Vec::new(),
+            line: 0,
             prev: None,
             prev_prefix: false,
             prev_after_dot: false,
             started: false,
         }
+    }
+
+    /// How many distinct lines, before `line`, hold a delimiter still open.
+    fn levels_below(&self, line: usize) -> usize {
+        let mut lines: Vec<usize> = self.opened_on.iter().copied().filter(|&l| l < line).collect();
+        lines.dedup();
+        lines.len()
     }
 
     /// Whether the previous token ended a value, in context. Only differs from
@@ -249,10 +261,11 @@ impl<'a> Emitter<'a> {
         // block or a literal decides its spacing, and nothing in the token itself
         // records that.
         let mut closed = None;
+        let mut closed_line = None;
         if let Some(t) = &token {
             if is_closer(t) {
                 closed = self.stack.pop();
-                self.depth = self.depth.saturating_sub(1);
+                closed_line = self.opened_on.pop();
             }
         }
 
@@ -261,7 +274,13 @@ impl<'a> Emitter<'a> {
             for _ in 0..breaks {
                 self.out.push_str(self.newline);
             }
-            for _ in 0..self.depth {
+            self.line += 1;
+            // One level per *line* holding an open delimiter, not one per
+            // delimiter: `parse([` opens two on one line, and its contents sit
+            // one level in. A line starting with a closer is indented as the
+            // line that opened it was.
+            let below = closed_line.unwrap_or(usize::MAX);
+            for _ in 0..self.levels_below(below) {
                 self.out.push_str(INDENT);
             }
         } else if self.started {
@@ -292,7 +311,7 @@ impl<'a> Emitter<'a> {
         if let Some(t) = token {
             if let Some(delim) = opener_kind(&t, self.prev.as_ref(), &self.stack) {
                 self.stack.push(delim);
-                self.depth += 1;
+                self.opened_on.push(self.line);
             }
             let after_a_value = self
                 .prev
@@ -621,6 +640,25 @@ mod tests {
         assert_eq!(
             fmt("def f() {\nif x {\nreturn 1\n}\n}"),
             "def f() {\n    if x {\n        return 1\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn several_brackets_opened_on_one_line_indent_once() {
+        // `f([` opens two delimiters but one line: its contents sit one level
+        // in, and `])` closes flush with the line that opened them.
+        assert_eq!(
+            fmt("xs = f([\n1,\n2,\n])"),
+            "xs = f([\n    1,\n    2,\n])\n"
+        );
+        assert_eq!(
+            fmt("def g() {\nh.append({\n\"k\": 1,\n})\n}"),
+            "def g() {\n    h.append({\n        \"k\": 1,\n    })\n}\n"
+        );
+        // Opened on different lines, they still nest a level each.
+        assert_eq!(
+            fmt("f(\na[\n1\n]\n)"),
+            "f(\n    a[\n        1\n    ]\n)\n"
         );
     }
 

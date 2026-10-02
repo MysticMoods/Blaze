@@ -2628,27 +2628,33 @@ impl VM {
                         }
                         Instruction::Unpack(count) => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
-                            let items = match sequence_items(&value) {
-                                Some(items) => items,
-                                None => match &value {
-                                    Value::Str(s) => {
-                                        s.chars().map(|c| Value::Str(c.to_string())).collect()
-                                    }
-                                    other => {
-                                        return Err(format!(
-                                            "Cannot unpack {} into {} targets",
-                                            type_name(other),
-                                            count
-                                        ))
-                                    }
-                                },
+                            // Any iterable, as in Python: `a, b = gen()` drains
+                            // the generator. A non-iterable is a `TypeError`.
+                            let items = match self.iterable_to_vec(&value) {
+                                Ok(items) => items,
+                                Err(e) if e.contains("is not iterable") => {
+                                    let message = format!(
+                                        "cannot unpack non-iterable {} object",
+                                        type_name(&value)
+                                    );
+                                    self.pending_error = Some(typed_error("TypeError", &message));
+                                    return Err(message);
+                                }
+                                Err(e) => return Err(e),
                             };
+                            // A wrong count is a `ValueError`, with CPython's words.
                             if items.len() != count {
-                                return Err(format!(
-                                    "Cannot unpack {} value(s) into {} target(s)",
-                                    items.len(),
-                                    count
-                                ));
+                                let message = if items.len() > count {
+                                    format!("too many values to unpack (expected {})", count)
+                                } else {
+                                    format!(
+                                        "not enough values to unpack (expected {}, got {})",
+                                        count,
+                                        items.len()
+                                    )
+                                };
+                                self.pending_error = Some(typed_error("ValueError", &message));
+                                return Err(message);
                             }
                             // Pushed in order, so the reverse-order stores that
                             // follow bind left to right.
@@ -2962,7 +2968,18 @@ impl VM {
                             }
                             trace.push_str(&line_info_str);
                         }
-                        trace.push_str(&format!("Error: {}", err_msg));
+                        // Python's last line: the kind, then the message.
+                        let kind = match &self.pending_error {
+                            Some(thrown) => error_lineage_of(self, thrown).into_iter().next(),
+                            None => match make_error_value(&err_msg) {
+                                Value::Object(_, fields) => match fields.borrow().get(&Key::from("kind")) {
+                                    Some(Value::Str(kind)) => Some(kind.clone()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            },
+                        };
+                        trace.push_str(&format!("{}: {}", kind.as_deref().unwrap_or("Error"), err_msg));
                         return Err(trace);
                     }
                 }
@@ -4114,6 +4131,9 @@ impl VM {
         let (name, obj_ref) = (name.clone(), obj_ref.clone());
         self.stack.push(obj);
         let Some((init_name, start_pc)) = self.find_method(&name, "init") else {
+            if self.seed_error_fields(&obj_ref_value(&name, &obj_ref), &args)? {
+                return Ok(None);
+            }
             if !args.is_empty() {
                 return Err(format!(
                     "{}() takes no arguments: the class defines no init",
@@ -4141,6 +4161,38 @@ impl VM {
             discard_return: true,
         });
         Ok(Some(start_pc))
+    }
+
+    /// Give an instance of a user error class -- one whose hierarchy reaches a
+    /// built-in kind, as in `class CalcError extends ValueError {}` -- the
+    /// constructor the built-in kinds have, when it defines no `init` of its
+    /// own: an optional message, and `kind` and `message` fields shaped as
+    /// `ValueError("...")` builds them. Python's subclass inherits `__init__`
+    /// the same way; without this, `CalcError("bad")` was refused for taking
+    /// an argument. Answers whether the class was such an error.
+    fn seed_error_fields(&mut self, obj: &Value, args: &[Value]) -> Result<bool, String> {
+        let Value::Object(class_name, fields) = obj else {
+            return Ok(false);
+        };
+        if !error_lineage_of(self, obj).iter().any(|kind| kind == "Error") {
+            return Ok(false);
+        }
+        let message = match args {
+            [] => class_name.to_string(),
+            [Value::Str(text)] => text.clone(),
+            [other] => self.render(other, false)?,
+            _ => {
+                return Err(format!(
+                    "{}() takes at most one argument, the message ({} given)",
+                    class_name,
+                    args.len()
+                ))
+            }
+        };
+        let mut fields = fields.borrow_mut();
+        fields.insert(Key::from("kind"), Value::Str(class_name.to_string()));
+        fields.insert(Key::from("message"), Value::Str(message));
+        Ok(true)
     }
 
     /// Instantiate a class and run its `init`, returning the object.
@@ -4172,6 +4224,7 @@ impl VM {
             );
             // `init`'s own return value is discarded; the object is the result.
             self.call_blaze(&receiver, args, kw)?;
+        } else if self.seed_error_fields(&obj, &args)? {
         } else if !args.is_empty() {
             return Err(format!(
                 "{}() takes no arguments: the class defines no init",
@@ -5436,6 +5489,11 @@ fn builtin_method_for(receiver: &Value, prop: &str) -> Option<&'static str> {
 /// `make_error_value` guesses the kind from the message shape, which is all it
 /// can do for an internal failure; a program that writes `ValueError("...")` has
 /// said which it means.
+/// An object value from its parts, for the helpers that take one whole.
+fn obj_ref_value(name: &Rc<str>, fields: &Rc<RefCell<HashMap<Key, Value>>>) -> Value {
+    Value::Object(Rc::clone(name), Rc::clone(fields))
+}
+
 pub(crate) fn typed_error(kind: &str, message: &str) -> Value {
     let mut fields = HashMap::new();
     fields.insert(Key::from("kind"), Value::Str(kind.to_string()));

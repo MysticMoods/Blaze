@@ -34,6 +34,45 @@ fn int_literal(text: &str) -> Expr {
 /// `{{` and `}}` are literal braces. Each hole is lexed and parsed as a full
 /// expression, which is why this runs at parse time rather than during parser
 /// construction.
+/// Split an f-string hole into its expression, `!` conversion, and `:` spec.
+///
+/// Only a `!` or `:` outside every bracket and string counts, so `{d[1:2]}`,
+/// `{f(a, {1: 2})}`, and `{a != b}` are expressions whole; `!=` is never a
+/// conversion.
+fn split_hole(source: &str) -> (&str, Option<&str>, Option<&str>) {
+    let bytes = source.as_bytes();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            match b {
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b'!' if depth == 0 && bytes.get(i + 1) != Some(&b'=') => {
+                    let rest = &source[i + 1..];
+                    return match rest.split_once(':') {
+                        Some((conversion, spec)) => (&source[..i], Some(conversion), Some(spec)),
+                        None => (&source[..i], Some(rest), None),
+                    };
+                }
+                b':' if depth == 0 => return (&source[..i], None, Some(&source[i + 1..])),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    (source, None, None)
+}
+
 fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, Simple<Token>> {
     use chumsky::Stream;
     use logos::Logos;
@@ -90,16 +129,23 @@ fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, 
                     parts.push(Expr::String(std::mem::take(&mut literal)));
                 }
 
-                if !crate::lexer::invalid_spans(&source).is_empty() {
+                // `{value!r:>10}`: the expression, then an optional
+                // conversion, then an optional format spec, as in Python.
+                // Only the expression is lexed: `!` and a spec are not tokens.
+                let (expression, conversion, spec) = split_hole(&source);
+                if expression.trim().is_empty() {
+                    return Err(Simple::custom(span, "empty expression in interpolated string"));
+                }
+                if !crate::lexer::invalid_spans(expression).is_empty() {
                     return Err(Simple::custom(
                         span,
                         format!("invalid input in interpolated string: {{{}}}", source.trim()),
                     ));
                 }
-                let tokens = Token::lexer(&source)
+                let tokens = Token::lexer(expression)
                     .spanned()
                     .filter_map(|(t, s)| t.ok().map(|tok| (tok, s)));
-                let stream = Stream::from_iter(source.len()..source.len(), tokens);
+                let stream = Stream::from_iter(expression.len()..expression.len(), tokens);
                 let parsed = expression_parser()
                     .then_ignore(end())
                     .parse(stream)
@@ -109,12 +155,31 @@ fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, 
                             format!("invalid expression in interpolated string: {{{}}}", source.trim()),
                         )
                     })?;
-
-                // Interpolation always stringifies, so `f"{1}"` is "1".
-                parts.push(Expr::Call {
-                    callee: Box::new(Expr::Variable("str".to_string())),
-                    arguments: vec![parsed],
+                let call = |name: &str, arguments: Vec<Expr>| Expr::Call {
+                    callee: Box::new(Expr::Variable(name.to_string())),
+                    arguments,
                     keywords: Vec::new(),
+                };
+                let converted = match conversion.map(str::trim) {
+                    None => parsed,
+                    Some("r") | Some("a") => call("repr", vec![parsed]),
+                    Some("s") => call("str", vec![parsed]),
+                    Some(other) => {
+                        return Err(Simple::custom(
+                            span,
+                            format!("unknown conversion '!{}' in interpolated string (use !r or !s)", other),
+                        ))
+                    }
+                };
+                parts.push(match spec {
+                    // The spec is itself interpolated, so `{x:{width}}` works.
+                    Some(spec) => call(
+                        crate::callbacks::FSTRING_FORMAT,
+                        vec![converted, build_interpolation(spec, span.clone())?],
+                    ),
+                    // Interpolation always stringifies, so `f"{1}"` is "1".
+                    None if conversion.is_some() => converted,
+                    None => call("str", vec![converted]),
                 });
             }
             _ => literal.push(c),
@@ -136,6 +201,19 @@ fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, 
         .unwrap_or_else(|| Expr::String(String::new())))
 }
 
+/// The target of a `for`: one name, or several to destructure each element
+/// into -- `for k, v in d.items()`, optionally parenthesised as
+/// `for (k, v) in ...`, as Python allows.
+fn loop_targets() -> impl Parser<Token, Vec<String>, Error = Simple<Token>> + Clone {
+    let names = select! { Token::Identifier(s) => s }
+        .separated_by(just(Token::Comma))
+        .at_least(1);
+    names
+        .clone()
+        .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+        .or(names)
+}
+
 /// The expression grammar, standalone so that string interpolation can re-parse
 /// the contents of `{...}` holes without going through `statement_parser`.
 pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + Clone {
@@ -154,7 +232,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         // The `for x in it [if cond]` tail shared by all three comprehension
         // forms. Parsed as a unit so each literal only has to try it once.
         let comp_clause = just(Token::KwFor)
-            .ignore_then(select! { Token::Identifier(s) => s })
+            .ignore_then(loop_targets())
             .then_ignore(just(Token::KwIn))
             .then(expr.clone())
             .then(just(Token::KwIf).ignore_then(expr.clone()).or_not())
@@ -165,11 +243,12 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         let list_expr = expr
             .clone()
             .then(comp_clause.clone())
-            .map(|(element, ((variable, iterable), condition))| Expr::Comprehension {
+            .map(|(element, ((targets, iterable), condition))| Expr::Comprehension {
                 kind: crate::ast::CompKind::List,
                 element: Box::new(element),
                 value: None,
-                variable,
+                variable: targets[0].clone(),
+                unpack: if targets.len() > 1 { targets } else { Vec::new() },
                 iterable: Box::new(iterable),
                 condition: condition.map(Box::new),
             })
@@ -185,11 +264,12 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .then_ignore(just(Token::Colon))
             .then(expr.clone())
             .then(comp_clause.clone())
-            .map(|((key, val), ((variable, iterable), condition))| Expr::Comprehension {
+            .map(|((key, val), ((targets, iterable), condition))| Expr::Comprehension {
                 kind: crate::ast::CompKind::Dict,
                 element: Box::new(key),
                 value: Some(Box::new(val)),
-                variable,
+                variable: targets[0].clone(),
+                unpack: if targets.len() > 1 { targets } else { Vec::new() },
                 iterable: Box::new(iterable),
                 condition: condition.map(Box::new),
             });
@@ -197,11 +277,12 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         let set_comp = expr
             .clone()
             .then(comp_clause.clone())
-            .map(|(element, ((variable, iterable), condition))| Expr::Comprehension {
+            .map(|(element, ((targets, iterable), condition))| Expr::Comprehension {
                 kind: crate::ast::CompKind::Set,
                 element: Box::new(element),
                 value: None,
-                variable,
+                variable: targets[0].clone(),
+                unpack: if targets.len() > 1 { targets } else { Vec::new() },
                 iterable: Box::new(iterable),
                 condition: condition.map(Box::new),
             });
@@ -790,12 +871,36 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .then(block_body.clone())
             .map(|(condition, body)| StatementNode::WhileBlock { condition, body });
 
-        let for_block = just(Token::KwFor).ignore_then(select! { Token::Identifier(s) => s })
+        // `for a, b in xs { .. }` is desugared here, into a loop over one
+        // hidden variable whose body starts `a, b = hidden` -- so every later
+        // pass sees only constructs it already handles, and the destructuring
+        // has the assignment's semantics exactly (a wrong length raises). The
+        // hidden name holds a `#`, which no source can spell, and the loop's
+        // offset, so nested loops cannot collide.
+        let for_block = just(Token::KwFor)
+            .ignore_then(loop_targets())
             .then_ignore(just(Token::KwIn))
             .then(expr.clone())
             .then_ignore(just(Token::Colon).or_not())
             .then(block_body.clone())
-            .map(|((loop_variable, iterable), body)| StatementNode::ForBlock { loop_variable, iterable, body });
+            .map_with_span(|((targets, iterable), body), span: std::ops::Range<usize>| {
+                if targets.len() == 1 {
+                    let loop_variable = targets.into_iter().next().expect("at least one");
+                    return StatementNode::ForBlock { loop_variable, iterable, body };
+                }
+                let hidden = format!("for#{}", span.start);
+                let mut unpacked = Vec::with_capacity(body.len() + 1);
+                unpacked.push(Statement {
+                    node: StatementNode::Assignment {
+                        types: vec![None; targets.len()],
+                        names: targets,
+                        values: vec![Expr::Variable(hidden.clone())],
+                    },
+                    span: span.clone(),
+                });
+                unpacked.extend(body);
+                StatementNode::ForBlock { loop_variable: hidden, iterable, body: unpacked }
+            });
 
         let with_block = just(Token::KwWith)
             .ignore_then(expr.clone())
@@ -1032,10 +1137,20 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                 .or(name)
                 .boxed();
 
-            // `as` binds tighter than `|`, so `a | b as x` is `a | (b as x)` —
-            // matching Python.
-            let with_as = atom
-                .clone()
+            // `as` binds *looser* than `|`, so `a | b as x` is `(a | b) as x`
+            // and `x` is bound whichever alternative matched -- Python's
+            // grammar (`as_pattern: or_pattern 'as' NAME`). It used to bind
+            // tighter, which made that pattern a hard error for binding `x`
+            // on one side only. Parentheses still scope it: `(a as x) | b`.
+            atom.separated_by(just(Token::Pipe))
+                .at_least(1)
+                .map(|mut alts| {
+                    if alts.len() == 1 {
+                        alts.pop().unwrap()
+                    } else {
+                        Pattern::Or(alts)
+                    }
+                })
                 .then(
                     just(Token::KwAs)
                         .ignore_then(select! { Token::Identifier(s) => s })
@@ -1044,17 +1159,6 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                 .map(|(p, name)| match name {
                     Some(n) => Pattern::As(Box::new(p), n),
                     None => p,
-                });
-
-            with_as
-                .separated_by(just(Token::Pipe))
-                .at_least(1)
-                .map(|mut alts| {
-                    if alts.len() == 1 {
-                        alts.pop().unwrap()
-                    } else {
-                        Pattern::Or(alts)
-                    }
                 })
         })
         .boxed();

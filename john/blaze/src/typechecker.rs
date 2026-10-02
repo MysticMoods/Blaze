@@ -1537,11 +1537,18 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                 other => other,
             }
         }
-        Expr::Comprehension { kind, element, value, iterable, condition, variable } => {
+        Expr::Comprehension { kind, element, value, iterable, condition, variable, unpack } => {
             // The loop variable is in scope for the element and the condition.
             let seq = infer(iterable, env, out);
             let mut inner = env.clone();
-            inner.set(variable, element_of(&seq));
+            if unpack.is_empty() {
+                inner.set(variable, element_of(&seq));
+            } else {
+                // What each destructured part holds is not tracked.
+                for name in unpack {
+                    inner.set(name, T::Any);
+                }
+            }
             if let Some(c) = condition {
                 infer(c, &inner, out);
             }

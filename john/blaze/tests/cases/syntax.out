@@ -26,5 +26,5 @@ unpack range: 0 1
 unpack return: 7 8
 swap by values: 2 1
 swap by list: 1 2
-caught: Cannot unpack 3 value(s) into 2 target(s)
-caught: Cannot unpack int into 2 targets
+caught: too many values to unpack (expected 2)
+caught: cannot unpack non-iterable int object

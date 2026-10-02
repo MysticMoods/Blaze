@@ -1,0 +1,22 @@
+# `as` applies to a whole or-pattern, as in Python: `a | b as x` is
+# `(a | b) as x`, so `x` is bound whichever alternative matched. Parentheses
+# still narrow it. Checked line for line against CPython.
+def classify(v) {
+    match v {
+        case "failed" | "skipped" as kind {
+            return "bad:" + kind
+        }
+        case 1 | 2 | 3 as small {
+            return "small:" + str(small)
+        }
+        case [x, y] | (x, y, _) as pair {
+            return "pair:" + str(x) + str(y) + ":" + str(len(pair))
+        }
+        case _ {
+            return "other"
+        }
+    }
+}
+for v in ["failed", "skipped", 2, [7, 8], (4, 5, 6), {"k": 1}, "x"] {
+    print(classify(v))
+}

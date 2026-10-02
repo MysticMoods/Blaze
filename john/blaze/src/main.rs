@@ -14,6 +14,7 @@ mod lang;
 mod names;
 mod resolver;
 mod fxhash;
+mod format_spec;
 mod instructions;
 mod vm;
 mod stdlib;

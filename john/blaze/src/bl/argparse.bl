@@ -29,25 +29,25 @@ class Parser {
     # `--out FILE`. `kind` is "string", "int", or "float"; `choices` restricts it.
     def add_option(self, name, short=nil, default=nil, kind="string", help="", choices=nil, required=false) {
         self.options.append({
-                "name": name,
-                "short": short,
-                "default": default,
-                "kind": kind,
-                "help": help,
-                "choices": choices,
-                "required": required,
-            })
+            "name": name,
+            "short": short,
+            "default": default,
+            "kind": kind,
+            "help": help,
+            "choices": choices,
+            "required": required,
+        })
         return self
     }
 
     def add_positional(self, name, kind="string", help="", default=nil, required=true) {
         self.positionals.append({
-                "name": name,
-                "kind": kind,
-                "help": help,
-                "default": default,
-                "required": required,
-            })
+            "name": name,
+            "kind": kind,
+            "help": help,
+            "default": default,
+            "required": required,
+        })
         return self
     }
 

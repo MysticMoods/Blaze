@@ -525,6 +525,56 @@ pub static SET: NativeVmDef = NativeVmDef {
     },
 };
 
+/// `dict()`, `dict(mapping)` (a shallow copy), or `dict(pairs)` from any
+/// iterable of two-element sequences -- `dict(zip(keys, values))` above all.
+/// Positional only: a plain `NativeVmDef` cannot collect arbitrary keywords.
+pub static DICT: NativeVmDef = NativeVmDef {
+    name: "dict",
+    params: &["iterable"],
+    func: |vm, args| {
+        let mut out = std::collections::HashMap::new();
+        match optional(&args[0]) {
+            None => {}
+            Some(Value::Dict(source)) => {
+                out.extend(source.borrow().iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            Some(source) => {
+                for (position, item) in items_of(vm, source, "dict")?.into_iter().enumerate() {
+                    // A `TypeError` and a `ValueError`, as CPython raises --
+                    // typed explicitly, since neither message is one the
+                    // VM's classifier would recognise.
+                    let fail = |vm: &mut VM, kind: &str, message: String| {
+                        vm.pending_error = Some(crate::vm::typed_error(kind, &message));
+                        Err(message)
+                    };
+                    let pair = match &item {
+                        Value::Tuple(items) => items.clone(),
+                        Value::List(items) => items.borrow().clone(),
+                        other => {
+                            let message = format!(
+                                "cannot convert dictionary update sequence element #{} ({}) to a sequence",
+                                position,
+                                type_name(other)
+                            );
+                            return fail(vm, "TypeError", message);
+                        }
+                    };
+                    let length = pair.len();
+                    let Ok([key, value]) = <[Value; 2]>::try_from(pair) else {
+                        let message = format!(
+                            "dictionary update sequence element #{} has length {}; 2 is required",
+                            position, length
+                        );
+                        return fail(vm, "ValueError", message);
+                    };
+                    out.insert(crate::instructions::Key::from_owned(key)?, value);
+                }
+            }
+        }
+        Ok(Value::new_dict(out))
+    },
+};
+
 pub static SUM: NativeVmDef = NativeVmDef {
     name: "sum",
     params: &["iterable", "start"],
@@ -639,6 +689,33 @@ pub static PRINT: NativeVmDef = NativeVmDef {
     },
 };
 
+/// `format(value, spec)`: Python's builtin, and what an f-string hole with a
+/// `:spec` compiles to. The free-function form of `str.format` used to hold
+/// this name; `"{}".format(x)` is unaffected, since methods dispatch directly.
+pub static FORMAT: NativeVmDef = NativeVmDef {
+    name: "format",
+    params: &["value", "spec"],
+    func: |vm, args| {
+        let spec = match &args[1] {
+            Value::Nil => String::new(),
+            Value::Str(spec) => spec.clone(),
+            other => {
+                return Err(format!(
+                    "format() argument 2 must be str, not {}",
+                    type_name(other)
+                ))
+            }
+        };
+        let text = vm.render(&args[0], false)?;
+        crate::format_spec::format_value_with(&args[0], &spec, &text).map(Value::Str)
+    },
+};
+
+/// The name an f-string's formatted hole calls. It holds a `#`, which starts
+/// a comment, so no program can spell -- or shadow -- it: a module defining
+/// its own `format` (csv does) must not capture the f-strings inside it.
+pub const FSTRING_FORMAT: &str = "fstring#format";
+
 /// `repr(x)`: the form a value takes inside a collection -- strings quoted,
 /// an object's `__repr__` preferred -- which is also what the REPL echoes.
 pub static REPR: NativeVmDef = NativeVmDef {
@@ -714,10 +791,11 @@ pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
     for def in [
         &SORTED, &MIN, &MAX, &MAP, &FILTER, &REDUCE, &ANY, &ALL, &ENUMERATE, &ZIP, &SORT,
         &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR, &APPLY, &GETATTR,
-        &HASATTR, &SETATTR, &REPR,
+        &HASATTR, &SETATTR, &REPR, &DICT, &FORMAT,
     ] {
         globals.insert(def.name.to_string(), Value::NativeVm(def, None));
     }
+    globals.insert(FSTRING_FORMAT.to_string(), Value::NativeVm(&FORMAT, None));
 }
 
 #[cfg(test)]

@@ -1814,7 +1814,7 @@ pub fn compile_expr(
             program.push(Instruction::MakeSet(items.len()));
             spans.push(current_span.clone());
         }
-        Expr::Comprehension { kind, element, value, variable, iterable, condition } => {
+        Expr::Comprehension { kind, element, value, variable, unpack, iterable, condition } => {
             // Emitted using the same iterator protocol (`GetIter` + `ForIter`)
             // that `for` loops use, so comprehensions work over generators, sets,
             // dicts, ranges, and any iterable object.
@@ -1841,7 +1841,15 @@ pub fn compile_expr(
             emit!(iter_obj.load());
             let for_iter_idx = program.len();
             emit!(Instruction::ForIter(0));
-            emit!(scope.store(variable));
+            if unpack.is_empty() {
+                emit!(scope.store(variable));
+            } else {
+                // `for a, b in pairs`: exactly what `a, b = item` compiles to.
+                emit!(Instruction::Unpack(unpack.len()));
+                for name in unpack.iter().rev() {
+                    emit!(scope.store(name));
+                }
+            }
 
             // A failed condition skips straight to the next iteration, so the
             // element expression is never evaluated for it.

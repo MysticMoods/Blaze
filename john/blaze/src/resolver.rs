@@ -282,8 +282,9 @@ fn collect_comp_vars(expr: &Expr, out: &mut Vec<String>) {
 }
 
 fn collect_comp_vars_inner(expr: &Expr, out: &mut Vec<String>) {
-    if let Expr::Comprehension { variable, element, value, iterable, condition, .. } = expr {
+    if let Expr::Comprehension { variable, unpack, element, value, iterable, condition, .. } = expr {
         out.push(variable.clone());
+        out.extend(unpack.iter().cloned());
         collect_comp_vars_inner(element, out);
         if let Some(v) = value {
             collect_comp_vars_inner(v, out);
@@ -686,6 +687,7 @@ mod tests {
             element: Box::new(Expr::Variable(var.to_string())),
             value: None,
             variable: var.to_string(),
+            unpack: Vec::new(),
             iterable: Box::new(Expr::Variable("xs".to_string())),
             condition: None,
         }

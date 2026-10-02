@@ -1,0 +1,63 @@
+# `for a, b in ...` destructures each element, in loops and comprehensions,
+# at module level and inside functions. Checked against a CPython twin.
+prices = {"apple": 3, "pear": 5, "fig": 2}
+for name, price in sorted(prices.items()) {
+    print(name, price)
+}
+for i, word in enumerate(["x", "y"]) {
+    print(i, word)
+}
+for (a, b) in [(1, 2), (3, 4)] {
+    print(a + b)
+}
+for i, row in enumerate([[1, 2], [3, 4]]) {
+    for j, cell in enumerate(row) {
+        if cell == 2 {
+            continue
+        }
+        if cell == 4 {
+            break
+        }
+        print(i, j, cell)
+    }
+}
+print(a, b, i)
+
+def pairs_total(pairs) {
+    total = 0
+    for x, y, z in pairs {
+        total += x * y + z
+    }
+    return total
+}
+print(pairs_total([(1, 2, 3), (4, 5, 6)]))
+
+print([k + "=" + str(v) for k, v in sorted(prices.items())])
+print({v: k for k, v in prices.items()} == {3: "apple", 5: "pear", 2: "fig"})
+print(sorted({x * y for x, y in zip([1, 2, 3], [4, 5, 6])}))
+print([n for n, p in enumerate([5, 6, 7]) if p > 5])
+
+def inside() {
+    return [str(i) + ":" + c for i, c in enumerate("ab")]
+}
+print(inside())
+
+def adders() {
+    fs = []
+    for name, step in [("one", 1), ("two", 2)] {
+        def add(n) {
+            return n + step
+        }
+        fs.append(add)
+    }
+    return fs
+}
+print([f(10) for f in adders()])
+
+try {
+    for x, y in [(1, 2), (1, 2, 3)] {
+        print("ok", x, y)
+    }
+} catch e (ValueError) {
+    print("ValueError")
+}

@@ -1128,7 +1128,15 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
             };
             match obj(v, nested)? {
                 Some(rendered) => rendered,
-                None => format!("<object {}>", n),
+                // A user error class with no `__str__` prints its message, as
+                // a built-in kind does and as Python's `str(e)` does.
+                None => {
+                    let fields = fields.borrow();
+                    match (fields.get(&Key::from("kind")), fields.get(&Key::from("message"))) {
+                        (Some(Value::Str(_)), Some(Value::Str(message))) => message.clone(),
+                        _ => format!("<object {}>", n),
+                    }
+                }
             }
         }
         Value::BoundMethod(b) => format!("<method {}.{}>", b.class, b.method),

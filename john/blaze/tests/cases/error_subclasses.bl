@@ -1,0 +1,50 @@
+# A class extending a built-in error kind, with no `init` of its own, takes
+# the built-in kinds' constructor: an optional message. It is caught by its
+# own type and by every ancestor, and prints as its message. Also `dict()`.
+# Checked line for line against a CPython twin.
+class AppError extends ValueError {
+}
+class ParseError extends AppError {
+}
+class WithInit extends KeyError {
+    def init(self, key) {
+        self.key = key
+        self.message = f"missing {key}"
+    }
+}
+
+for make in [AppError, ParseError] {
+    try {
+        throw make("went wrong")
+    } catch e (ValueError) {
+        print("caught by ancestor:", e.message, str(e))
+    }
+}
+try {
+    throw ParseError("line 3")
+} catch e (KeyError) {
+    print("wrong clause")
+} catch e (AppError) {
+    print("caught by parent:", e)
+}
+try {
+    throw WithInit("id")
+} catch e (LookupError) {
+    print("own init:", e.key, e.message)
+}
+print(str(AppError(7)))
+
+print(dict())
+print(dict([("a", 1), ("b", 2)]))
+print(dict(zip(["x", "y"], [10, 20])))
+original = {"k": [1]}
+copy = dict(original)
+copy["k2"] = 2
+print(original, copy, copy["k"] is original["k"])
+try {
+    dict([1, 2])
+} catch e (TypeError) {
+    print("TypeError")
+} catch e {
+    print("other", e.kind)
+}

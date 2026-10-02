@@ -1,0 +1,10 @@
+caught by ancestor: went wrong went wrong
+caught by ancestor: went wrong went wrong
+caught by parent: line 3
+own init: id missing id
+7
+{}
+{"a": 1, "b": 2}
+{"x": 10, "y": 20}
+{"k": [1]} {"k": [1], "k2": 2} true
+TypeError

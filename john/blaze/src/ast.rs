@@ -276,6 +276,11 @@ pub enum Expr {
         /// Present only for a dict comprehension.
         value: Option<Box<Expr>>,
         variable: String,
+        /// `for a, b in pairs`: the names each element is destructured into,
+        /// in order. Empty for a single loop variable. When present,
+        /// `variable` is the first of them, so a pass that only reads
+        /// `variable` still sees a name the comprehension binds.
+        unpack: Vec<String>,
         iterable: Box<Expr>,
         condition: Option<Box<Expr>>,
     },
