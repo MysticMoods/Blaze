@@ -446,12 +446,12 @@ pub fn compile_to_bytecode(program: Program, offset: usize) -> CompiledProgram {
 
         classes.insert(
             c.name.clone(),
-            Value::Class(
-                c.name.clone(),
-                c.extends.clone(),
+            Value::Class(std::rc::Rc::new(crate::instructions::ClassValue {
+                name: c.name.clone(),
+                extends: c.extends.clone(),
                 methods,
-                std::rc::Rc::new(fields),
-            ),
+                fields: std::rc::Rc::new(fields),
+            })),
         );
     }
 
@@ -587,8 +587,8 @@ pub fn optimize_bytecode(
     }
     
     for (_, class_val) in classes.iter_mut() {
-        if let Value::Class(_, _, methods, _) = class_val {
-            for (_, start_pc) in methods.iter_mut() {
+        if let Value::Class(class) = class_val {
+            for (_, start_pc) in std::rc::Rc::make_mut(class).methods.iter_mut() {
                 if let Some(&new_pc) = index_map.get(start_pc) {
                     *start_pc = new_pc + offset;
                 }

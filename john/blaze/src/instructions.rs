@@ -421,7 +421,9 @@ pub enum Value {
     /// from, and the method name. The two class names differ under `super`, and
     /// keeping the actual one is what preserves virtual dispatch: a method
     /// inherited from a base still sees overrides when it calls back on `self`.
-    BoundMethod(Rc<RefCell<HashMap<Key, Value>>>, String, String, String),
+    /// A method bound to its receiver; see `BoundMethodValue`. Behind an `Rc`
+    /// for the same reason as `Class`.
+    BoundMethod(Rc<BoundMethodValue>),
     /// A builtin function with its receiver already bound, so `xs.append(1)`
     /// dispatches to the same implementation as `append(xs, 1)`.
     BoundNative(Rc<Value>, &'static str, fn(Vec<Value>) -> Result<Value, String>),
@@ -431,14 +433,18 @@ pub enum Value {
     Closure(Rc<ClosureData>),
     /// Name, base classes in declaration order, methods, and constant field
     /// initializers copied into each new instance before `init` runs.
-    Class(String, Vec<String>, HashMap<String, usize>, Rc<Vec<(String, Value)>>),
+    /// Behind an `Rc` to keep `Value` small: every stack slot is as large as
+    /// the largest variant, and inline this one made `Value` 104 bytes.
+    Class(Rc<ClassValue>),
     NativeFunction(fn(Vec<Value>) -> Result<Value, String>),
     /// A `@classmethod` with its class bound: the class value becomes the first
     /// argument, the way a `BoundMethod` supplies the instance. Carries the class
     /// name rather than the class value, which is looked up when called — a class
     /// lives in globals for the whole run, so the indirection costs nothing and
     /// keeps this variant cheap to clone.
-    BoundClassMethod(String, String),
+    /// A classmethod bound to the class it was reached through: the class's
+    /// name and the method's mangled name. Behind an `Rc` to keep `Value` small.
+    BoundClassMethod(Rc<(String, String)>),
     /// A reference to a Blaze-defined function, by the name it is registered
     /// under (`"f"`, or `"Class.method"`).
     ///
@@ -480,6 +486,42 @@ pub enum Value {
 /// frame that has been lifted off the frame stack, which is the whole trick — the
 /// VM already stores locals in a heap-allocated frame, so suspending one costs a
 /// move rather than a copy of a machine stack.
+/// A method bound to its receiver: the receiver's fields, its actual class
+/// (so `self` stays virtual), the class the method was found on, and the
+/// method's name.
+#[derive(Debug, Clone)]
+pub struct BoundMethodValue {
+    pub fields: Rc<RefCell<HashMap<Key, Value>>>,
+    pub class: String,
+    pub owner: String,
+    pub method: String,
+}
+
+impl Value {
+    pub fn bound_method(
+        fields: Rc<RefCell<HashMap<Key, Value>>>,
+        class: String,
+        owner: String,
+        method: String,
+    ) -> Value {
+        Value::BoundMethod(Rc::new(BoundMethodValue { fields, class, owner, method }))
+    }
+
+    pub fn bound_class_method(class: String, mangled: String) -> Value {
+        Value::BoundClassMethod(Rc::new((class, mangled)))
+    }
+}
+
+/// A class as a value: its name, its bases as written, its methods' start
+/// addresses, and its constant field defaults.
+#[derive(Debug, Clone)]
+pub struct ClassValue {
+    pub name: String,
+    pub extends: Vec<String>,
+    pub methods: HashMap<String, usize>,
+    pub fields: Rc<Vec<(String, Value)>>,
+}
+
 pub struct GenState {
     /// `None` once the body has returned. A finished generator is inert, not an
     /// error, so it can be iterated again and simply yield nothing.
@@ -1007,17 +1049,17 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
                 None => format!("<object {}>", n),
             }
         }
-        Value::BoundMethod(_, c, _, m) => format!("<method {}.{}>", c, m),
+        Value::BoundMethod(b) => format!("<method {}.{}>", b.class, b.method),
         Value::BoundNative(_, n, _) => format!("<method {}>", n),
         Value::Closure(c) => format!("<closure {}>", c.function),
-        Value::Class(n, ..) => format!("<class {}>", n),
+        Value::Class(c) => format!("<class {}>", c.name),
         Value::NativeFunction(_) => "<native fn>".to_string(),
         Value::NativeVm(d, recv) => match recv {
             Some(_) => format!("<method {}>", d.name),
             None => format!("<native fn {}>", d.name),
         },
         Value::Function(name) => format!("<function {}>", name),
-        Value::BoundClassMethod(_, mangled) => format!("<classmethod {}>", mangled),
+        Value::BoundClassMethod(b) => format!("<classmethod {}>", b.1),
         // Deliberately opaque: rendering either would have to consume it.
         Value::Iterator(_) => "<iterator>".to_string(),
         Value::Generator(_) => "<generator>".to_string(),
@@ -1250,13 +1292,13 @@ impl PartialEq for Value {
             // A class is its name: names are unique in a VM, since an imported
             // module's classes are namespaced. With no arm here, `A == A` was
             // false — and so was `A is A`, which falls through to this.
-            (Value::Class(a, ..), Value::Class(b, ..)) => a == b,
+            (Value::Class(a), Value::Class(b)) => a.name == b.name,
             // Two references to the same function are equal. This held for free
             // while a function *was* its name as a string; separating the types
             // means saying so.
             (Value::Function(a), Value::Function(b)) => a == b,
-            (Value::BoundClassMethod(c1, m1), Value::BoundClassMethod(c2, m2)) => {
-                c1 == c2 && m1 == m2
+            (Value::BoundClassMethod(a), Value::BoundClassMethod(b)) => {
+                a == b
             }
             // Identity for the rest: a closure, generator, or iterator has state,
             // and no structural comparison of it would be meaningful.
@@ -1285,14 +1327,14 @@ impl std::fmt::Debug for Value {
             Value::Range(a, b, c) => write!(f, "range({}, {}, {})", a, b, c),
             Value::Dict(d) => write!(f, "{:?}", d.borrow()),
             Value::Object(n, _) => write!(f, "<object {}>", n),
-            Value::BoundMethod(_, c, _, m) => write!(f, "<method {}.{}>", c, m),
+            Value::BoundMethod(b) => write!(f, "<method {}.{}>", b.class, b.method),
             Value::BoundNative(_, n, _) => write!(f, "<method {}>", n),
             Value::Closure(c) => write!(f, "<closure {}>", c.function),
-            Value::Class(n, ..) => write!(f, "<class {}>", n),
+            Value::Class(c) => write!(f, "<class {}>", c.name),
             Value::NativeFunction(_) => write!(f, "<native fn>"),
             Value::NativeVm(d, _) => write!(f, "<native fn {}>", d.name),
             Value::Function(name) => write!(f, "<function {}>", name),
-            Value::BoundClassMethod(_, m) => write!(f, "<classmethod {}>", m),
+            Value::BoundClassMethod(b) => write!(f, "<classmethod {}>", b.1),
             Value::Iterator(_) => write!(f, "<iterator>"),
             Value::Generator(_) => write!(f, "<generator>"),
             Value::Coroutine(_) => write!(f, "<coroutine>"),

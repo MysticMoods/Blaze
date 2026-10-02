@@ -743,7 +743,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__add__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__add__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -784,7 +784,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__sub__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__sub__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -806,7 +806,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__mul__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__mul__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -831,7 +831,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__div__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__div__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -852,7 +852,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__floordiv__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__floordiv__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -872,7 +872,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__mod__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__mod__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -892,7 +892,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__pow__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__pow__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -945,7 +945,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__eq__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__eq__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -958,7 +958,7 @@ impl VM {
                             if let Value::Object(ref class_name, _) = a {
                                 if self.find_method(class_name, "__ne__").is_some() {
                                     if let Some(start) =
-                                        self.dispatch_dunder(&a, "__ne__", vec![b.clone()], pc)?
+                                        self.dispatch_dunder(&a, "__ne__", || vec![b.clone()], pc)?
                                     {
                                         pc = start;
                                         return Ok(());
@@ -976,7 +976,7 @@ impl VM {
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             // `a > b` is `b < a`, so the receiver swaps.
                             if let Some(start) =
-                                self.dispatch_dunder(&b, "__lt__", vec![a.clone()], pc)?
+                                self.dispatch_dunder(&b, "__lt__", || vec![a.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -993,7 +993,7 @@ impl VM {
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             // `a > b` is `b < a`, so the receiver swaps.
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__lt__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__lt__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1010,7 +1010,7 @@ impl VM {
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             // `a > b` is `b < a`, so the receiver swaps.
                             if let Some(start) =
-                                self.dispatch_dunder(&b, "__le__", vec![a.clone()], pc)?
+                                self.dispatch_dunder(&b, "__le__", || vec![a.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1027,7 +1027,7 @@ impl VM {
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             // `a > b` is `b < a`, so the receiver swaps.
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__le__", vec![b.clone()], pc)?
+                                self.dispatch_dunder(&a, "__le__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1081,7 +1081,7 @@ impl VM {
                             let haystack = self.stack.pop().ok_or("Stack underflow")?;
                             let needle = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&haystack, "__contains__", vec![needle.clone()], pc)?
+                                self.dispatch_dunder(&haystack, "__contains__", || vec![needle.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1277,7 +1277,7 @@ impl VM {
                             };
                             // Look the method up starting at the parent, but keep the
                             // receiver's real class so `self` stays virtual.
-                            self.stack.push(Value::BoundMethod(obj_ref, actual_class, owner, method.clone()));
+                            self.stack.push(Value::bound_method(obj_ref, actual_class, owner, method.clone()));
                         }
                         Instruction::Pop => {
                             self.stack.pop();
@@ -1474,7 +1474,7 @@ impl VM {
                         }
                         Instruction::Len => {
                             let val = self.stack.pop().ok_or("Stack underflow")?;
-                            if let Some(start) = self.dispatch_dunder(&val, "__len__", Vec::new(), pc)? {
+                            if let Some(start) = self.dispatch_dunder(&val, "__len__", Vec::new, pc)? {
                                 pc = start;
                                 return Ok(());
                             }
@@ -1658,7 +1658,13 @@ impl VM {
                                     let result = func(full)?;
                                     self.stack.push(result);
                                 }
-                                Value::BoundMethod(obj_ref, actual_class, lookup_class, method_name) => {
+                                Value::BoundMethod(ref bound) => {
+                                    let crate::instructions::BoundMethodValue {
+                                        fields: obj_ref,
+                                        class: actual_class,
+                                        owner: lookup_class,
+                                        method: method_name,
+                                    } = &**bound;
                                     let func_name = format!("{}.{}", lookup_class, method_name);
                                     let start_pc = *self.functions.get(&func_name).ok_or_else(|| format!("Method {} not found", func_name))?;
                                     let sig = self.function_params.get(&func_name)
@@ -1667,7 +1673,7 @@ impl VM {
 
                                     // The receiver keeps its real class, so calls it
                                     // makes on `self` still find overrides.
-                                    let receiver = Value::Object(actual_class.clone(), obj_ref);
+                                    let receiver = Value::Object(actual_class.clone(), obj_ref.clone());
                                     let new_variables =
                                         bind_arguments(&sig, args, kw, Some(receiver), &func_name)?;
                                     let frame = Frame {
@@ -1688,7 +1694,8 @@ impl VM {
                                         pc = start_pc;
                                     }
                                 }
-                                Value::Class(ref class_name, ..) => {
+                                Value::Class(ref class) => {
+                                    let class_name = &class.name;
                                     // `Rect(3, 4)` as well as `new Rect(3, 4)`. The
                                     // `new` keyword stays the primary spelling, but a
                                     // class reached as a *value* has no keyword to
@@ -1703,18 +1710,19 @@ impl VM {
                                         pc = start_pc;
                                     }
                                 }
-                                Value::BoundClassMethod(class_name, mangled) => {
+                                Value::BoundClassMethod(ref bound) => {
+                                    let (class_name, mangled) = &**bound;
                                     // The class value is the first argument, the way
                                     // an instance is for a bound method.
                                     let class_value = self
                                         .globals
-                                        .get(&class_name)
+                                        .get(class_name)
                                         .cloned()
                                         .ok_or_else(|| format!("Class {} not found", class_name))?;
                                     let mut full = Vec::with_capacity(args.len() + 1);
                                     full.push(class_value);
                                     full.extend(args);
-                                    let callee = Value::Function(mangled);
+                                    let callee = Value::Function(mangled.clone());
                                     if let Some(frame) = self.frames.last_mut() {
                                         frame.pc = pc;
                                     }
@@ -1929,7 +1937,7 @@ impl VM {
                             let array_val = self.stack.pop().ok_or("Stack underflow")?;
 
                             if let Some(start) =
-                                self.dispatch_dunder(&array_val, "__getitem__", vec![index_val.clone()], pc)?
+                                self.dispatch_dunder(&array_val, "__getitem__", || vec![index_val.clone()], pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -2004,7 +2012,7 @@ impl VM {
                         Instruction::WithEnter => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&value, "__enter__", Vec::new(), pc)?
+                                self.dispatch_dunder(&value, "__enter__", Vec::new, pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -2016,7 +2024,7 @@ impl VM {
                         Instruction::WithExit => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&value, "__exit__", Vec::new(), pc)?
+                                self.dispatch_dunder(&value, "__exit__", Vec::new, pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -2283,7 +2291,7 @@ impl VM {
                             if let Some(start) = self.dispatch_dunder(
                                 &array_val,
                                 "__setitem__",
-                                vec![index_val.clone(), value.clone()],
+                                || vec![index_val.clone(), value.clone()],
                                 pc,
                             )? {
                                 // Index assignment is a statement, so the method's
@@ -2503,7 +2511,8 @@ impl VM {
 
                             // `Class.method` yields the plain function, so a method
                             // that does not take `self` acts as a static method.
-                            if let Value::Class(class_name, ..) = &obj {
+                            if let Value::Class(class) = &obj {
+                                let class_name = &class.name;
                                 if let Some((mangled, _)) = self.find_method(class_name, prop) {
                                     // A classmethod reached through the class binds
                                     // that class. Everything else — including a
@@ -2512,7 +2521,7 @@ impl VM {
                                     // as a static one.
                                     match self.method_kinds.get(&mangled).copied() {
                                         Some(MethodKind::Class) => self.stack.push(
-                                            Value::BoundClassMethod(class_name.clone(), mangled),
+                                            Value::bound_class_method(class_name.clone(), mangled),
                                         ),
                                         _ => self.stack.push(Value::Function(mangled)),
                                     }
@@ -2570,12 +2579,12 @@ impl VM {
                                                     // subclass's classmethod sees
                                                     // itself rather than the owner.
                                                     Some(MethodKind::Class) => {
-                                                        self.stack.push(Value::BoundClassMethod(
+                                                        self.stack.push(Value::bound_class_method(
                                                             class_name.clone(),
                                                             mangled,
                                                         ))
                                                     }
-                                                    None => self.stack.push(Value::BoundMethod(
+                                                    None => self.stack.push(Value::bound_method(
                                                         d.clone(),
                                                         class_name.clone(),
                                                         owner,
@@ -2994,10 +3003,10 @@ impl VM {
         // `Class.method` and `new_instance` looks the class up in globals, so the
         // namespaced name has to be the one it carries.
         for (c_name, class_val) in &spliced.classes {
-            let Value::Class(_, extends, decls, fields) = class_val else {
+            let Value::Class(class) = class_val else {
                 continue;
             };
-            let bases = extends
+            let bases = class.extends
                 .iter()
                 .map(|base| {
                     if owned.contains(base) {
@@ -3008,7 +3017,12 @@ impl VM {
                 })
                 .collect();
             let qualified =
-                Value::Class(qualify(c_name), bases, decls.clone(), Rc::clone(fields));
+                Value::Class(Rc::new(crate::instructions::ClassValue {
+                    name: qualify(c_name),
+                    extends: bases,
+                    methods: class.methods.clone(),
+                    fields: Rc::clone(&class.fields),
+                }));
             // Also in the globals, under the namespaced name, because that is
             // where `Instantiate` and the method lookup find a class.
             self.globals.insert(qualify(c_name), qualified.clone());
@@ -3063,7 +3077,8 @@ impl VM {
         // they win. Nearest base first, matching the method lookup order.
         let mut collected = Vec::new();
         for base in self.mro(class_name).into_iter().skip(1) {
-            if let Some(Value::Class(_, _, _, fields)) = self.globals.get(&base) {
+            if let Some(Value::Class(class)) = self.globals.get(&base) {
+                let fields = &class.fields;
                 collected.extend(fields.iter().cloned());
             }
         }
@@ -3096,7 +3111,7 @@ impl VM {
     /// nothing.
     fn resolve_class(&self, name: &str) -> Option<String> {
         match self.class_reference(name)? {
-            Value::Class(canonical, ..) => Some(canonical),
+            Value::Class(class) => Some(class.name.clone()),
             _ => None,
         }
     }
@@ -3115,7 +3130,8 @@ impl VM {
     fn mro_uncached(&self, class_name: &str) -> Vec<String> {
         fn bases(vm: &VM, name: &str) -> Vec<String> {
             match vm.globals.get(name) {
-                Some(Value::Class(_, extends, _, _)) => extends
+                Some(Value::Class(class)) => class
+                    .extends
                     .iter()
                     .map(|base| vm.resolve_class(base).unwrap_or_else(|| base.clone()))
                     .collect(),
@@ -3186,15 +3202,20 @@ impl VM {
         &mut self,
         receiver: &Value,
         method: &str,
-        args: Vec<Value>,
+        args: impl FnOnce() -> Vec<Value>,
         current_pc: usize,
     ) -> Result<Option<usize>, String> {
+        // Asked of every `+`, `<`, `==`, and index, almost always about two
+        // plain values: so the arguments are built only once a receiver turns
+        // out to be an object with the method. Building them eagerly cost an
+        // allocation and a clone per arithmetic instruction.
         let Value::Object(class_name, obj_ref) = receiver else {
             return Ok(None);
         };
         let Some((mangled, start_pc)) = self.find_method(class_name, method) else {
             return Ok(None);
         };
+        let args = args();
 
         let sig = self
             .function_params
@@ -3269,7 +3290,15 @@ impl VM {
 
         fn mark(value: &Value, seen: &mut HashSet<usize>) {
             match value {
-                Value::Dict(d) | Value::Object(_, d) | Value::BoundMethod(d, _, _, _) => {
+                Value::BoundMethod(b) => {
+                    let d = &b.fields;
+                    if seen.insert(d.as_ptr() as usize) {
+                        for child in d.borrow().values() {
+                            mark(child, seen);
+                        }
+                    }
+                }
+                Value::Dict(d) | Value::Object(_, d) => {
                     // Insert before descending, so a cycle terminates.
                     if seen.insert(d.as_ptr() as usize) {
                         for child in d.borrow().values() {
@@ -3338,8 +3367,8 @@ impl VM {
                 }
                 // A class's constant field defaults are copied into each new
                 // instance, so the class holds the only reference to them.
-                Value::Class(_, _, _, fields) if seen.insert(Rc::as_ptr(fields) as usize) => {
-                    for (_, val) in fields.iter() {
+                Value::Class(class) if seen.insert(Rc::as_ptr(&class.fields) as usize) => {
+                    for (_, val) in class.fields.iter() {
                         mark(val, seen);
                     }
                 }
@@ -3663,9 +3692,10 @@ impl VM {
             .get(class_name)
             .cloned()
             .ok_or_else(|| format!("Class {} not found", class_name))?;
-        let Value::Class(name, _, _, fields) = class_val else {
+        let Value::Class(class) = class_val else {
             return Err(format!("Cannot instantiate non-class {}", class_name));
         };
+        let (name, fields) = (class.name.clone(), Rc::clone(&class.fields));
         self.check_bases(&name)?;
 
         // Base class first, so a subclass can override; deep-copied so instances
@@ -3694,17 +3724,17 @@ impl VM {
             if !seen.insert(current.clone()) {
                 continue;
             }
-            let Some(Value::Class(_, extends, _, _)) = self.globals.get(&current) else {
+            let Some(Value::Class(class)) = self.globals.get(&current) else {
                 continue;
             };
-            for base in extends {
+            for base in class.extends.iter() {
                 // A built-in error kind is a legitimate base: `class Timeout
                 // extends IOError` is how a user error joins the hierarchy.
                 if ERROR_PARENTS.iter().any(|(kind, parent)| kind == base || parent == base) {
                     continue;
                 }
                 match self.class_reference(base) {
-                    Some(Value::Class(canonical, ..)) => pending.push(canonical),
+                    Some(Value::Class(class)) => pending.push(class.name.clone()),
                     Some(other) => {
                         return Err(format!(
                             "Base class '{}' of '{}' is a {}, not a class",
@@ -3802,7 +3832,7 @@ impl VM {
                 .strip_suffix(".init")
                 .unwrap_or(actual)
                 .to_string();
-            let receiver = Value::BoundMethod(
+            let receiver = Value::bound_method(
                 obj_ref.clone(),
                 actual.clone(),
                 owner,
@@ -4332,7 +4362,7 @@ impl VM {
             .rsplit_once('.')
             .map(|(c, _)| c.to_string())
             .unwrap_or_else(|| class_name.clone());
-        let callee = Value::BoundMethod(
+        let callee = Value::bound_method(
             obj_ref.clone(),
             class_name.clone(),
             owner,
@@ -4409,7 +4439,8 @@ impl VM {
                 self.native_roots.extend(bound.iter().cloned());
                 (def.func)(self, bound)
             }
-            Value::BoundClassMethod(class_name, mangled) => {
+            Value::BoundClassMethod(bound) => {
+                let (class_name, mangled) = &**bound;
                 let class_value = self
                     .globals
                     .get(class_name)
@@ -4453,12 +4484,12 @@ impl VM {
         let (name, captured, receiver) = match callee {
             Value::Function(n) => (n.clone(), Vec::new(), None),
             Value::Closure(c) => (c.function.clone(), c.captured.clone(), None),
-            Value::BoundMethod(fields, actual_class, lookup_class, method) => (
-                format!("{}.{}", lookup_class, method),
+            Value::BoundMethod(bound) => (
+                format!("{}.{}", bound.owner, bound.method),
                 Vec::new(),
                 // The real class, so an override still wins — same reason
                 // `CallDynamic` keeps them apart.
-                Some(Value::Object(actual_class.clone(), fields.clone())),
+                Some(Value::Object(bound.class.clone(), bound.fields.clone())),
             ),
             other => return Err(format!("'{}' object is not callable", type_name(other))),
         };
@@ -6330,7 +6361,12 @@ try {
 
         let field_list = Value::new_list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
         let fields = Rc::new(vec![("items".to_string(), field_list.clone())]);
-        let class_val = Value::Class("Config".into(), vec![], HashMap::new(), fields);
+        let class_val = Value::Class(Rc::new(crate::instructions::ClassValue {
+            name: "Config".into(),
+            extends: vec![],
+            methods: HashMap::new(),
+            fields,
+        }));
         vm.globals.insert("Config".into(), class_val);
 
         for _ in 0..10 {
