@@ -1,0 +1,20 @@
+# `len(x)` compiles to a dedicated instruction, which also runs `__len__`. A
+# module-level `def len` or `len = ...` is invisible to the compiler at the
+# call, so the instruction checks the name at run time: whatever `len` is
+# bound to then is what is called, as in Python. Checked against CPython.
+# (Blaze hoists top-level functions, so the `def` is in force from line one.)
+def len(x) {
+    return 0
+}
+print(len([1, 2]))
+def inside() {
+    return len([1, 2, 3])
+}
+print(inside())
+
+len = 5
+try {
+    inside()
+} catch e {
+    print(e.kind)
+}

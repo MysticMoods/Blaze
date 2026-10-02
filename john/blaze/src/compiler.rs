@@ -660,20 +660,6 @@ impl Loops {
     }
 }
 
-/// Compile a statement outside any loop. `break`/`continue` at this level are
-/// reported as errors by `compile_statement`.
-/// Compile a single module-level statement. Used by the REPL, which has no
-/// enclosing function and therefore stores everything in the global scope.
-pub fn compile_statement(
-    stmt: Statement,
-    program: &mut Vec<Instruction>,
-    spans: &mut Vec<std::ops::Range<usize>>,
-) {
-    let mut loops = Loops::default();
-    let mut pending = Vec::new();
-    compile_statement_in(stmt, program, spans, &mut loops, &mut Scope::Global, &mut pending);
-}
-
 /// Emit the instruction for a binary operator. Short-circuiting `and`/`or` are
 /// handled by `compile_expr` directly and never reach here.
 /// Emit a slice's three bounds, `Nil` standing in for an omitted one. Shared by

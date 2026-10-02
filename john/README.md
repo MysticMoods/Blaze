@@ -65,7 +65,7 @@ TCP sockets stay available either way — only HTTP needs `ureq`.
 | Command | Description |
 | --- | --- |
 | `blaze run <file>` | Compile and execute a script. `app` finds `app.bl`; a native executable with no `.bl` beside it is launched instead |
-| `blaze` | Start the interactive REPL |
+| `blaze` | Start the interactive REPL: definitions, multi-line blocks, imports, and Python-style echo (`_` holds the last value) |
 | `blaze test` | Run every `tests/test_*.bl` (must be run from `blaze/`) |
 | `blaze fmt [--check] <path>...` | Format `.bl` files in place; `--check` only reports |
 | `blaze compile [target] <file>` | Build. Default target is C source — see below |
@@ -768,7 +768,6 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   order unspecified and gives a dict insertion order; Blaze sorts both, so output is
   reproducible. `set.pop` likewise removes the smallest element rather than an
   arbitrary one, and `dict.popitem` the greatest key.
-- **The REPL cannot define functions or classes** — statements only.
 - **`blaze compile` is a subset**, and says so. The C backend covers assignment,
   `if`/`while`/`for`, `return`, `def`, arithmetic, comparison, and `print`/`len`/`range`
   — no classes, collections, try/catch, or imports. Anything outside that is reported

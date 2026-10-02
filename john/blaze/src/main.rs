@@ -616,11 +616,33 @@ fn run_fmt(args: &[String]) -> bool {
     failed == 0 && !(check && changed > 0)
 }
 
+/// The name a REPL entry's trailing expression is stored under, so its value
+/// can be echoed. Not one a user could write by accident.
+const REPL_VALUE: &str = "__repl_value__";
+
+/// Whether `code` leaves a bracket open or ends on a decorator line -- the two
+/// ways the REPL knows an entry continues on the next line. Blaze has no
+/// statement terminator, so an unclosed `{` is the only reliable signal.
+fn repl_needs_more(code: &str) -> bool {
+    let mut depth = 0i64;
+    for token in Token::lexer(code).flatten() {
+        match token {
+            Token::LeftBrace | Token::LeftParen | Token::LeftBracket => depth += 1,
+            Token::RightBrace | Token::RightParen | Token::RightBracket => depth -= 1,
+            _ => {}
+        }
+    }
+    let last = code.trim_end().lines().last().unwrap_or("").trim_start();
+    depth > 0 || last.starts_with('@')
+}
+
 fn run_repl() {
+    use std::io::{self, BufRead, Write};
+
     println!("🔥 Blaze REPL v{} 🔥", VERSION);
+    println!("Definitions, blocks, and imports all work; an open {{ continues the entry.");
     println!("Type 'exit' to quit.");
-    
-    use std::io::{self, Write};
+
     let empty_prog = crate::compiler::CompiledProgram {
         instructions: vec![Instruction::Halt],
         instruction_spans: vec![0..0],
@@ -630,54 +652,71 @@ fn run_repl() {
         method_kinds: std::collections::HashMap::new(),
     };
     let mut vm = vm::VM::new(&empty_prog);
-    
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+
     loop {
-        print!("blaze> ");
-        io::stdout().flush().unwrap();
-        
-        let mut input = String::new();
-        if io::stdin().read_line(&mut input).is_err() {
-            break;
-        }
-        let trimmed = input.trim();
-        if trimmed == "exit" {
-            break;
-        }
-        if trimmed.is_empty() {
-            continue;
-        }
-        
-        if report_invalid_input(trimmed, "<stdin>") {
-            continue;
-        }
-        let lex = Token::lexer(trimmed);
-        let iter = lex.spanned().filter_map(|(t, s)| match t {
-            Ok(token) => Some((token, s)),
-            Err(_) => None,
-        });
-        let stream = Stream::from_iter(trimmed.len()..trimmed.len(), iter);
-        match parser::statement_parser().parse(stream) {
-            Ok(stmt) => {
-                let _offset = vm.instructions.len();
-                let mut insts = Vec::new();
-                let mut spans = Vec::new();
-                compiler::compile_statement(stmt, &mut insts, &mut spans);
-                insts.push(Instruction::Halt);
-                spans.push(0..0);
-                
-                std::rc::Rc::make_mut(&mut vm.instructions).extend(insts);
-                vm.instruction_spans.extend(spans);
-                
-                let _ = vm::GLOBAL_CODE.set(trimmed.to_string());
-                
-                if let Err(e) = vm.run() {
-                    println!("💥 Error: {}", e);
-                }
+        // Gather one entry: a line, or as many as it takes to close what the
+        // first one opened.
+        let mut entry = String::new();
+        loop {
+            print!("{}", if entry.is_empty() { "blaze> " } else { "...    " });
+            io::stdout().flush().ok();
+            let Some(Ok(line)) = lines.next() else {
+                println!();
+                return;
+            };
+            if entry.is_empty() && line.trim() == "exit" {
+                return;
             }
-            Err(errs) => {
-                for e in errs {
-                    println!("❌ Parser Error: {:?}", e);
+            entry.push_str(&line);
+            entry.push('\n');
+            if !repl_needs_more(&entry) {
+                break;
+            }
+        }
+        if entry.trim().is_empty() {
+            continue;
+        }
+        let _ = vm::GLOBAL_CODE.set(entry.clone());
+
+        let Some(mut program) = parse_program(&entry, "<stdin>") else {
+            continue;
+        };
+        if let Err(e) = typechecker::check_program(&program) {
+            eprintln!("❌ {}", e);
+            continue;
+        }
+        // A trailing bare expression is echoed, as Python's REPL does. It is
+        // compiled as an assignment so its value survives the run.
+        let echo = matches!(
+            program.statements.last().map(|s| &s.node),
+            Some(ast::StatementNode::ExprStatement(_))
+        );
+        if echo {
+            let last = program.statements.last_mut().expect("checked above");
+            if let ast::StatementNode::ExprStatement(value) = last.node.clone() {
+                last.node = ast::StatementNode::Assignment {
+                    names: vec![REPL_VALUE.to_string()],
+                    types: vec![None],
+                    values: vec![value],
+                };
+            }
+        }
+
+        let compiled = compiler::compile_to_bytecode(program, vm.instructions.len());
+        if let Err(e) = vm.run_entry(&compiled, "<stdin>", &entry) {
+            eprintln!("💥 Runtime Error: {}", e);
+            vm.globals.remove(REPL_VALUE);
+            continue;
+        }
+        if let Some(value) = vm.globals.remove(REPL_VALUE) {
+            if !matches!(value, instructions::Value::Nil) {
+                match vm.render(&value, true) {
+                    Ok(text) => println!("{}", text),
+                    Err(e) => eprintln!("💥 Runtime Error: {}", e),
                 }
+                vm.globals.insert("_".to_string(), value);
             }
         }
     }

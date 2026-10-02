@@ -639,6 +639,14 @@ pub static PRINT: NativeVmDef = NativeVmDef {
     },
 };
 
+/// `repr(x)`: the form a value takes inside a collection -- strings quoted,
+/// an object's `__repr__` preferred -- which is also what the REPL echoes.
+pub static REPR: NativeVmDef = NativeVmDef {
+    name: "repr",
+    params: &["value"],
+    func: |vm, args| Ok(Value::Str(vm.render(&args[0], true)?)),
+};
+
 pub static STR: NativeVmDef = NativeVmDef {
     name: "str",
     params: &["value"],
@@ -706,7 +714,7 @@ pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
     for def in [
         &SORTED, &MIN, &MAX, &MAP, &FILTER, &REDUCE, &ANY, &ALL, &ENUMERATE, &ZIP, &SORT,
         &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR, &APPLY, &GETATTR,
-        &HASATTR, &SETATTR,
+        &HASATTR, &SETATTR, &REPR,
     ] {
         globals.insert(def.name.to_string(), Value::NativeVm(def, None));
     }

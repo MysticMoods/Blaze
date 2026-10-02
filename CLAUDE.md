@@ -729,7 +729,7 @@ Two storage classes, and the compiler picks between them via `compiler::Scope`:
   `bind_arguments` fills them positionally.
 - **Module-level bindings** → `VM::globals`, reached by `LoadGlobal(name)` /
   `StoreGlobal(name)`. Module level stays name-keyed on purpose: `import` enumerates a
-  module's globals by name, and the REPL adds bindings one statement at a time.
+  module's globals by name, and the REPL adds bindings one entry at a time.
 
 Compiler temporaries (the `for` counter, the saved middle operand of `a < b < c`) come
 from `Scope::temp`, which allocates an *unnamed* slot inside a function — so it can
@@ -1216,6 +1216,31 @@ Nested imports go through the same VM and the same `module_cache`, so a module
 imported from two places runs once. An error in a module's top level keeps its
 own message and kind (`catch e (KeyError)` around an `import` works), and the
 module frame appears in the traceback.
+
+### The REPL
+
+`run_repl` in main.rs compiles each entry as a **whole program**, for the index
+it will occupy, and `VM::run_entry` splices it in — the same mechanism as an
+import, minus the namespacing, so a `def` or `class` in one entry is callable
+from the next. It used to compile one bare statement at a time and threw away
+the compiler's `pending` list, which is why nothing could be defined.
+
+- **An entry continues while a bracket is open, or after a decorator line**
+  (`repl_needs_more`). Blaze has no statement terminator, so an unclosed `{` is
+  the only reliable signal — which also means a separate `else` line after a
+  closed `}` starts a new entry; write `} else {`.
+- **A trailing expression is echoed** with `repr`, as Python's REPL does, by
+  rewriting it into an assignment to a hidden global that is read and removed
+  after the run. A non-nil result is kept as `_`.
+- **An error restores the VM**: frames, operands, handlers, the parked error,
+  and native roots go back to how they were before the entry, because
+  `run_until` propagates an error at a nested `base_depth` without unwinding.
+
+`len(x)` compiles to `Instruction::Len` (it also runs `__len__`), and the
+compiler cannot see a module-level `def len` — nor one from an earlier REPL
+entry — so the instruction checks at run time that `len` is still the builtin,
+and calls whatever the name is bound to otherwise. Before that, a top-level
+`def len` was silently ignored by direct calls even in a script.
 
 ### Garbage collection
 

@@ -720,3 +720,58 @@ fn type_warnings_carry_their_location() {
     let err = stderr(&output);
     assert!(err.contains("app.bl:3:1: '//' expects numbers"), "{}", err);
 }
+
+/// Feed `input` to the REPL (no arguments) and return what it printed, with
+/// the prompts removed so the assertions read as the session's output.
+fn repl(input: &str) -> (String, String) {
+    use std::io::Write;
+    let mut child = Command::new(BLAZE)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("failed to start the REPL");
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let out = stdout(&output).replace("blaze> ", "").replace("...    ", "");
+    (out, stderr(&output))
+}
+
+#[test]
+fn the_repl_keeps_definitions_across_entries_and_echoes_values() {
+    let (out, err) = repl(concat!(
+        "x = 41\n",
+        "x + 1\n",
+        "_ * 2\n",
+        "def square(n) {\n",
+        "    return n * n\n",
+        "}\n",
+        "square(7)\n",
+        "class Point {\n",
+        "    def init(self, x, y) {\n",
+        "        self.x = x\n",
+        "        self.y = y\n",
+        "    }\n",
+        "    def __repr__(self) {\n",
+        "        return f\"Point({self.x}, {self.y})\"\n",
+        "    }\n",
+        "}\n",
+        "[Point(1, 2), \"text\", nil]\n",
+        "print(\"printed\")\n",
+        "exit\n",
+    ));
+    assert!(err.is_empty(), "unexpected stderr: {err}");
+    for expected in ["42\n", "84\n", "49\n", "[Point(1, 2), \"text\", nil]\n", "printed\n"] {
+        assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+    }
+    // `print` returns nil, and nil is not echoed.
+    assert!(!out.contains("printed\nnil"), "{out}");
+}
+
+#[test]
+fn a_repl_error_reports_and_the_session_continues() {
+    let (out, err) = repl("def broken() {\n    return nope\n}\nbroken()\n1 / 0\n2 + 2\n");
+    assert!(err.contains("nope"), "{err}");
+    assert!(err.contains("Division by zero"), "{err}");
+    assert!(out.contains("4\n"), "the session should continue after an error:\n{out}");
+}

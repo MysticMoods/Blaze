@@ -685,15 +685,6 @@ impl VM {
         self.run_until(0)
     }
 
-    /// The dispatch loop, running until the frame stack shrinks back to
-    /// `base_depth`.
-    ///
-    /// `run` passes 0, which means "until every frame has returned" — the
-    /// original behaviour. `call_value` passes the depth it found, so a builtin
-    /// can push a frame, run *just* that call to completion, and get its value
-    /// back. That re-entrancy is what lets `sorted(xs, key=f)` exist: a callback
-    /// has to be invoked in the middle of the builtin's own logic, so returning a
-    /// jump target the way `dispatch_dunder` does is not enough.
     /// `obj.prop = value`: a property's setter if it has one, otherwise the
     /// field. The whole of `SetProperty`, shared with `setattr`.
     pub(crate) fn set_attribute(&mut self, obj: Value, prop: &String, value: Value) -> Result<(), String> {
@@ -1056,6 +1047,15 @@ impl VM {
         true
     }
 
+    /// The dispatch loop, running until the frame stack shrinks back to
+    /// `base_depth`.
+    ///
+    /// `run` passes 0, which means "until every frame has returned" — the
+    /// original behaviour. `call_value` passes the depth it found, so a builtin
+    /// can push a frame, run *just* that call to completion, and get its value
+    /// back. That re-entrancy is what lets `sorted(xs, key=f)` exist: a callback
+    /// has to be invoked in the middle of the builtin's own logic, so returning a
+    /// jump target the way `dispatch_dunder` does is not enough.
     fn run_until(&mut self, base_depth: usize) -> Result<(), String> {
         if self.frames.len() <= base_depth {
             return Ok(());
@@ -1891,6 +1891,28 @@ impl VM {
                         }
                         Instruction::Len => {
                             let val = self.stack.pop().ok_or("Stack underflow")?;
+                            // `len(x)` compiles to this instruction unless a local
+                            // shadows the name, which the compiler can see. A
+                            // module-level `def len` or `len = ...` it cannot --
+                            // nor one from an earlier REPL entry -- so the name is
+                            // checked here, and whatever it is bound to now is
+                            // what gets called. (`VM::new` drops the builtin when
+                            // a user function takes its name.)
+                            if !matches!(self.globals.get("len"), Some(Value::NativeFunction(_))) {
+                                let callee = match self.globals.get("len") {
+                                    Some(bound) => bound.clone(),
+                                    None if self.functions.contains_key("len") => {
+                                        Value::Function("len".to_string())
+                                    }
+                                    None => return Err("Var len not found".to_string()),
+                                };
+                                if let Some(frame) = self.frames.last_mut() {
+                                    frame.pc = pc;
+                                }
+                                let result = self.call_value(&callee, vec![val])?;
+                                self.stack.push(result);
+                                return Ok(());
+                            }
                             if let Some(start) = self.dispatch_dunder(&val, "__len__", Vec::new, pc)? {
                                 pc = start;
                                 return Ok(());
@@ -3287,6 +3309,73 @@ impl VM {
         outcome?;
 
         Ok(namespace)
+    }
+
+    /// Splice one REPL entry into this VM and run its top level.
+    ///
+    /// The entry was compiled for `self.instructions.len()`, as an imported
+    /// module is, so its jump targets and function starts are already right.
+    /// Unlike a module it is not namespaced: what it defines becomes global,
+    /// which is what lets the next entry call a function this one defined.
+    ///
+    /// An error leaves the VM as it was before the entry ran -- no frames, no
+    /// operands, no handlers, no parked error -- so the session carries on. The
+    /// definitions and any globals already assigned stay, as in Python.
+    pub fn run_entry(
+        &mut self,
+        program: &CompiledProgram,
+        file: &str,
+        source: &str,
+    ) -> Result<(), String> {
+        let start = self.instructions.len();
+        Rc::make_mut(&mut self.instructions).extend(program.instructions.iter().cloned());
+        self.instruction_spans.extend(program.instruction_spans.iter().cloned());
+        self.sources.push(SourceRegion {
+            pcs: start..self.instructions.len(),
+            file: Rc::from(file),
+            code: Rc::from(source),
+        });
+        for (name, start_pc) in &program.functions {
+            self.functions.insert(name.clone(), *start_pc);
+            // A redefinition must win over a builtin of the same name, as it
+            // does for a script (see `VM::new`).
+            if !name.contains('.') && !name.contains('#') {
+                if let Some(Value::NativeFunction(_) | Value::NativeVm(..)) = self.globals.get(name) {
+                    self.globals.remove(name);
+                }
+            }
+        }
+        for (name, signature) in &program.function_params {
+            self.function_params.insert(name.clone(), Rc::new(signature.clone()));
+        }
+        for (name, kind) in &program.method_kinds {
+            self.method_kinds.insert(name.clone(), *kind);
+        }
+        for (name, class) in &program.classes {
+            self.globals.insert(name.clone(), class.clone());
+        }
+        self.invalidate_class_caches();
+
+        let (frames, stack, handlers) =
+            (self.frames.len(), self.stack.len(), self.try_handlers.len());
+        self.frames.push(Frame {
+            pc: start,
+            slots: Vec::new(),
+            cells: FastMap::default(),
+            captured: Vec::new(),
+            func_name: Some("<stdin>".to_string()),
+            discard_return: false,
+        });
+        let outcome = self.run_until(frames);
+        if outcome.is_err() {
+            self.frames.truncate(frames);
+            self.stack.truncate(stack);
+            self.try_handlers.truncate(handlers);
+            self.pending_error = None;
+            self.throwing = None;
+            self.native_roots.clear();
+        }
+        outcome
     }
 
     /// Field initializers declared by a class's ancestors, nearest parent first.
