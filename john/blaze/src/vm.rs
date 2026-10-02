@@ -272,7 +272,7 @@ impl VM {
                 // An instance reports its own class, not the generic "object" that
                 // `type_name` uses for error messages -- `type(p) == "Point"` is
                 // the useful answer and the one Python gives.
-                Value::Object(class_name, _) => class_name.clone(),
+                Value::Object(class_name, _) => class_name.to_string(),
                 other => type_name(other).to_string(),
             }))
         }));
@@ -1438,7 +1438,7 @@ impl VM {
                                     Value::Object(c, _) => Some(c.clone()),
                                     _ => None,
                                 })
-                                .unwrap_or_else(|| class_name.clone());
+                                .unwrap_or_else(|| class_name.as_str().into());
                             let order = self.mro(&receiver_class);
                             let after = order
                                 .iter()
@@ -2777,7 +2777,7 @@ impl VM {
                                                     // itself rather than the owner.
                                                     Some(MethodKind::Class) => {
                                                         self.stack.push(Value::bound_class_method(
-                                                            class_name.clone(),
+                                                            class_name.to_string(),
                                                             mangled,
                                                         ))
                                                     }
@@ -5374,12 +5374,12 @@ pub(crate) fn error_lineage_of(vm: &VM, value: &Value) -> Vec<String> {
     };
 
     let mut names: Vec<String> = Vec::new();
-    if class == "Error" {
+    if &**class == "Error" {
         // A VM-raised error: the generic class name says nothing, the kind says
         // everything.
         match fields.borrow().get(&Key::from("kind")) {
             Some(Value::Str(kind)) => names.push(kind.clone()),
-            _ => names.push(class.clone()),
+            _ => names.push(class.to_string()),
         }
     } else {
         names.extend(vm.mro(class));

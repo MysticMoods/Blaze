@@ -496,7 +496,9 @@ pub enum Value {
     /// all the index-based `for` loop needs.
     Range(i64, i64, i64),
     Dict(Rc<RefCell<HashMap<Key, Value>>>),
-    Object(String, Rc<RefCell<HashMap<Key, Value>>>),
+    /// The class name is shared, not owned: every load of an object clones
+    /// its `Value`, and an owned `String` made that an allocation.
+    Object(Rc<str>, Rc<RefCell<HashMap<Key, Value>>>),
     /// Fields, the receiver's *actual* class, the class to start method lookup
     /// from, and the method name. The two class names differ under `super`, and
     /// keeping the actual one is what preserves virtual dispatch: a method
@@ -572,7 +574,7 @@ pub enum Value {
 #[derive(Debug, Clone)]
 pub struct BoundMethodValue {
     pub fields: Rc<RefCell<HashMap<Key, Value>>>,
-    pub class: String,
+    pub class: Rc<str>,
     pub mangled: String,
     pub method: String,
 }
@@ -580,7 +582,7 @@ pub struct BoundMethodValue {
 impl Value {
     pub fn bound_method(
         fields: Rc<RefCell<HashMap<Key, Value>>>,
-        class: String,
+        class: Rc<str>,
         mangled: String,
         method: String,
     ) -> Value {
@@ -1113,7 +1115,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
         Value::Object(n, fields) => {
             // An Error prints as its message, so `print(e)` reads naturally
             // while `e.kind` and `e.message` stay available.
-            if n == "Error" {
+            if &**n == "Error" {
                 if let Some(Value::Str(m)) = fields.borrow().get(&Key::from("message")) {
                     return Ok(m.clone());
                 }
@@ -1243,13 +1245,13 @@ impl Value {
         Value::List(rc)
     }
 
-    pub fn new_object(name: String, dict: HashMap<Key, Value>) -> Value {
+    pub fn new_object(name: impl Into<Rc<str>>, dict: HashMap<Key, Value>) -> Value {
         let rc = Rc::new(RefCell::new(dict));
         let weak = Rc::downgrade(&rc);
         ALLOCATED_DICTS.with(|dicts| {
             dicts.borrow_mut().push(weak);
         });
-        Value::Object(name, rc)
+        Value::Object(name.into(), rc)
     }
 }
 

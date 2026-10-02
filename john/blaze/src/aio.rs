@@ -135,7 +135,7 @@ fn marker_field(v: &Value, kind: &str, field: &str) -> Option<Value> {
     let Value::Object(name, fields) = v else {
         return None;
     };
-    if name != kind {
+    if &**name != kind {
         return None;
     }
     let found = fields.borrow().get(&Key::from(field)).cloned();
