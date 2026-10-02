@@ -5,4 +5,5 @@ caught in the module: sub failed
 caught here: sub failed
 caught as its built-in base: sub failed
 NameError Base class 'Nowhere' of 'Orphan' not found
+new: NameError Base class 'Nowhere' of 'Orphan' not found
 pentagon p1

@@ -664,7 +664,7 @@ fn run_repl() {
                 insts.push(Instruction::Halt);
                 spans.push(0..0);
                 
-                vm.instructions.extend(insts);
+                std::rc::Rc::make_mut(&mut vm.instructions).extend(insts);
                 vm.instruction_spans.extend(spans);
                 
                 let _ = vm::GLOBAL_CODE.set(trimmed.to_string());

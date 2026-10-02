@@ -39,6 +39,12 @@ try {
 } catch e (NameError) {
     print(e.kind, e.message)
 }
+# `new` takes the same path, so it refuses the same way.
+try {
+    x = new Orphan()
+} catch e (NameError) {
+    print("new:", e.kind, e.message)
+}
 
 # The base may also be written through its module, as `module.Class`.
 import _inh_shapes
