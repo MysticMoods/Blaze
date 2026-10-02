@@ -40,7 +40,6 @@ use crate::instructions::{IterState, NativeVmDef, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 use crate::vm::{compare_values, is_truthy, type_name, VM};
-use std::collections::HashMap;
 
 /// An omitted argument arrives as `Nil` (see [`NativeVmDef::func`]), so this is
 /// the "was it supplied?" test every entry below uses.
@@ -607,7 +606,7 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<&'static NativeVmDef> 
 /// The free-function forms. Registered after `builtins::install` so that these
 /// win for the names both define — `sorted`, `min`, and `max` already existed as
 /// plain builtins and are replaced, not duplicated.
-pub fn install(globals: &mut HashMap<String, Value>) {
+pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
     for def in [
         &SORTED, &MIN, &MAX, &MAP, &FILTER, &REDUCE, &ANY, &ALL, &ENUMERATE, &ZIP, &SORT,
         &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR, &APPLY,
@@ -750,7 +749,7 @@ mod tests {
 
     #[test]
     fn every_installed_name_is_reachable_and_unique() {
-        let mut globals = HashMap::new();
+        let mut globals = crate::fxhash::FastMap::default();
         install(&mut globals);
         for name in [
             "sorted", "min", "max", "map", "filter", "reduce", "any", "all", "enumerate", "zip",

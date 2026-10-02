@@ -1,6 +1,7 @@
 use std::collections::HashMap;
+use crate::fxhash::FastMap;
 use crate::compiler::MethodKind;
-use crate::instructions::{format_value, Args, Instruction, IterState, Key, MatchOp, Value};
+use crate::instructions::{format_value, Args, Instruction, IterState, Key, MatchOp, StrKey, Value};
 use num_bigint::BigInt;
 use crate::compiler::CompiledProgram;
 use std::cell::RefCell;
@@ -35,7 +36,13 @@ pub struct Frame {
 
 /// One class's cached method lookups: method name to the mangled name and
 /// start of the method that answers it, or `None` for a method it lacks.
-type MethodsOfClass = HashMap<String, Option<(String, usize)>>;
+/// See `VM::instance_template`.
+struct InstanceTemplate {
+    name: String,
+    fields: Vec<(Key, Value)>,
+}
+
+type MethodsOfClass = FastMap<String, Option<(String, usize)>>;
 
 /// Which file a run of instructions was compiled from, so a traceback can name
 /// it. The main script needs no entry; it falls back to `GLOBAL_FILE`.
@@ -49,16 +56,16 @@ struct SourceRegion {
 pub struct VM {
     pub stack: Vec<Value>,
     pub frames: Vec<Frame>,
-    pub functions: HashMap<String, usize>,
+    pub functions: FastMap<String, usize>,
     /// Behind an `Rc`, because every call needs its callee's signature and
     /// cloning one deep-copied its parameter names and defaults per call.
-    pub function_params: HashMap<String, Rc<crate::compiler::FunctionSignature>>,
+    pub function_params: FastMap<String, Rc<crate::compiler::FunctionSignature>>,
     /// (frame_depth, stack_depth, catch_pc, finally_pc)
     pub try_handlers: Vec<crate::instructions::TryHandler>,
     /// Value carried by a `throw`, or by an error being re-raised out of a
     /// `finally`. The Rust error channel is a String, so the value travels here.
     pub(crate) pending_error: Option<Value>,
-    pub globals: HashMap<String, Value>,
+    pub globals: FastMap<String, Value>,
     /// Shared, so the dispatch loop can hold the code while it runs an
     /// instruction *by reference*. Cloning each instruction before running it
     /// (to free `self` for the instruction's own work) allocated a fresh
@@ -122,9 +129,14 @@ pub struct VM {
     /// the MRO and builds a `Class.method` string per step; on object-heavy code
     /// that was a fifth of all time. See `invalidate_class_caches` for when it
     /// is cleared.
-    method_cache: RefCell<HashMap<String, MethodsOfClass>>,
+    method_cache: RefCell<FastMap<String, MethodsOfClass>>,
     /// `mro`'s answers. C3 linearization allocates on every call.
-    mro_cache: RefCell<HashMap<String, Rc<Vec<String>>>>,
+    mro_cache: RefCell<FastMap<String, Rc<Vec<String>>>>,
+    /// Each class's seeded fields, base-first, once `check_bases` has passed
+    /// for it. Building it walks the MRO and hashes every field name, which
+    /// cost a fifth of the time of a loop that constructs objects. Cleared
+    /// with the other class caches.
+    instance_templates: RefCell<FastMap<String, Rc<InstanceTemplate>>>,
 }
 
 /// Never collect below this many live dicts; below it a collection cannot pay
@@ -142,7 +154,7 @@ pub enum Resume {
 
 impl VM {
     pub fn new(program: &CompiledProgram) -> Self {
-        let mut globals = HashMap::new();
+        let mut globals = FastMap::default();
 
         for (name, class_val) in &program.classes {
             globals.insert(name.clone(), class_val.clone());
@@ -637,7 +649,7 @@ impl VM {
                 func_name: Some("<main>".to_string()),
                 discard_return: false,
             }],
-            functions: program.functions.clone(),
+            functions: program.functions.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             function_params: program
                 .function_params
                 .iter()
@@ -650,8 +662,9 @@ impl VM {
             sources: Vec::new(),
             module_namespaces: std::collections::HashSet::new(),
             modules_by_name: HashMap::new(),
-            method_cache: RefCell::new(HashMap::new()),
-            mro_cache: RefCell::new(HashMap::new()),
+            method_cache: RefCell::new(FastMap::default()),
+            mro_cache: RefCell::new(FastMap::default()),
+            instance_templates: RefCell::new(FastMap::default()),
             pending_error: None,
             native_depth: 0,
             method_kinds: program.method_kinds.clone(),
@@ -688,8 +701,20 @@ impl VM {
 
         while self.frames.len() > base_depth {
             let mut pc = self.frames.last().unwrap().pc;
+            // Held across instructions rather than cloned per instruction. Code is
+            // only ever *appended* (an import splices its module on the end), so
+            // an older handle is still right for every index it has; reaching
+            // past its end is the one sign it may be stale.
+            let mut code = Rc::clone(&self.instructions);
 
-            while pc < self.instructions.len() {
+            loop {
+                if pc >= code.len() {
+                    if code.len() == self.instructions.len() {
+                        break;
+                    }
+                    code = Rc::clone(&self.instructions);
+                    continue;
+                }
                 step_count += 1;
                 // Collection is driven by how much has been allocated, not by how
                 // many instructions have run. A loop that allocates nothing never
@@ -706,7 +731,6 @@ impl VM {
                     }
                 }
 
-                let code = Rc::clone(&self.instructions);
                 let instruction = &code[pc];
                 pc += 1;
                 // Anything a builtin roots during this instruction is released
@@ -1132,6 +1156,29 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
 
+                            // Two machine integers: `&`, `|`, and `^` cannot
+                            // overflow, and a shift is kept here only when it
+                            // provably fits. Everything else takes the bignum
+                            // path below, which is the definition.
+                            if let (Value::Int(x), Value::Int(y)) = (&a, &b) {
+                                let (x, y) = (*x, *y);
+                                let fast = match instruction {
+                                    Instruction::BitAnd => Some(x & y),
+                                    Instruction::BitOr => Some(x | y),
+                                    Instruction::BitXor => Some(x ^ y),
+                                    Instruction::Shr if (0..64).contains(&y) => Some(x >> y),
+                                    Instruction::Shl if (0..63).contains(&y) => {
+                                        let shifted = x << y;
+                                        (shifted >> y == x).then_some(shifted)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(result) = fast {
+                                    self.stack.push(Value::Int(result));
+                                    return Ok(());
+                                }
+                            }
+
                             // On two sets these spell the algebra, as in Python:
                             // `|` union, `&` intersection, `^` symmetric
                             // difference. Both operands must be sets — the
@@ -1261,10 +1308,6 @@ impl VM {
                             let (mangled, _) = self
                                 .find_method(&parent, method)
                                 .ok_or_else(|| format!("No method {} on {}", method, parent))?;
-                            let owner = mangled
-                                .rsplit_once('.')
-                                .map(|(c, _)| c.to_string())
-                                .unwrap_or(parent);
 
                             // `self` is always slot 0 of a method frame.
                             let receiver = self
@@ -1277,7 +1320,7 @@ impl VM {
                             };
                             // Look the method up starting at the parent, but keep the
                             // receiver's real class so `self` stays virtual.
-                            self.stack.push(Value::bound_method(obj_ref, actual_class, owner, method.clone()));
+                            self.stack.push(Value::bound_method(obj_ref, actual_class, mangled, method.clone()));
                         }
                         Instruction::Pop => {
                             self.stack.pop();
@@ -1662,12 +1705,11 @@ impl VM {
                                     let crate::instructions::BoundMethodValue {
                                         fields: obj_ref,
                                         class: actual_class,
-                                        owner: lookup_class,
-                                        method: method_name,
+                                        mangled: func_name,
+                                        ..
                                     } = &**bound;
-                                    let func_name = format!("{}.{}", lookup_class, method_name);
-                                    let start_pc = *self.functions.get(&func_name).ok_or_else(|| format!("Method {} not found", func_name))?;
-                                    let sig = self.function_params.get(&func_name)
+                                    let start_pc = *self.functions.get(func_name).ok_or_else(|| format!("Method {} not found", func_name))?;
+                                    let sig = self.function_params.get(func_name)
                                         .ok_or_else(|| format!("No parameter info for method {}", func_name))?
                                         .clone();
 
@@ -1675,7 +1717,7 @@ impl VM {
                                     // makes on `self` still find overrides.
                                     let receiver = Value::Object(actual_class.clone(), obj_ref.clone());
                                     let new_variables =
-                                        bind_arguments(&sig, args, kw, Some(receiver), &func_name)?;
+                                        bind_arguments(&sig, args, kw, Some(receiver), func_name)?;
                                     let frame = Frame {
                                         pc: start_pc,
                                         slots: new_variables,
@@ -2130,7 +2172,7 @@ impl VM {
                                     type_name(source)
                                 ));
                             };
-                            let member = d.borrow().get(&Key::from(name.as_str())).cloned();
+                            let member = d.borrow().get(StrKey(name).view()).cloned();
                             match member {
                                 Some(v) => self.stack.push(v),
                                 None => {
@@ -2439,7 +2481,15 @@ impl VM {
                                             vec![value],
                                         )?;
                                     } else {
-                                        d.borrow_mut().insert(Key::from(prop.as_str()), value);
+                                        // Overwriting an existing field is the
+                                        // common case, and needs no new key.
+                                        let mut fields = d.borrow_mut();
+                                        match fields.get_mut(StrKey(prop).view()) {
+                                            Some(slot) => *slot = value,
+                                            None => {
+                                                fields.insert(Key::from(prop.as_str()), value);
+                                            }
+                                        }
                                     }
                                 }
                                 // `module.name = value`, as Python allows. Only
@@ -2456,12 +2506,13 @@ impl VM {
                         Instruction::GetProperty(ref prop) => {
                             let obj = self.stack.pop().ok_or("Stack underflow")?;
                             // Field names and string dict keys are the same shape,
-                            // so this is built once and reused below.
-                            let prop_key = Key::from(prop.as_str());
+                            // so one borrowed key serves both, with no allocation.
+                            let prop_key = StrKey(prop);
+                            let prop_key = prop_key.view();
 
                             // Builtin method call: `xs.append`, `s.upper`, and so on.
                             // Dict keys win over methods so data access is never shadowed.
-                            let is_dict_key = matches!(&obj, Value::Dict(d) if d.borrow().contains_key(&prop_key));
+                            let is_dict_key = matches!(&obj, Value::Dict(d) if d.borrow().contains_key(prop_key));
                             if !is_dict_key {
                                 // A method of a primitive type resolves straight to
                                 // its implementation, so shadowing the free function
@@ -2532,9 +2583,9 @@ impl VM {
                                 ));
                             }
 
-                            match obj.clone() {
+                            match &obj {
                                 Value::Dict(d) => {
-                                    let found = d.borrow().get(&prop_key).cloned();
+                                    let found = d.borrow().get(prop_key).cloned();
                                     match found {
                                         Some(val) => self.stack.push(val),
                                         None => {
@@ -2543,18 +2594,14 @@ impl VM {
                                     }
                                 }
                                 Value::Object(class_name, d) => {
-                                    let field = d.borrow().get(&prop_key).cloned();
+                                    let field = d.borrow().get(prop_key).cloned();
                                     if let Some(val) = field {
                                         self.stack.push(val);
                                     } else {
                                         // Not a field, so look for a method on this
                                         // class or anything it extends.
-                                        match self.find_method(&class_name, prop) {
+                                        match self.find_method(class_name, prop) {
                                             Some((mangled, _)) => {
-                                                let owner = mangled
-                                                    .rsplit_once('.')
-                                                    .map(|(c, _)| c.to_string())
-                                                    .unwrap_or_else(|| class_name.clone());
                                                 match self.method_kinds.get(&mangled).copied() {
                                                     // Reading the attribute *is* the
                                                     // call: that is what a property is.
@@ -2587,7 +2634,7 @@ impl VM {
                                                     None => self.stack.push(Value::bound_method(
                                                         d.clone(),
                                                         class_name.clone(),
-                                                        owner,
+                                                        mangled,
                                                         prop.clone(),
                                                     )),
                                                 }
@@ -3276,6 +3323,7 @@ impl VM {
     fn invalidate_class_caches(&self) {
         self.method_cache.borrow_mut().clear();
         self.mro_cache.borrow_mut().clear();
+        self.instance_templates.borrow_mut().clear();
     }
 
     /// Mark and clear unreachable dicts to break reference cycles.
@@ -3687,6 +3735,21 @@ impl VM {
     /// base class means a field silently absent, and a missed `deep_copy` means every
     /// instance sharing one mutable default.
     fn new_instance(&mut self, class_name: &str) -> Result<Value, String> {
+        let template = self.instance_template(class_name)?;
+        let mut attributes = HashMap::with_capacity(template.fields.len());
+        for (field, value) in template.fields.iter() {
+            attributes.insert(field.clone(), deep_copy(value));
+        }
+        Ok(Value::new_object(template.name.clone(), attributes))
+    }
+
+    /// The fields a new instance of `class_name` starts with, already merged
+    /// base-first so a subclass overrides, and with the hierarchy checked.
+    /// Values are copied per instance by `new_instance`, never shared.
+    fn instance_template(&self, class_name: &str) -> Result<Rc<InstanceTemplate>, String> {
+        if let Some(template) = self.instance_templates.borrow().get(class_name) {
+            return Ok(Rc::clone(template));
+        }
         let class_val = self
             .globals
             .get(class_name)
@@ -3695,19 +3758,30 @@ impl VM {
         let Value::Class(class) = class_val else {
             return Err(format!("Cannot instantiate non-class {}", class_name));
         };
-        let (name, fields) = (class.name.clone(), Rc::clone(&class.fields));
-        self.check_bases(&name)?;
-
-        // Base class first, so a subclass can override; deep-copied so instances
-        // never share a mutable default.
-        let mut attributes = HashMap::new();
-        for (field, value) in self.inherited_fields(&name).iter().rev() {
-            attributes.insert(Key::from(field.as_str()), deep_copy(value));
+        self.check_bases(&class.name)?;
+        let mut merged: Vec<(Key, Value)> = Vec::new();
+        let own = class.fields.iter().map(|(f, v)| (f, v));
+        for (field, value) in self
+            .inherited_fields(&class.name)
+            .iter()
+            .rev()
+            .map(|(f, v)| (f, v))
+            .chain(own)
+        {
+            let key = Key::from(field.as_str());
+            match merged.iter_mut().find(|(k, _)| *k == key) {
+                Some(slot) => slot.1 = value.clone(),
+                None => merged.push((key, value.clone())),
+            }
         }
-        for (field, value) in fields.iter() {
-            attributes.insert(Key::from(field.as_str()), deep_copy(value));
-        }
-        Ok(Value::new_object(name, attributes))
+        let template = Rc::new(InstanceTemplate {
+            name: class.name.clone(),
+            fields: merged,
+        });
+        self.instance_templates
+            .borrow_mut()
+            .insert(class_name.to_string(), Rc::clone(&template));
+        Ok(template)
     }
 
     /// Refuse a class whose hierarchy names a base that is not a class.
@@ -3828,14 +3902,10 @@ impl VM {
         // supposed to supply. `new B(1)` went through `Instantiate`, which already
         // used the resolved name, so only the class-as-callable form was wrong.
         if let Some((mangled, _)) = self.find_method(actual, "init") {
-            let owner = mangled
-                .strip_suffix(".init")
-                .unwrap_or(actual)
-                .to_string();
             let receiver = Value::bound_method(
                 obj_ref.clone(),
                 actual.clone(),
-                owner,
+                mangled,
                 "init".to_string(),
             );
             // `init`'s own return value is discarded; the object is the result.
@@ -4122,6 +4192,8 @@ impl VM {
         // touch this same iterator, which would panic on a second borrow.
         enum Step {
             Take(Value, usize),
+            /// The next value is already known: a range's, by arithmetic.
+            Give(Value),
             Ask(Value),
             Resume(Rc<RefCell<crate::instructions::GenState>>),
             /// Source iterator(s), plus the function/predicate/index it needs.
@@ -4135,6 +4207,23 @@ impl VM {
         let step = {
             let mut st = state.borrow_mut();
             match &mut *st {
+                // A range's next element is arithmetic, and the general path
+                // below would compute its whole length (a 128-bit division)
+                // on every step to compare against.
+                IterState::Indexed { source: Value::Range(start, stop, step), index } => {
+                    let value = *start as i128 + *index as i128 * *step as i128;
+                    let inside = match (*step).cmp(&0) {
+                        std::cmp::Ordering::Greater => value < *stop as i128,
+                        std::cmp::Ordering::Less => value > *stop as i128,
+                        std::cmp::Ordering::Equal => false,
+                    };
+                    if inside {
+                        *index += 1;
+                        Step::Give(Value::Int(value as i64))
+                    } else {
+                        Step::Done
+                    }
+                }
                 IterState::Indexed { source, index } => {
                     let len = self.iterable_len(source)?;
                     if *index >= len {
@@ -4165,6 +4254,7 @@ impl VM {
 
         match step {
             Step::Done => Ok(None),
+            Step::Give(value) => Ok(Some(value)),
             Step::Take(source, at) => Ok(Some(self.index_into(&source, at)?)),
             // Plain iteration sends nothing in; `send` is the way to pass a value.
             Step::Resume(state) => self.resume_generator(&state, Value::Nil),
@@ -4358,14 +4448,10 @@ impl VM {
         let Some((mangled, _)) = self.find_method(class_name, method) else {
             return Err(format!("'{}' has no {}", class_name, method));
         };
-        let owner = mangled
-            .rsplit_once('.')
-            .map(|(c, _)| c.to_string())
-            .unwrap_or_else(|| class_name.clone());
         let callee = Value::bound_method(
             obj_ref.clone(),
             class_name.clone(),
-            owner,
+            mangled,
             method.to_string(),
         );
         self.call_value(&callee, args)
@@ -4485,7 +4571,7 @@ impl VM {
             Value::Function(n) => (n.clone(), Vec::new(), None),
             Value::Closure(c) => (c.function.clone(), c.captured.clone(), None),
             Value::BoundMethod(bound) => (
-                format!("{}.{}", bound.owner, bound.method),
+                bound.mangled.clone(),
                 Vec::new(),
                 // The real class, so an override still wins — same reason
                 // `CallDynamic` keeps them apart.

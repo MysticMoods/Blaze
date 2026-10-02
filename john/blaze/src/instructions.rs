@@ -340,6 +340,86 @@ pub fn dict_from_strings(map: HashMap<String, Value>) -> Value {
     Value::new_dict(map.into_iter().map(|(k, v)| (Key::Str(k), v)).collect())
 }
 
+/// A key as a map lookup sees it, so a field can be found by `&str` without
+/// building a `Key::Str` — which allocated a `String` on every `obj.x`.
+///
+/// The standard trick for borrowed lookup of an enum key: `Key` borrows as
+/// `dyn KeyView`, and so does `StrKey`. Both must hash exactly as `Key`'s own
+/// `Hash` does, or a lookup misses an entry that is there; `StrKey` mirrors
+/// the `Key::Str` arm, and `key_tests::a_borrowed_name_finds_its_field` pins it.
+pub trait KeyView {
+    /// The string, when this is a string key.
+    fn as_str_key(&self) -> Option<&str>;
+    /// The owned key, when there is one.
+    fn as_key(&self) -> Option<&Key>;
+    fn hash_key(&self, state: &mut dyn std::hash::Hasher);
+}
+
+impl KeyView for Key {
+    fn as_str_key(&self) -> Option<&str> {
+        match self {
+            Key::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_key(&self) -> Option<&Key> {
+        Some(self)
+    }
+    fn hash_key(&self, mut state: &mut dyn std::hash::Hasher) {
+        std::hash::Hash::hash(self, &mut state);
+    }
+}
+
+/// A string key borrowed for lookup: `map.get(StrKey(name).view())`.
+pub struct StrKey<'a>(pub &'a str);
+
+impl StrKey<'_> {
+    pub fn view(&self) -> &dyn KeyView {
+        self
+    }
+}
+
+impl KeyView for StrKey<'_> {
+    fn as_str_key(&self) -> Option<&str> {
+        Some(self.0)
+    }
+    fn as_key(&self) -> Option<&Key> {
+        None
+    }
+    fn hash_key(&self, mut state: &mut dyn std::hash::Hasher) {
+        // Exactly `Key::Str`'s arm of `Hash for Key`.
+        std::hash::Hash::hash(&2u8, &mut state);
+        std::hash::Hash::hash(self.0, &mut state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn KeyView + 'a> for Key {
+    fn borrow(&self) -> &(dyn KeyView + 'a) {
+        self
+    }
+}
+
+impl std::hash::Hash for dyn KeyView + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.hash_key(state);
+    }
+}
+
+impl PartialEq for dyn KeyView + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.as_str_key(), other.as_str_key()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => match (self.as_key(), other.as_key()) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+impl Eq for dyn KeyView + '_ {}
+
 impl From<&str> for Key {
     fn from(s: &str) -> Key {
         Key::Str(s.to_string())
@@ -487,13 +567,13 @@ pub enum Value {
 /// VM already stores locals in a heap-allocated frame, so suspending one costs a
 /// move rather than a copy of a machine stack.
 /// A method bound to its receiver: the receiver's fields, its actual class
-/// (so `self` stays virtual), the class the method was found on, and the
-/// method's name.
+/// (so `self` stays virtual), the mangled `Owner.method` name it was found
+/// under — kept whole so a call need not rebuild it — and the bare name.
 #[derive(Debug, Clone)]
 pub struct BoundMethodValue {
     pub fields: Rc<RefCell<HashMap<Key, Value>>>,
     pub class: String,
-    pub owner: String,
+    pub mangled: String,
     pub method: String,
 }
 
@@ -501,10 +581,10 @@ impl Value {
     pub fn bound_method(
         fields: Rc<RefCell<HashMap<Key, Value>>>,
         class: String,
-        owner: String,
+        mangled: String,
         method: String,
     ) -> Value {
-        Value::BoundMethod(Rc::new(BoundMethodValue { fields, class, owner, method }))
+        Value::BoundMethod(Rc::new(BoundMethodValue { fields, class, mangled, method }))
     }
 
     pub fn bound_class_method(class: String, mangled: String) -> Value {
@@ -1551,6 +1631,21 @@ pub enum Instruction {
 }
 #[cfg(test)]
 mod key_tests {
+    #[test]
+    fn a_borrowed_name_finds_its_field() {
+        use super::{Key, StrKey};
+        let mut map = std::collections::HashMap::new();
+        for name in ["x", "", "longer_field_name", "ünïcode"] {
+            map.insert(Key::from(name), name.len());
+        }
+        map.insert(Key::Int(1), 99);
+        for name in ["x", "", "longer_field_name", "ünïcode"] {
+            assert_eq!(map.get(StrKey(name).view()), Some(&name.len()), "{name}");
+        }
+        assert_eq!(map.get(StrKey("1").view()), None);
+        assert_eq!(map.get(StrKey("missing").view()), None);
+    }
+
     use super::*;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};

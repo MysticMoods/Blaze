@@ -1611,7 +1611,7 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<(&'static str, Native)
 /// `list` wins where a name appears in more than one table and the two differ,
 /// because those implementations (`pop`, `count`, `index`) already dispatch on
 /// the receiver's type themselves.
-pub fn install(globals: &mut HashMap<String, Value>) {
+pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
     for (name, implementation) in DICT_METHODS
         .iter()
         .chain(STR_METHODS)

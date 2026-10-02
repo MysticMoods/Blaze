@@ -13,6 +13,7 @@ mod aio;
 mod lang;
 mod names;
 mod resolver;
+mod fxhash;
 mod instructions;
 mod vm;
 mod stdlib;
