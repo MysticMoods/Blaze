@@ -377,3 +377,48 @@ fn go_to_definition_crosses_into_an_imported_module() {
     assert_eq!(found["range"]["start"], json!({"line": 0, "character": 4}));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn autocomplete_in_scope_and_after_dot() {
+    let uri = "file:///work/app.bl";
+    let text = "import math\n\ndef calc(radius) {\n    return math.pi * radius\n}\n";
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"capabilities": {}}}));
+    input.extend(frame(&open(uri, text)));
+    // In scope inside calc function
+    input.extend(frame(&json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion",
+                               "params": {"textDocument": {"uri": uri},
+                                          "position": {"line": 3, "character": 11}}})));
+    // After `math.`
+    input.extend(frame(&json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion",
+                               "params": {"textDocument": {"uri": uri},
+                                          "position": {"line": 3, "character": 16}}})));
+    input.extend(shutdown_and_exit());
+
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+    let caps = &messages[0]["result"]["capabilities"];
+    assert!(caps.get("completionProvider").is_some());
+
+    let answer = |id: i64| messages.iter().find(|m| m["id"] == id).expect("an answer");
+    let labels = |id: i64| -> Vec<String> {
+        answer(id)["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let in_scope = labels(2);
+    assert!(in_scope.contains(&"radius".to_string()));
+    assert!(in_scope.contains(&"calc".to_string()));
+    assert!(in_scope.contains(&"math".to_string()));
+    assert!(in_scope.contains(&"print".to_string()));
+    assert!(in_scope.contains(&"return".to_string()));
+
+    let math_members = labels(3);
+    assert!(math_members.contains(&"pi".to_string()));
+    assert!(math_members.contains(&"sqrt".to_string()));
+    assert!(math_members.contains(&"sin".to_string()));
+    assert!(!math_members.contains(&"radius".to_string()));
+}

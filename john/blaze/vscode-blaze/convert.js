@@ -54,4 +54,12 @@ function workspaceEdit(vscode, edit) {
   return out;
 }
 
-module.exports = { range, severity, diagnostic, documentSymbol, location, workspaceEdit };
+// A CompletionItem from the protocol.
+function completionItem(vscode, item) {
+  const kind = item.kind ? item.kind - 1 : (vscode.CompletionItemKind ? vscode.CompletionItemKind.Variable : 5);
+  const out = new vscode.CompletionItem(item.label, kind);
+  if (item.detail) out.detail = item.detail;
+  return out;
+}
+
+module.exports = { range, severity, diagnostic, documentSymbol, location, workspaceEdit, completionItem };

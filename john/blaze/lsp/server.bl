@@ -150,6 +150,7 @@ def initialize(params) {
             "definitionProvider": true,
             "referencesProvider": true,
             "renameProvider": {"prepareProvider": true},
+            "completionProvider": {"triggerCharacters": ["."]},
         },
         "serverInfo": {"name": "blaze-lsp", "version": VERSION},
     }
@@ -262,6 +263,18 @@ def rename(params) {
     return {"changes": {uri: edits}}
 }
 
+# Autocomplete at the cursor: in-scope variables and builtins, or members after
+# a dot (an imported module, or `self` in a method).
+def completion(params) {
+    uri = params["textDocument"]["uri"]
+    text = documents.get(uri)
+    if text == nil {
+        return []
+    }
+    at = params["position"]
+    return lang.completions(text, at["line"], at["character"], path_of(uri))
+}
+
 def did_open(params) {
     document = params["textDocument"]
     documents[document["uri"]] = document["text"]
@@ -297,6 +310,7 @@ requests = {
     "textDocument/references": references,
     "textDocument/prepareRename": prepare_rename,
     "textDocument/rename": rename,
+    "textDocument/completion": completion,
 }
 notifications = {
     "textDocument/didOpen": did_open,

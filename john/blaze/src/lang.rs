@@ -15,7 +15,7 @@
 use crate::instructions::{dict_from_strings, Value};
 use chumsky::Parser;
 use logos::Logos;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub fn load() -> Value {
     let mut dict = HashMap::new();
@@ -121,6 +121,22 @@ pub fn load() -> Value {
                 })
             }
             _ => Err("lang.definition expects (source, line, character, [path])".to_string()),
+        }),
+    );
+    dict.insert(
+        "completions".to_string(),
+        Value::NativeFunction(|args| match (args.first(), args.get(1), args.get(2)) {
+            (Some(Value::Str(source)), Some(Value::Int(line)), Some(Value::Int(character))) => {
+                let path = match args.get(3) {
+                    Some(Value::Str(p)) => Some(std::path::PathBuf::from(p.as_str())),
+                    _ => None,
+                };
+                let offset = offset_of(source, (*line).max(0) as usize, (*character).max(0) as usize);
+                let items = completions(source, offset, path.as_deref());
+                let list: Vec<Value> = items.into_iter().map(|item| item.to_value()).collect();
+                Ok(Value::new_list(list))
+            }
+            _ => Err("lang.completions expects (source, line, character, [path])".to_string()),
         }),
     );
     dict_from_strings(dict)
@@ -804,6 +820,568 @@ fn position(source: &str, offset: usize) -> (usize, usize) {
     (line, character)
 }
 
+// LSP CompletionItemKind numbers
+const KIND_METHOD: usize = 2;
+const KIND_FUNCTION: usize = 3;
+const KIND_FIELD: usize = 5;
+const KIND_VARIABLE: usize = 6;
+const KIND_CLASS: usize = 7;
+const KIND_MODULE: usize = 9;
+const KIND_KEYWORD: usize = 14;
+const KIND_CONSTANT: usize = 21;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionItem {
+    pub label: String,
+    pub kind: usize,
+    pub detail: Option<String>,
+}
+
+impl CompletionItem {
+    fn to_value(&self) -> Value {
+        let mut fields = HashMap::new();
+        fields.insert("label".to_string(), Value::Str(self.label.clone()));
+        fields.insert("kind".to_string(), Value::Int(self.kind as i64));
+        if let Some(detail) = &self.detail {
+            fields.insert("detail".to_string(), Value::Str(detail.clone()));
+        }
+        dict_from_strings(fields)
+    }
+}
+
+fn is_inside_comment_or_string(source: &str, offset: usize) -> bool {
+    let line_start = source[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_before = &source[line_start..offset];
+
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut prev = '\0';
+    for c in line_before.chars() {
+        if c == '#' && !in_single && !in_double {
+            return true;
+        }
+        if c == '\'' && prev != '\\' && !in_double {
+            in_single = !in_single;
+        } else if c == '"' && prev != '\\' && !in_single {
+            in_double = !in_double;
+        }
+        prev = c;
+    }
+    (in_single || in_double) && !line_before.contains('{')
+}
+
+fn program_at(source: &str, offset: usize) -> Option<crate::ast::Program> {
+    if let Some(p) = parse(source) {
+        return Some(p);
+    }
+    if offset <= source.len() {
+        let mut dummy = String::with_capacity(source.len() + 8);
+        dummy.push_str(&source[..offset]);
+        dummy.push_str("_dummy_");
+        dummy.push_str(&source[offset..]);
+        if let Some(p) = parse(&dummy) {
+            return Some(p);
+        }
+    }
+    let line_start = source[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_end = source[offset..].find('\n').map(|i| offset + i).unwrap_or(source.len());
+    let mut replaced = String::with_capacity(source.len() + 10);
+    replaced.push_str(&source[..line_start]);
+    replaced.push_str("# dummy\n");
+    if line_end < source.len() {
+        replaced.push_str(&source[line_end + 1..]);
+    }
+    parse(&replaced)
+}
+
+fn find_instantiated_class(
+    program: &crate::ast::Program,
+    var_name: &str,
+    offset: usize,
+) -> Option<String> {
+    let mut candidates: Vec<&crate::ast::FunctionDef> = program.functions.iter().collect();
+    candidates.extend(program.classes.iter().flat_map(|c| c.methods.iter()));
+    while let Some(inside) = candidates.iter().copied().find(|f| f.span.contains(&offset)) {
+        if let Some(c) = scan_instantiated_class(&inside.body, var_name) {
+            return Some(c);
+        }
+        candidates = nested_functions(&inside.body);
+    }
+    scan_instantiated_class(&program.statements, var_name)
+}
+
+fn scan_instantiated_class(body: &[crate::ast::Statement], var_name: &str) -> Option<String> {
+    for stmt in body {
+        if let crate::ast::StatementNode::Assignment { names, values, .. } = &stmt.node {
+            if names.contains(&var_name.to_string()) && values.len() == 1 {
+                if let crate::ast::Expr::Call { callee, .. } = &values[0] {
+                    if let crate::ast::Expr::Variable(c) = &**callee {
+                        return Some(c.clone());
+                    }
+                }
+            }
+        }
+        for inner in blocks_of(stmt) {
+            if let Some(c) = scan_instantiated_class(inner, var_name) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+fn add_class_members(
+    class: &crate::ast::ClassDef,
+    program: &crate::ast::Program,
+    items: &mut Vec<CompletionItem>,
+    seen: &mut HashSet<String>,
+) {
+    for method in &class.methods {
+        if seen.insert(method.name.clone()) {
+            items.push(CompletionItem {
+                label: method.name.clone(),
+                kind: KIND_METHOD,
+                detail: Some(format!("method {}(...)", method.name)),
+            });
+        }
+    }
+    for stmt in &class.fields {
+        if let crate::ast::StatementNode::Assignment { names, .. } = &stmt.node {
+            for name in names {
+                if seen.insert(name.clone()) {
+                    items.push(CompletionItem {
+                        label: name.clone(),
+                        kind: KIND_FIELD,
+                        detail: Some(format!("field {}", name)),
+                    });
+                }
+            }
+        }
+    }
+    for method in &class.methods {
+        scan_self_fields(&method.body, items, seen);
+    }
+    for base_name in &class.extends {
+        let head = base_name.split('.').next().unwrap_or(base_name);
+        if let Some(base) = program.classes.iter().find(|c| c.name == head) {
+            add_class_members(base, program, items, seen);
+        }
+    }
+}
+
+fn scan_self_fields(
+    body: &[crate::ast::Statement],
+    items: &mut Vec<CompletionItem>,
+    seen: &mut HashSet<String>,
+) {
+    for stmt in body {
+        if let crate::ast::StatementNode::SetProperty { obj, property, .. } = &stmt.node {
+            if matches!(obj, crate::ast::Expr::Variable(n) if n == "self")
+                && seen.insert(property.clone())
+            {
+                items.push(CompletionItem {
+                    label: property.clone(),
+                    kind: KIND_FIELD,
+                    detail: Some(format!("field {}", property)),
+                });
+            }
+        }
+        for inner in blocks_of(stmt) {
+            scan_self_fields(inner, items, seen);
+        }
+    }
+}
+
+fn module_exports(module: &str, path: Option<&std::path::Path>) -> Vec<CompletionItem> {
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+
+    if crate::stdlib::NATIVE_MODULES.contains(&module) {
+        if let Some(Value::Dict(dict)) = crate::stdlib::load_module(module) {
+            for (k, v) in dict.borrow().iter() {
+                if let crate::instructions::Key::Str(name) = k {
+                    if seen.insert(name.clone()) {
+                        let (kind, detail) = match v {
+                            Value::NativeFunction(_) | Value::Function(_) | Value::NativeVm(..) => {
+                                (KIND_FUNCTION, Some(format!("{}.{}(...)", module, name)))
+                            }
+                            Value::Class(..) => {
+                                (KIND_CLASS, Some(format!("class {}.{}", module, name)))
+                            }
+                            _ => (KIND_VARIABLE, Some(format!("{}.{}", module, name))),
+                        };
+                        items.push(CompletionItem { label: name.clone(), kind, detail });
+                    }
+                }
+            }
+        }
+    }
+    if let Some(src) = crate::stdlib::embedded_source(module) {
+        if let Some(prog) = parse(src) {
+            add_program_exports(&prog, module, &mut items, &mut seen);
+        }
+    }
+    if let Some(file) = module_file(module, path) {
+        if let Ok(src) = std::fs::read_to_string(&file) {
+            if let Some(prog) = parse(&src) {
+                add_program_exports(&prog, module, &mut items, &mut seen);
+            }
+        }
+    }
+
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    items
+}
+
+fn add_program_exports(
+    program: &crate::ast::Program,
+    module: &str,
+    items: &mut Vec<CompletionItem>,
+    seen: &mut HashSet<String>,
+) {
+    for func in &program.functions {
+        if seen.insert(func.name.clone()) {
+            items.push(CompletionItem {
+                label: func.name.clone(),
+                kind: KIND_FUNCTION,
+                detail: Some(format!("def {}.{}(...)", module, func.name)),
+            });
+        }
+    }
+    for class in &program.classes {
+        if seen.insert(class.name.clone()) {
+            items.push(CompletionItem {
+                label: class.name.clone(),
+                kind: KIND_CLASS,
+                detail: Some(format!("class {}.{}", module, class.name)),
+            });
+        }
+    }
+    let mut vars = HashSet::new();
+    crate::names::bind_all(&program.statements, &mut vars);
+    for v in vars {
+        if seen.insert(v.clone()) {
+            items.push(CompletionItem {
+                label: v.clone(),
+                kind: KIND_VARIABLE,
+                detail: Some(format!("{}.{}", module, v)),
+            });
+        }
+    }
+}
+
+pub fn completions(
+    source: &str,
+    offset: usize,
+    path: Option<&std::path::Path>,
+) -> Vec<CompletionItem> {
+    let offset = offset.min(source.len());
+    let before = &source[..offset];
+
+    if is_inside_comment_or_string(source, offset) {
+        return Vec::new();
+    }
+
+    let prefix_len = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .count();
+    let prefix_start = offset - prefix_len;
+    let before_prefix = &source[..prefix_start];
+    let trimmed_before = before_prefix.trim_end_matches([' ', '\t']);
+
+    // Check if after a dot: `receiver.` or `receiver.prefix`
+    if trimmed_before.ends_with('.') && !trimmed_before.ends_with("..") {
+        let before_dot = trimmed_before[..trimmed_before.len() - 1].trim_end_matches([' ', '\t']);
+        let receiver_chars = before_dot
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+            .collect::<String>();
+        let receiver: String = receiver_chars.chars().rev().collect();
+        if !receiver.is_empty() {
+            let program = program_at(source, offset);
+            if receiver == "self" {
+                if let Some(ref program) = program {
+                    if let Some(class) = program.classes.iter().find(|c| c.span.start <= offset && offset <= c.span.end) {
+                        let mut items = Vec::new();
+                        let mut seen = HashSet::new();
+                        add_class_members(class, program, &mut items, &mut seen);
+                        items.sort_by(|a, b| a.label.cmp(&b.label));
+                        return items;
+                    }
+                }
+            }
+            if let Some(ref program) = program {
+                if let Some(class) = program.classes.iter().find(|c| c.name == receiver) {
+                    let mut items = Vec::new();
+                    let mut seen = HashSet::new();
+                    add_class_members(class, program, &mut items, &mut seen);
+                    items.sort_by(|a, b| a.label.cmp(&b.label));
+                    return items;
+                }
+                if let Some(class_name) = find_instantiated_class(program, &receiver, offset) {
+                    if let Some(class) = program.classes.iter().find(|c| c.name == class_name) {
+                        let mut items = Vec::new();
+                        let mut seen = HashSet::new();
+                        add_class_members(class, program, &mut items, &mut seen);
+                        items.sort_by(|a, b| a.label.cmp(&b.label));
+                        return items;
+                    }
+                }
+            }
+            // Check if receiver is a module
+            let is_module = program.as_ref().is_some_and(|p| {
+                p.statements.iter().any(|s| match &s.node {
+                    crate::ast::StatementNode::Import(m) => m == &receiver,
+                    crate::ast::StatementNode::ImportFrom { names, .. } => names.contains(&receiver),
+                    _ => false,
+                })
+            }) || crate::stdlib::NATIVE_MODULES.contains(&receiver.as_str())
+               || crate::stdlib::EMBEDDED_MODULES.contains(&receiver.as_str());
+
+            if is_module {
+                return module_exports(&receiver, path);
+            }
+            return Vec::new();
+        }
+    }
+
+    // Check if on an import line: `import ` or `from <mod> import `
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_before_prefix = source[line_start..prefix_start].trim();
+    if line_before_prefix.starts_with("from ") && line_before_prefix.contains(" import") {
+        let parts: Vec<&str> = line_before_prefix.split_whitespace().collect();
+        if parts.len() >= 3 && parts[0] == "from" && parts[2] == "import" {
+            let mod_name = parts[1];
+            return module_exports(mod_name, path);
+        }
+    }
+    if line_before_prefix.starts_with("import") {
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        for m in crate::stdlib::NATIVE_MODULES {
+            if seen.insert(m.to_string()) {
+                items.push(CompletionItem {
+                    label: m.to_string(),
+                    kind: KIND_MODULE,
+                    detail: Some("standard library module".to_string()),
+                });
+            }
+        }
+        for m in crate::stdlib::EMBEDDED_MODULES {
+            if seen.insert(m.to_string()) {
+                items.push(CompletionItem {
+                    label: m.to_string(),
+                    kind: KIND_MODULE,
+                    detail: Some("standard library module".to_string()),
+                });
+            }
+        }
+        if let Some(path) = path {
+            if let Some(dir) = path.parent() {
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        if let Some(name) = entry.file_name().to_str() {
+                            if name.ends_with(".bl") && name != path.file_name().and_then(|f| f.to_str()).unwrap_or("") {
+                                let mod_name = &name[..name.len() - 3];
+                                if seen.insert(mod_name.to_string()) {
+                                    items.push(CompletionItem {
+                                        label: mod_name.to_string(),
+                                        kind: KIND_MODULE,
+                                        detail: Some(format!("file {}.bl", mod_name)),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        items.sort_by(|a, b| a.label.cmp(&b.label));
+        return items;
+    }
+
+    // General scope completion
+    let mut map: HashMap<String, CompletionItem> = HashMap::new();
+    let program = program_at(source, offset);
+    if let Some(ref program) = program {
+        let mut chain: Vec<&crate::ast::FunctionDef> = Vec::new();
+        let mut candidates: Vec<&crate::ast::FunctionDef> = program.functions.iter().collect();
+        candidates.extend(program.classes.iter().flat_map(|c| c.methods.iter()));
+        while let Some(inside) = candidates.iter().copied().find(|f| f.span.contains(&offset)) {
+            chain.push(inside);
+            candidates = nested_functions(&inside.body);
+        }
+
+        for func in chain.iter().rev() {
+            for p in &func.params {
+                map.entry(p.name.clone()).or_insert_with(|| CompletionItem {
+                    label: p.name.clone(),
+                    kind: KIND_VARIABLE,
+                    detail: Some("parameter".to_string()),
+                });
+            }
+            if let Some((vararg, _)) = &func.vararg {
+                map.entry(vararg.clone()).or_insert_with(|| CompletionItem {
+                    label: vararg.clone(),
+                    kind: KIND_VARIABLE,
+                    detail: Some("parameter".to_string()),
+                });
+            }
+            let mut locals = HashSet::new();
+            crate::names::bind_all(&func.body, &mut locals);
+            for name in locals {
+                map.entry(name.clone()).or_insert_with(|| CompletionItem {
+                    label: name,
+                    kind: KIND_VARIABLE,
+                    detail: Some("local variable".to_string()),
+                });
+            }
+            for nested in nested_functions(&func.body) {
+                map.entry(nested.name.clone()).or_insert_with(|| CompletionItem {
+                    label: nested.name.clone(),
+                    kind: KIND_FUNCTION,
+                    detail: Some(format!("def {}(...)", nested.name)),
+                });
+            }
+        }
+
+        for f in &program.functions {
+            map.entry(f.name.clone()).or_insert_with(|| CompletionItem {
+                label: f.name.clone(),
+                kind: KIND_FUNCTION,
+                detail: Some(format!("def {}(...)", f.name)),
+            });
+        }
+        for c in &program.classes {
+            map.entry(c.name.clone()).or_insert_with(|| CompletionItem {
+                label: c.name.clone(),
+                kind: KIND_CLASS,
+                detail: Some(format!("class {}", c.name)),
+            });
+        }
+        let mut globals = HashSet::new();
+        crate::names::bind_all(&program.statements, &mut globals);
+        for name in globals {
+            map.entry(name.clone()).or_insert_with(|| CompletionItem {
+                label: name,
+                kind: KIND_VARIABLE,
+                detail: Some("module variable".to_string()),
+            });
+        }
+        for stmt in &program.statements {
+            match &stmt.node {
+                crate::ast::StatementNode::Import(m) => {
+                    map.entry(m.clone()).or_insert_with(|| CompletionItem {
+                        label: m.clone(),
+                        kind: KIND_MODULE,
+                        detail: Some(format!("module {}", m)),
+                    });
+                }
+                crate::ast::StatementNode::ImportFrom { module, names } => {
+                    for n in names {
+                        map.entry(n.clone()).or_insert_with(|| CompletionItem {
+                            label: n.clone(),
+                            kind: KIND_VARIABLE,
+                            detail: Some(format!("from {} import {}", module, n)),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else {
+        use crate::lexer::Token;
+        let tokens: Vec<Token> = Token::lexer(source).filter_map(|t| t.ok()).collect();
+        for (i, t) in tokens.iter().enumerate() {
+            match t {
+                Token::KwDef => {
+                    if let Some(Token::Identifier(name)) = tokens.get(i + 1) {
+                        map.entry(name.clone()).or_insert_with(|| CompletionItem {
+                            label: name.clone(),
+                            kind: KIND_FUNCTION,
+                            detail: Some(format!("def {}(...)", name)),
+                        });
+                    }
+                }
+                Token::KwClass => {
+                    if let Some(Token::Identifier(name)) = tokens.get(i + 1) {
+                        map.entry(name.clone()).or_insert_with(|| CompletionItem {
+                            label: name.clone(),
+                            kind: KIND_CLASS,
+                            detail: Some(format!("class {}", name)),
+                        });
+                    }
+                }
+                Token::KwImport => {
+                    if let Some(Token::Identifier(name)) = tokens.get(i + 1) {
+                        map.entry(name.clone()).or_insert_with(|| CompletionItem {
+                            label: name.clone(),
+                            kind: KIND_MODULE,
+                            detail: Some(format!("module {}", name)),
+                        });
+                    }
+                }
+                Token::Identifier(name) => {
+                    map.entry(name.clone()).or_insert_with(|| CompletionItem {
+                        label: name.clone(),
+                        kind: KIND_VARIABLE,
+                        detail: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    const TYPE_NAMES: &[&str] = &["int", "str", "float", "bool", "list", "dict", "set", "tuple", "bytes"];
+    crate::names::for_each_builtin(|b| {
+        if !map.contains_key(b) {
+            let (kind, detail) = if TYPE_NAMES.contains(&b) {
+                (KIND_CLASS, "builtin type")
+            } else {
+                (KIND_FUNCTION, "builtin function")
+            };
+            map.insert(
+                b.to_string(),
+                CompletionItem {
+                    label: b.to_string(),
+                    kind,
+                    detail: Some(detail.to_string()),
+                },
+            );
+        }
+    });
+
+    for (c, detail) in &[("true", "bool"), ("false", "bool"), ("nil", "nil")] {
+        map.entry(c.to_string()).or_insert_with(|| CompletionItem {
+            label: c.to_string(),
+            kind: KIND_CONSTANT,
+            detail: Some(detail.to_string()),
+        });
+    }
+
+    const KEYWORDS: &[&str] = &[
+        "def", "class", "if", "else", "elif", "while", "return", "yield", "import", "from",
+        "for", "in", "try", "catch", "finally", "throw", "match", "case", "async", "await",
+        "global", "nonlocal", "break", "continue", "assert", "with", "as", "del", "is",
+        "not", "and", "or", "super",
+    ];
+    for &kw in KEYWORDS {
+        map.entry(kw.to_string()).or_insert_with(|| CompletionItem {
+            label: kw.to_string(),
+            kind: KIND_KEYWORD,
+            detail: Some("keyword".to_string()),
+        });
+    }
+
+    let mut items: Vec<CompletionItem> = map.into_values().collect();
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1121,5 +1699,58 @@ print(shapes.area(2), area(3), Square(), shapes.UNIT, shapes.missing, collection
         let found = summary("x = 1\nif true {\n    y = \"s\" // 2\n}\n");
         assert_eq!(found.len(), 1, "{:?}", found);
         assert_eq!((found[0].0, found[0].1, found[0].2), (2, 4, "warning"));
+    }
+
+    #[test]
+    fn completions_in_scope_and_after_dot() {
+        let source = "\
+import math
+
+class Point {
+    def init(self, x, y) {
+        self.x = x
+        self.y = y
+    }
+    def distance(self) {
+        return math.sqrt(self.x * self.x + self.y * self.y)
+    }
+}
+
+p = Point(1, 2)
+";
+        let offset = source.find("return math.").unwrap();
+        let items = completions(source, offset, None);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"self"));
+        assert!(labels.contains(&"Point"));
+        assert!(labels.contains(&"p"));
+        assert!(labels.contains(&"math"));
+        assert!(labels.contains(&"print"));
+        assert!(labels.contains(&"return"));
+
+        let offset = source.find("sqrt(").unwrap();
+        let items = completions(source, offset, None);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"sqrt"));
+        assert!(labels.contains(&"sin"));
+        assert!(labels.contains(&"pi"));
+        assert!(!labels.contains(&"self"));
+
+        let offset = source.find("self.x *").unwrap() + 5;
+        let items = completions(source, offset, None);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"x"));
+        assert!(labels.contains(&"y"));
+        assert!(labels.contains(&"distance"));
+        assert!(labels.contains(&"init"));
+
+        let items = completions("import ", 7, None);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"math"));
+        assert!(labels.contains(&"sys"));
+        assert!(labels.contains(&"collections"));
+
+        let items = completions("x = 1 # some comment", 15, None);
+        assert!(items.is_empty());
     }
 }

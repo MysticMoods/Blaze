@@ -1,7 +1,8 @@
 // Connects VS Code to the Blaze language server, `blaze lsp`.
 //
 // Diagnostics as you type, the outline (Outline view, breadcrumbs, Go to
-// Symbol), Go to Definition, Find All References, and Rename Symbol. The protocol work is in client.js and the
+// Symbol), Go to Definition, Find All References, Rename Symbol, and
+// Autocomplete. The protocol work is in client.js and the
 // type mapping in convert.js; this file is only the wiring, so it is kept
 // small — it is the one part that cannot be tested outside the editor.
 "use strict";
@@ -129,6 +130,19 @@ async function activate(context) {
         return convert.workspaceEdit(vscode, edit);
       },
     }),
+    vscode.languages.registerCompletionItemProvider(
+      SELECTOR,
+      {
+        async provideCompletionItems(doc, position) {
+          const items = await ask("textDocument/completion", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: position.line, character: position.character },
+          });
+          return (items || []).map((item) => convert.completionItem(vscode, item));
+        },
+      },
+      "."
+    ),
   );
 }
 

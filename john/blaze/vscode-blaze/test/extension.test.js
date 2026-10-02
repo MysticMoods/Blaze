@@ -45,6 +45,11 @@ class WorkspaceEdit {
     this.edits.push({ uri: uri.toString(), range, newText });
   }
 }
+class CompletionItem {
+  constructor(label, kind) {
+    Object.assign(this, { label, kind });
+  }
+}
 
 function fakeVscode(settings = {}) {
   const recorded = { diagnostics: new Map(), providers: {}, warnings: [], listeners: {} };
@@ -59,6 +64,34 @@ function fakeVscode(settings = {}) {
     Location,
     Uri,
     WorkspaceEdit,
+    CompletionItem,
+    CompletionItemKind: {
+      Text: 0,
+      Method: 1,
+      Function: 2,
+      Constructor: 3,
+      Field: 4,
+      Variable: 5,
+      Class: 6,
+      Interface: 7,
+      Module: 8,
+      Property: 9,
+      Unit: 10,
+      Value: 11,
+      Enum: 12,
+      Keyword: 13,
+      Snippet: 14,
+      Color: 15,
+      File: 16,
+      Reference: 17,
+      Folder: 18,
+      EnumMember: 19,
+      Constant: 20,
+      Struct: 21,
+      Event: 22,
+      Operator: 23,
+      TypeParameter: 24,
+    },
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     workspace: {
       getConfiguration: () => ({ get: (key, fallback) => (key in settings ? settings[key] : fallback) }),
@@ -92,6 +125,10 @@ function fakeVscode(settings = {}) {
       },
       registerRenameProvider: (_, provider) => {
         recorded.providers.rename = provider;
+        return { dispose() {} };
+      },
+      registerCompletionItemProvider: (_, provider) => {
+        recorded.providers.completion = provider;
         return { dispose() {} };
       },
     },
@@ -162,6 +199,15 @@ test("protocol values map onto VS Code's types", () => {
   // VS Code's SymbolKind.Class is 4 and Method is 5: the protocol's minus one.
   assert.equal(symbol.kind, 4);
   assert.equal(symbol.children[0].kind, 5);
+
+  const comp = convert.completionItem(vscode, {
+    label: "sqrt",
+    kind: 3, // Function in LSP -> 2 in VS Code
+    detail: "math.sqrt",
+  });
+  assert.equal(comp.label, "sqrt");
+  assert.equal(comp.kind, 2);
+  assert.equal(comp.detail, "math.sqrt");
 });
 
 // --- extension.js ------------------------------------------------------------
@@ -223,6 +269,14 @@ test("the extension wires diagnostics, the outline, and definitions to the edito
     recorded.providers.rename.provideRenameEdits(doc, { line: 2, character: 16 }, "twice"),
     /already used/,
   );
+
+  // Autocomplete: in scope inside the twice function.
+  const completions = await recorded.providers.completion.provideCompletionItems(doc, { line: 2, character: 15 });
+  const labels = completions.map((c) => c.label);
+  assert(labels.includes("LIMIT"));
+  assert(labels.includes("n"));
+  assert(labels.includes("print"));
+  assert(labels.includes("return"));
 
   // A document in another language is not sent. The server answers messages
   // in order, so once the outline request after it has come back, anything the

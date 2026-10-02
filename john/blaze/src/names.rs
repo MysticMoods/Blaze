@@ -49,6 +49,15 @@ pub(crate) fn is_builtin(name: &str) -> bool {
     BUILTINS.with(|builtins| builtins.contains(name))
 }
 
+/// Iterate over every name the VM defines before running a program.
+pub(crate) fn for_each_builtin<F: FnMut(&str)>(mut f: F) {
+    BUILTINS.with(|builtins| {
+        for b in builtins {
+            f(b);
+        }
+    });
+}
+
 pub fn undefined_names(program: &Program) -> Vec<Warning> {
     let mut module = HashSet::new();
     for class in &program.classes {
@@ -530,7 +539,7 @@ fn is_pure(e: &Expr) -> bool {
 
 /// Every name a block of statements binds, not descending into nested function
 /// bodies (whose names are their own) but including the nested function's name.
-fn bind_all(statements: &[Statement], out: &mut HashSet<String>) {
+pub(crate) fn bind_all(statements: &[Statement], out: &mut HashSet<String>) {
     for stmt in statements {
         for e in statement_exprs(stmt) {
             bind_comprehensions(e, out);

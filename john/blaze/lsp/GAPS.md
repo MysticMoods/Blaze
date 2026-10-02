@@ -79,6 +79,14 @@ Calls, attributes (a `@property` may run), indexing, and a lone string (a
 docstring) are left alone, and the repository corpus is again the guard that it
 reports nothing in working code.
 
+## Stage nine (autocomplete)
+
+`lang.completions` provides completions at the cursor:
+- In scope: local variables, parameters, module-level functions, classes, globals, imported names, builtins, and language keywords.
+- After a dot (`.`): members of an imported module (`math.`), methods and fields of `self` within a class method, and methods and fields of classes or instantiated objects.
+- On `import` lines: standard library modules and sibling `.bl` files.
+Comments and string literals are suppressed. `vscode-blaze` registers `registerCompletionItemProvider` with `.` as a trigger character.
+
 ## Open
 
 Roughly in the order the next stages will need them.

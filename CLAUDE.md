@@ -1610,7 +1610,9 @@ same definition). `name_tokens` is where the lexing subtleties live — it reach
 into f-string holes and marks attributes and keyword arguments, which look like
 uses of a variable and are not. **Rename refuses rather than risk a changed
 meaning**: a name already used in the file, a builtin, or a name some call passes
-by keyword.
+by keyword. And for autocomplete (`lang.completions`), offering in-scope variables,
+parameters, module globals, builtins, and keywords, or module and class members
+after `.`.
 Diagnostics come from the built-in `lang` module
 ([lang.rs](john/blaze/src/lang.rs)), whose `lang.check(source)` runs exactly what
 `blaze run` runs before executing — invalid input, then the parser, then the checker —
