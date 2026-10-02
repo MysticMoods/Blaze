@@ -96,8 +96,37 @@ def itemgetter(*keys) {
     return several
 }
 
-# `attrgetter` and `methodcaller` are deliberately absent: both need a
-# `getattr`, and Blaze has no way to reach a property by computed name. Reading
-# a field of a plain object works through `itemgetter` -- an object and a dict
-# share one representation -- but that misses `@property` and methods, so
-# offering it under CPython's name would be a half-truth.
+# `attrgetter("name")` is a function that reads an attribute by `getattr`, so
+# a `@property` runs and a method comes back bound, exactly as `obj.name`
+# would. A dotted name walks: `attrgetter("owner.name")`. Several names read
+# a tuple, as `itemgetter` does with several indices.
+def _resolve(obj, dotted) {
+    for part in dotted.split(".") {
+        obj = getattr(obj, part)
+    }
+    return obj
+}
+
+def attrgetter(*names) {
+    if len(names) == 0 { throw "attrgetter expects at least one attribute name" }
+    if len(names) == 1 {
+        only = names[0]
+        def one(obj) { return _resolve(obj, only) }
+        return one
+    }
+    wanted = list(names)
+    def several(obj) {
+        out = []
+        for name in wanted { out.append(_resolve(obj, name)) }
+        return tuple(out)
+    }
+    return several
+}
+
+# `methodcaller("strip", "x")` calls `obj.strip("x")`. Positional arguments
+# only: a `def` cannot collect keywords, so there is nowhere to keep them.
+def methodcaller(name, *args) {
+    saved = list(args)
+    def call(obj) { return getattr(obj, name)(*saved) }
+    return call
+}

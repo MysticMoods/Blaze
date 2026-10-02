@@ -394,6 +394,102 @@ pub static NEXT: NativeVmDef = NativeVmDef {
 };
 
 
+// --- attributes by name -------------------------------------------------------
+//
+// `obj.name` with the name computed. Each goes through the same VM routine the
+// `.` syntax compiles to, so a `@property` runs, a method comes back bound,
+// and a module's members and a dict's keys are reached exactly as written out.
+
+fn attribute_name(value: &Value, function: &str) -> Result<String, String> {
+    match value {
+        Value::Str(name) => Ok(name.clone()),
+        other => Err(format!(
+            "{}(): attribute name must be a string, not {}",
+            function,
+            crate::vm::type_name(other)
+        )),
+    }
+}
+
+/// Whether an error from reading an attribute means "there is no such
+/// attribute" -- the one failure `hasattr` and a `getattr` default absorb. A
+/// property whose getter raises something else still raises, as in Python.
+fn is_missing_attribute(vm: &VM, message: &str) -> bool {
+    // A thrown value is the error itself; otherwise the message is classified
+    // as the VM would classify it on its way to a `catch`.
+    let error = match &vm.pending_error {
+        Some(thrown) => thrown.clone(),
+        None => crate::vm::make_error_value(message),
+    };
+    crate::vm::error_lineage_of(vm, &error)
+        .iter()
+        .any(|kind| kind == "AttributeError")
+}
+
+/// Absorb the failure `is_missing_attribute` approved. A thrown value would
+/// otherwise stay parked and be re-raised by some later, unrelated error.
+fn absorb(vm: &mut VM) {
+    vm.pending_error = None;
+}
+
+pub static GETATTR: NativeVmDef = NativeVmDef {
+    name: "getattr",
+    // Variadic, so an explicit `nil` default is told apart from none at all:
+    // `getattr(o, "x", nil)` answers nil where `getattr(o, "x")` raises.
+    params: &["object", "name", "*default"],
+    func: |vm, args| {
+        let name = attribute_name(&args[1], "getattr")?;
+        let default = match &args[2] {
+            Value::Tuple(rest) if rest.len() > 1 => {
+                return Err(format!(
+                    "getattr() takes at most 3 arguments ({} given)",
+                    rest.len() + 2
+                ))
+            }
+            Value::Tuple(rest) => rest.first().cloned(),
+            _ => None,
+        };
+        match vm.get_attribute(args[0].clone(), &name) {
+            Ok(value) => Ok(value),
+            Err(message) => match default {
+                Some(default) if is_missing_attribute(vm, &message) => {
+                    absorb(vm);
+                    Ok(default)
+                }
+                _ => Err(message),
+            },
+        }
+    },
+};
+
+pub static HASATTR: NativeVmDef = NativeVmDef {
+    name: "hasattr",
+    params: &["object", "name"],
+    func: |vm, args| {
+        let name = attribute_name(&args[1], "hasattr")?;
+        match vm.get_attribute(args[0].clone(), &name) {
+            Ok(_) => Ok(Value::Bool(true)),
+            Err(message) if is_missing_attribute(vm, &message) => {
+                absorb(vm);
+                Ok(Value::Bool(false))
+            }
+            Err(message) => Err(message),
+        }
+    },
+};
+
+pub static SETATTR: NativeVmDef = NativeVmDef {
+    name: "setattr",
+    params: &["object", "name", "value"],
+    func: |vm, args| {
+        let name = attribute_name(&args[1], "setattr")?;
+        let mut args = args.into_iter();
+        let (object, value) = (args.next().unwrap_or(Value::Nil), args.nth(1).unwrap_or(Value::Nil));
+        vm.set_attribute(object, &name, value)?;
+        Ok(Value::Nil)
+    },
+};
+
 // --- the conversions ---------------------------------------------------------
 //
 // These take no callback, but they need every element, and "every element" now
@@ -609,7 +705,8 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<&'static NativeVmDef> 
 pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
     for def in [
         &SORTED, &MIN, &MAX, &MAP, &FILTER, &REDUCE, &ANY, &ALL, &ENUMERATE, &ZIP, &SORT,
-        &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR, &APPLY,
+        &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR, &APPLY, &GETATTR,
+        &HASATTR, &SETATTR,
     ] {
         globals.insert(def.name.to_string(), Value::NativeVm(def, None));
     }

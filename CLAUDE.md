@@ -933,6 +933,30 @@ Mechanics:
 
 Absent: a decorator that wraps a method, and `@property` on anything but a method.
 
+### Attributes by name: `getattr`, `setattr`, `hasattr`
+
+`GetProperty` and `SetProperty` are `VM::push_attribute` and
+`VM::set_attribute`, and the three builtins in
+[callbacks.rs](john/blaze/src/callbacks.rs) call the same two methods. That is
+the whole design: **there is one definition of attribute access**, so a
+computed name reaches fields, bound methods, a `@property` (which runs), a
+classmethod, a module member, a dict key, and a built-in type's method exactly
+as the dotted form does. It was possible once properties were found to be called
+re-entrantly (`call_dunder_value`) rather than by pushing a frame — neither arm
+touches `pc`, so either can run from a builtin.
+
+Two details:
+
+- **`getattr`'s default is variadic** (`*default`), because a `NativeVmDef`
+  pads omitted arguments with `nil`: `getattr(o, "x", nil)` must answer `nil`,
+  where `getattr(o, "x")` raises.
+- **Only an `AttributeError` is absorbed** by a default or by `hasattr`, judged
+  by `error_lineage_of` on the thrown value or the classified message. A
+  property whose getter raises anything else still raises, as in Python 3 — and
+  an absorbed thrown value is cleared from `pending_error`, or a later unrelated
+  error would re-raise it. "Property x not found" is classified as
+  `AttributeError` for this reason; it was `NameError`.
+
 ### Iteration
 
 `for` compiles to two instructions and nothing else:
@@ -1252,12 +1276,10 @@ without bound, so `Fraction(1, 3) * 3` is exactly 1).
 
 Three of the newer ones are worth a note:
 
-- **`operator` has no `attrgetter` or `methodcaller`**, deliberately. Both need
-  a `getattr`, and there is none: the `GetProperty` dispatch runs inside the VM
-  loop and can re-enter to call a `@property`, so it is not a function a builtin
-  can borrow. `itemgetter` works, and an object and a dict share one
-  representation, but offering the attribute forms under CPython's names would
-  miss properties and methods — a half-truth is worse than an absence.
+- **`operator.attrgetter` and `methodcaller` are written on `getattr`**, so a
+  `@property` runs and a method comes back bound, as `obj.name` would. They
+  were absent until `getattr` existed, rather than offered as an `itemgetter`
+  that would have missed properties and methods.
 - **`unittest` registers tests by passing the function**, not by naming methods
   `test_*`. There is no reflection, so a `TestCase` cannot enumerate its own
   methods.

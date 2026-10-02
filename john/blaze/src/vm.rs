@@ -694,6 +694,233 @@ impl VM {
     /// back. That re-entrancy is what lets `sorted(xs, key=f)` exist: a callback
     /// has to be invoked in the middle of the builtin's own logic, so returning a
     /// jump target the way `dispatch_dunder` does is not enough.
+    /// `obj.prop = value`: a property's setter if it has one, otherwise the
+    /// field. The whole of `SetProperty`, shared with `setattr`.
+    pub(crate) fn set_attribute(&mut self, obj: Value, prop: &String, value: Value) -> Result<(), String> {
+        match obj {
+            Value::Object(ref class_name, ref d) => {
+                // A property is looked up before the field
+                // store, and this ordering is not optional:
+                // `GetProperty` checks fields *first*, so
+                // writing a field named like a property would
+                // shadow the getter permanently.
+                let getter = self.find_method(class_name, prop);
+                let is_property = getter.as_ref().is_some_and(|(m, _)| {
+                    self.method_kinds.get(m).copied()
+                        == Some(MethodKind::Property)
+                });
+                if is_property {
+                    let setter_name = format!(
+                        "{}{}",
+                        prop,
+                        crate::compiler::SETTER_SUFFIX
+                    );
+                    if self.find_method(class_name, &setter_name).is_none() {
+                        return Err(format!(
+                            "Cannot set '{}': property of '{}' has no setter",
+                            prop, class_name
+                        ));
+                    }
+                    let receiver = obj.clone();
+                    self.call_dunder_value(
+                        &receiver,
+                        &setter_name,
+                        vec![value],
+                    )?;
+                } else {
+                    // Overwriting an existing field is the
+                    // common case, and needs no new key.
+                    let mut fields = d.borrow_mut();
+                    match fields.get_mut(StrKey(prop).view()) {
+                        Some(slot) => *slot = value,
+                        None => {
+                            fields.insert(Key::from(prop.as_str()), value);
+                        }
+                    }
+                }
+            }
+            // `module.name = value`, as Python allows. Only
+            // for a module's namespace: on an ordinary dict
+            // it stays an error, as `d.x = 1` is in Python.
+            Value::Dict(ref d)
+                if self.module_namespaces.contains(&(Rc::as_ptr(d) as usize)) =>
+            {
+                d.borrow_mut().insert(Key::from(prop.as_str()), value);
+            }
+            _ => return Err("Cannot set property on non-object".to_string()),
+        }
+        Ok(())
+    }
+
+    /// `obj.prop` as a value; see `push_attribute`.
+    pub(crate) fn get_attribute(&mut self, obj: Value, prop: &String) -> Result<Value, String> {
+        self.push_attribute(obj, prop)?;
+        self.stack.pop().ok_or_else(|| "Stack underflow".to_string())
+    }
+
+    /// Push `obj.prop`: a field, a method bound to its receiver, a property's
+    /// value, or a built-in type's method. The whole of `GetProperty`, kept
+    /// here so `getattr` reaches an attribute by exactly the same rules as
+    /// writing it out does -- including running a `@property`.
+    fn push_attribute(&mut self, obj: Value, prop: &String) -> Result<(), String> {
+        // Field names and string dict keys are the same shape,
+        // so one borrowed key serves both, with no allocation.
+        let prop_key = StrKey(prop);
+        let prop_key = prop_key.view();
+
+        // Builtin method call: `xs.append`, `s.upper`, and so on.
+        // Dict keys win over methods so data access is never shadowed.
+        let is_dict_key = matches!(&obj, Value::Dict(d) if d.borrow().contains_key(prop_key));
+        if !is_dict_key {
+            // A method of a primitive type resolves straight to
+            // its implementation, so shadowing the free function
+            // of the same name cannot break the method call.
+            // A method that may take a callback comes first, so
+            // `xs.sort(key=f)` finds the re-entrant version.
+            if let Some(def) = crate::callbacks::method_for(&obj, prop) {
+                self.stack.push(Value::NativeVm(def, Some(Rc::new(obj))));
+                return Ok(());
+            }
+            if let Some((method, implementation)) =
+                crate::builtins::method_for(&obj, prop)
+            {
+                self.stack.push(Value::BoundNative(
+                    Rc::new(obj),
+                    method,
+                    implementation,
+                ));
+                return Ok(());
+            }
+            // The generic helpers are still ordinary globals.
+            if let Some(method) = builtin_method_for(&obj, prop) {
+                match self.globals.get(method).cloned() {
+                    Some(Value::NativeFunction(f)) => {
+                        self.stack.push(Value::BoundNative(
+                            Rc::new(obj),
+                            method,
+                            f,
+                        ));
+                    }
+                    // `sorted`, `min`, and `max` take a
+                    // callback, so they arrive as this shape.
+                    Some(Value::NativeVm(def, _)) => {
+                        self.stack
+                            .push(Value::NativeVm(def, Some(Rc::new(obj))));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "Builtin '{}' is unavailable",
+                            method
+                        ))
+                    }
+                }
+                return Ok(());
+            }
+        }
+
+        // `Class.method` yields the plain function, so a method
+        // that does not take `self` acts as a static method.
+        if let Value::Class(class) = &obj {
+            let class_name = &class.name;
+            if let Some((mangled, _)) = self.find_method(class_name, prop) {
+                // A classmethod reached through the class binds
+                // that class. Everything else — including a
+                // property's getter — is the plain function,
+                // which is what makes a `self`-less method act
+                // as a static one.
+                match self.method_kinds.get(&mangled).copied() {
+                    Some(MethodKind::Class) => self.stack.push(
+                        Value::bound_class_method(class_name.clone(), mangled),
+                    ),
+                    _ => self.stack.push(Value::Function(mangled)),
+                }
+                return Ok(());
+            }
+            return Err(format!(
+                "No method '{}' on class {}", prop, class_name
+            ));
+        }
+
+        match &obj {
+            Value::Dict(d) => {
+                let found = d.borrow().get(prop_key).cloned();
+                match found {
+                    Some(val) => self.stack.push(val),
+                    None => {
+                        return Err(format!("Property {} not found", prop))
+                    }
+                }
+            }
+            Value::Object(class_name, d) => {
+                let field = d.borrow().get(prop_key).cloned();
+                if let Some(val) = field {
+                    self.stack.push(val);
+                } else {
+                    // Not a field, so look for a method on this
+                    // class or anything it extends.
+                    match self.find_method(class_name, prop) {
+                        Some((mangled, _)) => {
+                            match self.method_kinds.get(&mangled).copied() {
+                                // Reading the attribute *is* the
+                                // call: that is what a property is.
+                                Some(MethodKind::Property) => {
+                                    let receiver = Value::Object(
+                                        class_name.clone(),
+                                        d.clone(),
+                                    );
+                                    let value = self.call_dunder_value(
+                                        &receiver,
+                                        prop,
+                                        Vec::new(),
+                                    )?;
+                                    self.stack.push(value);
+                                }
+                                // No receiver, even through an
+                                // instance.
+                                Some(MethodKind::Static) => {
+                                    self.stack.push(Value::Function(mangled))
+                                }
+                                // The *actual* class, so a
+                                // subclass's classmethod sees
+                                // itself rather than the owner.
+                                Some(MethodKind::Class) => {
+                                    self.stack.push(Value::bound_class_method(
+                                        class_name.to_string(),
+                                        mangled,
+                                    ))
+                                }
+                                None => self.stack.push(Value::bound_method(
+                                    d.clone(),
+                                    class_name.clone(),
+                                    mangled,
+                                    prop.clone(),
+                                )),
+                            }
+                        }
+                        None => {
+                            return Err(format!("Property {} not found on object {}", prop, class_name));
+                        }
+                    }
+                }
+            }
+            Value::List(_)
+            | Value::Str(_)
+            | Value::Tuple(_)
+            | Value::Set(_)
+            | Value::Range(..) => {
+                return Err(format!(
+                    "No method '{}' on {}",
+                    prop,
+                    type_name(&obj)
+                ))
+            }
+            other => return Err(format!(
+                "Cannot read property '{}' of {:?}", prop, other
+            )),
+        }
+        Ok(())
+    }
+
     /// Run `instruction` if it is one of the hot, simple cases, and say whether
     /// it was. Anything else — an operand of another type, an overflow, an
     /// empty stack — answers `false` *before changing anything*, and the full
@@ -2600,217 +2827,13 @@ impl VM {
                         Instruction::SetProperty(ref prop) => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
                             let obj = self.stack.pop().ok_or("Stack underflow")?;
-                            match obj {
-                                Value::Object(ref class_name, ref d) => {
-                                    // A property is looked up before the field
-                                    // store, and this ordering is not optional:
-                                    // `GetProperty` checks fields *first*, so
-                                    // writing a field named like a property would
-                                    // shadow the getter permanently.
-                                    let getter = self.find_method(class_name, prop);
-                                    let is_property = getter.as_ref().is_some_and(|(m, _)| {
-                                        self.method_kinds.get(m).copied()
-                                            == Some(MethodKind::Property)
-                                    });
-                                    if is_property {
-                                        let setter_name = format!(
-                                            "{}{}",
-                                            prop,
-                                            crate::compiler::SETTER_SUFFIX
-                                        );
-                                        if self.find_method(class_name, &setter_name).is_none() {
-                                            return Err(format!(
-                                                "Cannot set '{}': property of '{}' has no setter",
-                                                prop, class_name
-                                            ));
-                                        }
-                                        let receiver = obj.clone();
-                                        self.call_dunder_value(
-                                            &receiver,
-                                            &setter_name,
-                                            vec![value],
-                                        )?;
-                                    } else {
-                                        // Overwriting an existing field is the
-                                        // common case, and needs no new key.
-                                        let mut fields = d.borrow_mut();
-                                        match fields.get_mut(StrKey(prop).view()) {
-                                            Some(slot) => *slot = value,
-                                            None => {
-                                                fields.insert(Key::from(prop.as_str()), value);
-                                            }
-                                        }
-                                    }
-                                }
-                                // `module.name = value`, as Python allows. Only
-                                // for a module's namespace: on an ordinary dict
-                                // it stays an error, as `d.x = 1` is in Python.
-                                Value::Dict(ref d)
-                                    if self.module_namespaces.contains(&(Rc::as_ptr(d) as usize)) =>
-                                {
-                                    d.borrow_mut().insert(Key::from(prop.as_str()), value);
-                                }
-                                _ => return Err("Cannot set property on non-object".to_string()),
-                            }
+                            self.set_attribute(obj, prop, value)?;
                         }
                         Instruction::GetProperty(ref prop) => {
                             let obj = self.stack.pop().ok_or("Stack underflow")?;
-                            // Field names and string dict keys are the same shape,
-                            // so one borrowed key serves both, with no allocation.
-                            let prop_key = StrKey(prop);
-                            let prop_key = prop_key.view();
-
-                            // Builtin method call: `xs.append`, `s.upper`, and so on.
-                            // Dict keys win over methods so data access is never shadowed.
-                            let is_dict_key = matches!(&obj, Value::Dict(d) if d.borrow().contains_key(prop_key));
-                            if !is_dict_key {
-                                // A method of a primitive type resolves straight to
-                                // its implementation, so shadowing the free function
-                                // of the same name cannot break the method call.
-                                // A method that may take a callback comes first, so
-                                // `xs.sort(key=f)` finds the re-entrant version.
-                                if let Some(def) = crate::callbacks::method_for(&obj, prop) {
-                                    self.stack.push(Value::NativeVm(def, Some(Rc::new(obj))));
-                                    return Ok(());
-                                }
-                                if let Some((method, implementation)) =
-                                    crate::builtins::method_for(&obj, prop)
-                                {
-                                    self.stack.push(Value::BoundNative(
-                                        Rc::new(obj),
-                                        method,
-                                        implementation,
-                                    ));
-                                    return Ok(());
-                                }
-                                // The generic helpers are still ordinary globals.
-                                if let Some(method) = builtin_method_for(&obj, prop) {
-                                    match self.globals.get(method).cloned() {
-                                        Some(Value::NativeFunction(f)) => {
-                                            self.stack.push(Value::BoundNative(
-                                                Rc::new(obj),
-                                                method,
-                                                f,
-                                            ));
-                                        }
-                                        // `sorted`, `min`, and `max` take a
-                                        // callback, so they arrive as this shape.
-                                        Some(Value::NativeVm(def, _)) => {
-                                            self.stack
-                                                .push(Value::NativeVm(def, Some(Rc::new(obj))));
-                                        }
-                                        _ => {
-                                            return Err(format!(
-                                                "Builtin '{}' is unavailable",
-                                                method
-                                            ))
-                                        }
-                                    }
-                                    return Ok(());
-                                }
-                            }
-
-                            // `Class.method` yields the plain function, so a method
-                            // that does not take `self` acts as a static method.
-                            if let Value::Class(class) = &obj {
-                                let class_name = &class.name;
-                                if let Some((mangled, _)) = self.find_method(class_name, prop) {
-                                    // A classmethod reached through the class binds
-                                    // that class. Everything else — including a
-                                    // property's getter — is the plain function,
-                                    // which is what makes a `self`-less method act
-                                    // as a static one.
-                                    match self.method_kinds.get(&mangled).copied() {
-                                        Some(MethodKind::Class) => self.stack.push(
-                                            Value::bound_class_method(class_name.clone(), mangled),
-                                        ),
-                                        _ => self.stack.push(Value::Function(mangled)),
-                                    }
-                                    return Ok(());
-                                }
-                                return Err(format!(
-                                    "No method '{}' on class {}", prop, class_name
-                                ));
-                            }
-
-                            match &obj {
-                                Value::Dict(d) => {
-                                    let found = d.borrow().get(prop_key).cloned();
-                                    match found {
-                                        Some(val) => self.stack.push(val),
-                                        None => {
-                                            return Err(format!("Property {} not found", prop))
-                                        }
-                                    }
-                                }
-                                Value::Object(class_name, d) => {
-                                    let field = d.borrow().get(prop_key).cloned();
-                                    if let Some(val) = field {
-                                        self.stack.push(val);
-                                    } else {
-                                        // Not a field, so look for a method on this
-                                        // class or anything it extends.
-                                        match self.find_method(class_name, prop) {
-                                            Some((mangled, _)) => {
-                                                match self.method_kinds.get(&mangled).copied() {
-                                                    // Reading the attribute *is* the
-                                                    // call: that is what a property is.
-                                                    Some(MethodKind::Property) => {
-                                                        let receiver = Value::Object(
-                                                            class_name.clone(),
-                                                            d.clone(),
-                                                        );
-                                                        let value = self.call_dunder_value(
-                                                            &receiver,
-                                                            prop,
-                                                            Vec::new(),
-                                                        )?;
-                                                        self.stack.push(value);
-                                                    }
-                                                    // No receiver, even through an
-                                                    // instance.
-                                                    Some(MethodKind::Static) => {
-                                                        self.stack.push(Value::Function(mangled))
-                                                    }
-                                                    // The *actual* class, so a
-                                                    // subclass's classmethod sees
-                                                    // itself rather than the owner.
-                                                    Some(MethodKind::Class) => {
-                                                        self.stack.push(Value::bound_class_method(
-                                                            class_name.to_string(),
-                                                            mangled,
-                                                        ))
-                                                    }
-                                                    None => self.stack.push(Value::bound_method(
-                                                        d.clone(),
-                                                        class_name.clone(),
-                                                        mangled,
-                                                        prop.clone(),
-                                                    )),
-                                                }
-                                            }
-                                            None => {
-                                                return Err(format!("Property {} not found on object {}", prop, class_name));
-                                            }
-                                        }
-                                    }
-                                }
-                                Value::List(_)
-                                | Value::Str(_)
-                                | Value::Tuple(_)
-                                | Value::Set(_)
-                                | Value::Range(..) => {
-                                    return Err(format!(
-                                        "No method '{}' on {}",
-                                        prop,
-                                        type_name(&obj)
-                                    ))
-                                }
-                                other => return Err(format!(
-                                    "Cannot read property '{}' of {:?}", prop, other
-                                )),
-                            }
+                            self.push_attribute(obj, prop)?;
                         }
+
                         Instruction::Import(ref name) => {
                             let module = match crate::stdlib::load_module(name) {
                                 Some(m) => m,
@@ -5405,7 +5428,7 @@ pub(crate) fn error_value(message: &str) -> Value {
     make_error_value(message)
 }
 
-fn make_error_value(message: &str) -> Value {
+pub(crate) fn make_error_value(message: &str) -> Value {
     // First, because "StopIteration" would otherwise fall through to
     // `RuntimeError` and `ForIter` would stop recognising the end of an iteration.
     let kind = if message == "StopIteration" || message.starts_with("StopIteration:") {
@@ -5426,7 +5449,11 @@ fn make_error_value(message: &str) -> Value {
         "KeyError"
     } else if message.starts_with("Division by zero") || message.starts_with("Modulo by zero") {
         "ZeroDivisionError"
-    } else if message.starts_with("No method ") || message.starts_with("No property ") {
+    } else if message.starts_with("No method ")
+        || message.starts_with("No property ")
+        || (message.starts_with("Property ") && message.contains(" not found"))
+        || message.starts_with("Cannot read property ")
+    {
         // Python's name for this, so `catch e { if e.kind == "AttributeError" }`
         // reads the same in both languages.
         "AttributeError"

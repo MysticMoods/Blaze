@@ -1,0 +1,73 @@
+# getattr, setattr, and hasattr reach an attribute by a computed name, by the
+# same rules as writing `obj.name` out: fields, bound methods, properties
+# (which run), class-level methods, and a module's members.
+# Checked line for line against a CPython twin.
+import math
+
+class Temperature {
+    def init(self, celsius) {
+        self.celsius = celsius
+    }
+    @property
+    def fahrenheit(self) {
+        return self.celsius * 9 / 5 + 32
+    }
+    @fahrenheit.setter
+    def fahrenheit(self, value) {
+        self.celsius = (value - 32) * 5 / 9
+    }
+    @property
+    def broken(self) {
+        return 1 // 0
+    }
+    def describe(self, unit) {
+        return f"{getattr(self, unit)} {unit}"
+    }
+}
+
+t = Temperature(100)
+print(getattr(t, "celsius"), getattr(t, "fahrenheit"))
+print(t.describe("celsius"), t.describe("fahrenheit"))
+method = getattr(t, "describe")
+print(method("celsius"))
+
+setattr(t, "celsius", 0)
+print(t.celsius, t.fahrenheit)
+setattr(t, "fahrenheit", 212)
+print(t.celsius)
+setattr(t, "label", "boiling")
+print(t.label, hasattr(t, "label"))
+
+print(hasattr(t, "celsius"), hasattr(t, "fahrenheit"), hasattr(t, "describe"))
+print(hasattr(t, "kelvin"), getattr(t, "kelvin", "none"), getattr(t, "kelvin", nil))
+
+# A getter that raises something other than "no such attribute" still raises,
+# from hasattr as well as getattr.
+try {
+    hasattr(t, "broken")
+} catch e {
+    print("hasattr:", e.kind)
+}
+try {
+    getattr(t, "broken", 0)
+} catch e {
+    print("getattr:", e.kind)
+}
+try {
+    getattr(t, "kelvin")
+} catch e {
+    print("missing:", e.kind)
+}
+try {
+    t.kelvin
+} catch e {
+    print("dotted:", e.kind)
+}
+
+print(getattr(math, "floor")(2.5), hasattr(math, "tau"), hasattr(math, "nope"))
+print(getattr("text", "upper")(), getattr([3, 1, 2], "index")(2))
+
+fields = ["celsius", "label"]
+for name in fields {
+    print(name, "=", getattr(t, name))
+}

@@ -1,0 +1,16 @@
+100 212
+100 celsius 212 fahrenheit
+100 celsius
+0 32
+100
+boiling true
+true true true
+false none nil
+hasattr: ZeroDivisionError
+getattr: ZeroDivisionError
+missing: AttributeError
+dotted: AttributeError
+2 true false
+TEXT 2
+celsius = 100
+label = boiling

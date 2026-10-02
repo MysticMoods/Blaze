@@ -248,6 +248,11 @@ print(r.area)              # 40
 print(Rect.square(5).area) # 25 -- `cls(...)` builds the right class
 print(Rect(2, 5).area)     # 10 -- a class is callable, as well as `new`
 
+# Attributes by computed name, by the same rules as the dotted form
+print(getattr(r, "area"))         # 40 -- the property runs
+setattr(r, "width", 2)            # through the setter
+print(hasattr(r, "depth"), getattr(r, "depth", 0))   # false 0
+
 # Multiple inheritance uses a C3 linearization, like Python
 class Timestamped { stamped = true }
 class Fancy extends Counter, Timestamped {
@@ -572,8 +577,7 @@ cannot tell them apart from a script.
 | `sqlite`, `ffi`, `process`, `aio`, `tkinter` | database, C calls, subprocesses, event loop, Windows GUI |
 | `lang` | Blaze's own lexer, parser, and checker: `lang.check(source)` returns every diagnostic `blaze run` would report, with editor-ready positions |
 
-Still missing: `struct` (binary packing), `getattr` (and so
-`operator.attrgetter` and `methodcaller`), `dataclasses`, and TLS for raw
+Still missing: `struct` (binary packing), `dataclasses`, and TLS for raw
 sockets. `time` and `datetime` are UTC-only.
 
 Modules written in Blaze live in [blaze/src/bl/](blaze/src/bl/) and are worth
@@ -732,9 +736,6 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   caught by a bare `catch e`, but a typed clause cannot match it — there is
   nothing to match against. Throw `ValueError("text")` if you want it caught by
   type.
-- **No `getattr`.** Reaching a property by computed name is not possible, which
-  is why `operator.attrgetter` and `methodcaller` are absent. This is the
-  largest remaining hole.
 - **Both spread forms work: `f(*xs)` and `f(**d)`.** Either can go into any call,
   including constructors and methods, mixed with ordinary and keyword arguments.
   A `**d` must be written last. (`apply(f, args)` predates the syntax and still
@@ -757,8 +758,6 @@ Blaze is early and these are real. They are being worked on in roughly this orde
 - **Parameter defaults and class fields must be constants.** Both are evaluated once
   at compile time then deep-copied per use, so a mutable one cannot accumulate.
   Anything depending on runtime state belongs in `init`.
-- **`min`/`max` take an iterable, not several arguments.** CPython's `max(a, b, c)`
-  spelling is not accepted; write `max([a, b, c])`.
 - **No async generators**, and no `async for`/`async with`. A function is a
   generator or a coroutine, not both.
 - **`math` and `range` do not accept arbitrary-precision integers.** `math` is

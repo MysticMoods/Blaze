@@ -1,0 +1,31 @@
+# Checked line for line against a CPython twin.
+from operator import attrgetter, methodcaller
+
+class Owner {
+    def init(self, name) {
+        self.name = name
+    }
+}
+class Pet {
+    def init(self, name, age, owner) {
+        self.name = name
+        self.age = age
+        self.owner = owner
+    }
+    @property
+    def label(self) {
+        return f"{self.name} ({self.age})"
+    }
+    def greet(self, greeting, punctuation) {
+        return f"{greeting}, {self.name}{punctuation}"
+    }
+}
+
+pets = [Pet("rex", 5, Owner("ann")), Pet("tom", 2, Owner("bob")), Pet("ace", 9, Owner("cy"))]
+print([p.name for p in sorted(pets, key=attrgetter("age"))])
+print([attrgetter("label")(p) for p in pets])
+print([attrgetter("owner.name")(p) for p in pets])
+print(attrgetter("name", "age")(pets[0]))
+print(list(map(methodcaller("greet", "hi", "!"), pets)))
+print(list(map(methodcaller("upper"), ["a", "b"])))
+print(methodcaller("strip", "x")("xxhixx"))
