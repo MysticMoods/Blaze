@@ -25,7 +25,9 @@ pub struct Frame {
     pub slots: Vec<Value>,
     /// Locals that a nested function closes over, kept in shared cells so the
     /// closure and this frame see each other's writes.
-    pub cells: HashMap<u16, Rc<RefCell<Value>>>,
+    /// `FastMap` rather than `HashMap`: every call builds one, and the
+    /// default hasher's constructor reads a thread-local per call.
+    pub cells: FastMap<u16, Rc<RefCell<Value>>>,
     /// Cells this frame captured from its defining scope.
     pub captured: Vec<Rc<RefCell<Value>>>,
     pub func_name: Option<String>,
@@ -34,14 +36,14 @@ pub struct Frame {
     pub discard_return: bool,
 }
 
-/// One class's cached method lookups: method name to the mangled name and
-/// start of the method that answers it, or `None` for a method it lacks.
 /// See `VM::instance_template`.
 struct InstanceTemplate {
     name: String,
     fields: Vec<(Key, Value)>,
 }
 
+/// One class's cached method lookups: method name to the mangled name and
+/// start of the method that answers it, or `None` for a method it lacks.
 type MethodsOfClass = FastMap<String, Option<(String, usize)>>;
 
 /// Which file a run of instructions was compiled from, so a traceback can name
@@ -644,7 +646,7 @@ impl VM {
             frames: vec![Frame {
                 pc: 0,
                 slots: Vec::new(),
-                cells: HashMap::new(),
+                cells: FastMap::default(),
                 captured: Vec::new(),
                 func_name: Some("<main>".to_string()),
                 discard_return: false,
@@ -692,6 +694,141 @@ impl VM {
     /// back. That re-entrancy is what lets `sorted(xs, key=f)` exist: a callback
     /// has to be invoked in the middle of the builtin's own logic, so returning a
     /// jump target the way `dispatch_dunder` does is not enough.
+    /// Run `instruction` if it is one of the hot, simple cases, and say whether
+    /// it was. Anything else — an operand of another type, an overflow, an
+    /// empty stack — answers `false` *before changing anything*, and the full
+    /// dispatch handles it, errors included. So this can only ever agree with
+    /// the general arm it shortcuts; it is never the definition of an
+    /// instruction.
+    #[inline(always)]
+    fn fast_step(&mut self, instruction: &Instruction, pc: &mut usize) -> bool {
+        match *instruction {
+            Instruction::LoadLocal(slot) => {
+                let Some(value) = self.frames.last().and_then(|f| f.slots.get(slot as usize)) else {
+                    return false;
+                };
+                let value = value.clone();
+                self.stack.push(value);
+            }
+            Instruction::StoreLocal(slot) => {
+                let Some(frame) = self.frames.last_mut() else {
+                    return false;
+                };
+                let Some(target) = frame.slots.get_mut(slot as usize) else {
+                    return false;
+                };
+                let Some(value) = self.stack.pop() else {
+                    return false;
+                };
+                *target = value;
+            }
+            Instruction::Push(ref value) => self.stack.push(value.clone()),
+            Instruction::Jump(target) => *pc = target,
+            // A bound name; an unbound one may still be a function, or an error.
+            Instruction::LoadGlobal(ref name) => {
+                let Some(value) = self.globals.get(name) else {
+                    return false;
+                };
+                let value = value.clone();
+                self.stack.push(value);
+            }
+            // A field that exists. A missing one may be a method or a property.
+            Instruction::GetProperty(ref prop) => {
+                let Some(Value::Object(_, fields)) = self.stack.last() else {
+                    return false;
+                };
+                let Some(value) = fields.borrow().get(StrKey(prop).view()).cloned() else {
+                    return false;
+                };
+                *self.stack.last_mut().expect("checked above") = value;
+            }
+            // Stepping a range, by the same arithmetic as `advance_iterator`.
+            Instruction::ForIter(target) => {
+                let Some(Value::Iterator(state)) = self.stack.last() else {
+                    return false;
+                };
+                let next = {
+                    let Ok(mut st) = state.try_borrow_mut() else {
+                        return false;
+                    };
+                    let IterState::Indexed { source: Value::Range(start, stop, step), index } =
+                        &mut *st
+                    else {
+                        return false;
+                    };
+                    let value = *start as i128 + *index as i128 * *step as i128;
+                    let inside = match (*step).cmp(&0) {
+                        std::cmp::Ordering::Greater => value < *stop as i128,
+                        std::cmp::Ordering::Less => value > *stop as i128,
+                        std::cmp::Ordering::Equal => false,
+                    };
+                    if inside {
+                        *index += 1;
+                    }
+                    inside.then_some(value as i64)
+                };
+                self.stack.pop();
+                match next {
+                    Some(value) => self.stack.push(Value::Int(value)),
+                    None => *pc = target,
+                }
+            }
+            Instruction::JumpIfFalse(target) | Instruction::JumpIfTrue(target) => {
+                let Some(value) = self.stack.pop() else {
+                    return false;
+                };
+                if is_truthy(&value) == matches!(instruction, Instruction::JumpIfTrue(_)) {
+                    *pc = target;
+                }
+            }
+            Instruction::Add
+            | Instruction::Sub
+            | Instruction::Mul
+            | Instruction::Mod
+            | Instruction::Lt
+            | Instruction::Gt
+            | Instruction::LessEq
+            | Instruction::GreaterEq
+            | Instruction::Eq
+            | Instruction::NotEq => {
+                let n = self.stack.len();
+                if n < 2 {
+                    return false;
+                }
+                let (Value::Int(a), Value::Int(b)) = (&self.stack[n - 2], &self.stack[n - 1]) else {
+                    return false;
+                };
+                let (a, b) = (*a, *b);
+                let result = match instruction {
+                    Instruction::Add => a.checked_add(b).map(Value::Int),
+                    Instruction::Sub => a.checked_sub(b).map(Value::Int),
+                    Instruction::Mul => a.checked_mul(b).map(Value::Int),
+                    // Zero and overflow both go to the general arm, which raises
+                    // or promotes.
+                    Instruction::Mod => match int_mod(a, b) {
+                        Ok(Some(r)) => Some(Value::Int(r)),
+                        _ => None,
+                    },
+                    Instruction::Lt => Some(Value::Bool(a < b)),
+                    Instruction::Gt => Some(Value::Bool(a > b)),
+                    Instruction::LessEq => Some(Value::Bool(a <= b)),
+                    Instruction::GreaterEq => Some(Value::Bool(a >= b)),
+                    Instruction::Eq => Some(Value::Bool(a == b)),
+                    Instruction::NotEq => Some(Value::Bool(a != b)),
+                    _ => None,
+                };
+                let Some(result) = result else {
+                    return false;
+                };
+                // Two `Int`s: nothing to drop.
+                self.stack.truncate(n - 1);
+                self.stack[n - 2] = result;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn run_until(&mut self, base_depth: usize) -> Result<(), String> {
         if self.frames.len() <= base_depth {
             return Ok(());
@@ -733,6 +870,12 @@ impl VM {
 
                 let instruction = &code[pc];
                 pc += 1;
+                // The commonest instructions, on the operands they almost always
+                // see, without entering the dispatch closure below — whose call,
+                // register saves, and stack probe cost more than the work.
+                if self.throwing.is_none() && self.fast_step(instruction, &mut pc) {
+                    continue;
+                }
                 // Anything a builtin roots during this instruction is released
                 // at its end; see `VM::root`.
                 let roots_mark = self.native_roots.len();
@@ -1364,7 +1507,11 @@ impl VM {
                         Instruction::StoreGlobal(ref name) => {
                             let val = self.stack.pop().ok_or("Stack underflow")?;
                             let binds_class = matches!(val, Value::Class(..));
-                            let old = self.globals.insert(name.clone(), val);
+                            // Rebinding is the common case, and needs no new key.
+                            let old = match self.globals.get_mut(name) {
+                                Some(slot) => Some(std::mem::replace(slot, val)),
+                                None => self.globals.insert(name.clone(), val),
+                            };
                             if binds_class || matches!(old, Some(Value::Class(..))) {
                                 self.invalidate_class_caches();
                             }
@@ -1579,14 +1726,17 @@ impl VM {
                                 }
                             }
 
-                            let mut args = Vec::new();
                             let keyword_count = match how {
                                 Args::Fixed(n) | Args::Spread(n) | Args::SpreadMap(n) => n,
                             };
-                            for _ in 0..keyword_count {
-                                args.push(self.stack.pop().ok_or("Stack underflow")?);
-                            }
-                            args.reverse();
+                            // The operands are the top of the stack, in order:
+                            // one move, rather than a pop each and a reverse.
+                            let first = self
+                                .stack
+                                .len()
+                                .checked_sub(keyword_count)
+                                .ok_or("Stack underflow")?;
+                            let mut args = self.stack.split_off(first);
                             if !matches!(how, Args::Fixed(_)) {
                                 // The positional arguments were gathered into one
                                 // list, because `f(*xs)` cannot know how many
@@ -1647,7 +1797,7 @@ impl VM {
                                     let frame = Frame {
                                         pc: start_pc,
                                         slots,
-                                        cells: HashMap::new(),
+                                        cells: FastMap::default(),
                                         captured: closure.captured.clone(),
                                         func_name: Some(name),
                                         discard_return: false,
@@ -1721,7 +1871,7 @@ impl VM {
                                     let frame = Frame {
                                         pc: start_pc,
                                         slots: new_variables,
-                                        cells: HashMap::new(),
+                                        cells: FastMap::default(),
                                         captured: Vec::new(),
                                         func_name: Some(func_name.clone()),
                                         discard_return: false,
@@ -1781,9 +1931,9 @@ impl VM {
                                     let frame = Frame {
                                         pc: start_pc,
                                         slots: new_variables,
-                                        cells: HashMap::new(),
+                                        cells: FastMap::default(),
                                         captured: Vec::new(),
-                                        func_name: Some(name.clone()),
+                                        func_name: Some(name),
                                         discard_return: false,
                                     };
                                     if sig.is_async {
@@ -3096,7 +3246,7 @@ impl VM {
         self.frames.push(Frame {
             pc: splice_start,
             slots: Vec::new(),
-            cells: HashMap::new(),
+            cells: FastMap::default(),
             captured: Vec::new(),
             func_name: Some(format!("<module {}>", name)),
             discard_return: false,
@@ -3277,7 +3427,7 @@ impl VM {
         self.frames.push(Frame {
             pc: start_pc,
             slots,
-            cells: HashMap::new(),
+            cells: FastMap::default(),
             captured: Vec::new(),
             func_name: Some(mangled),
             discard_return: false,
@@ -3873,7 +4023,7 @@ impl VM {
         self.frames.push(Frame {
             pc: start_pc,
             slots,
-            cells: HashMap::new(),
+            cells: FastMap::default(),
             captured: Vec::new(),
             func_name: Some(init_name),
             discard_return: true,
@@ -4594,7 +4744,7 @@ impl VM {
         let frame = Frame {
             pc: start_pc,
             slots,
-            cells: HashMap::new(),
+            cells: FastMap::default(),
             captured,
             func_name: Some(name),
             discard_return: false,
@@ -5004,6 +5154,31 @@ fn bind_arguments(
 ) -> Result<Vec<Value>, String> {
     // The resolver places parameters in slots 0..params.len(), then the vararg,
     // then the body's other locals — so binding is a positional fill.
+    //
+    // The usual call passes exactly its parameters, positionally: then the
+    // arguments already *are* the first slots, in order, and the only work is
+    // to append the locals.
+    let positional_only = kw_names.is_none_or(|k| k.is_empty()) && sig.vararg.is_none();
+    // `checked_sub`: a method declaring no `self` falls to the general path,
+    // which reports it.
+    let wanted = sig.params.len().checked_sub(usize::from(receiver.is_some()));
+    if positional_only && Some(args.len()) == wanted && sig.slot_count >= sig.params.len() {
+        let slots = match receiver {
+            None => {
+                let mut slots = args;
+                slots.resize(sig.slot_count, Value::Nil);
+                slots
+            }
+            Some(self_val) => {
+                let mut slots = Vec::with_capacity(sig.slot_count);
+                slots.push(self_val);
+                slots.extend(args);
+                slots.resize(sig.slot_count, Value::Nil);
+                slots
+            }
+        };
+        return Ok(slots);
+    }
     let mut slots = vec![Value::Nil; sig.slot_count];
 
     // The compiler emits keyword operands last, so they split off the tail.
@@ -6208,7 +6383,7 @@ results = [
         let mut frame = Frame {
             pc: 0,
             slots: vec![],
-            cells: HashMap::new(),
+            cells: FastMap::default(),
             captured: vec![cell2.clone()],
             func_name: Some("test_func".into()),
             discard_return: false,

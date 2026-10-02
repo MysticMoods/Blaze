@@ -1,0 +1,77 @@
+# The dispatch loop runs common instructions on two machine integers without
+# entering the general dispatch. Each line here sits on an edge where that
+# shortcut must hand over: overflow promotes, a zero divisor raises, a sign
+# rule applies, a range ends exactly, a name is not a plain binding.
+# The expected output was checked line for line against a CPython twin.
+big = 9223372036854775807
+small = -9223372036854775808
+print(big + 1, small - 1, big * 2, small * -1)
+print(big - -1, 3037000500 * 3037000500)
+print(-7 % 3, 7 % -3, -7 % -3, 0 % 5, small % -1, small % 7)
+print(1 < 2, 2 < 1, 2 <= 2, 3 >= 4, 5 > 4, 5 == 5, 5 != 5, 1 == true, 0 == false)
+print(big > small, small < big, big == big + 0)
+try {
+    print(5 % 0)
+} catch e {
+    print("mod:", e.kind)
+}
+for i in range(3) {
+    print("up", i)
+}
+for i in range(10, 0, -4) {
+    print("down", i)
+}
+for i in range(5, 5) {
+    print("never", i)
+}
+for i in range(big - 2, big) {
+    print("top", i)
+}
+for i in range(small + 2, small, -1) {
+    print("bottom", i)
+}
+count = 0
+for i in range(0, 1, 0 + 1) {
+    count += 1
+}
+print("count", count)
+def helper() {
+    return "function value"
+}
+f = helper
+print(f())
+print(helper())
+class P {
+    def init(self) {
+        self.x = 1
+    }
+    def m(self) {
+        return self.x + 1
+    }
+    @property
+    def doubled(self) {
+        return self.x * 2
+    }
+}
+p = P()
+print(p.x, p.m(), p.doubled)
+p.x = 10
+print(p.x, p.m(), p.doubled)
+total = 0
+n = 0
+while n < 1000 {
+    total = (total + n * 3) % 1000003
+    n += 1
+}
+print(total, n)
+x = nil
+if x {
+    print("nil is truthy")
+} else {
+    print("nil is falsy")
+}
+if [] or 0 or "" {
+    print("wrong")
+} else {
+    print("all falsy")
+}
