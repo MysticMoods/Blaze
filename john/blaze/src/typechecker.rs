@@ -330,6 +330,9 @@ fn walk_suspensions(stmt: &Statement, found: &mut (bool, bool), at: &mut Suspens
 fn scan_suspensions(expr: &Expr, found: &mut (bool, bool)) {
     let go = |e: &Expr, found: &mut (bool, bool)| scan_suspensions(e, found);
     match expr {
+        // Its own function once hoisted (see lambda.rs), so a suspension
+        // inside it does not belong to this one -- and none survives parsing.
+        Expr::Lambda { .. } => {}
         Expr::Await(inner) => {
             found.0 = true;
             go(inner, found);
@@ -1421,6 +1424,8 @@ fn element_of(seq: &BlazeType) -> BlazeType {
 fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
     use BlazeType as T;
     match expr {
+        // Never reached: the parser hoists every lambda into a nested `def`.
+        Expr::Lambda { .. } => T::Any,
         // One type to the checker, as it is to a program: `2 ** 100` is an int.
         Expr::Int(_) | Expr::BigInt(_) => T::Int,
         Expr::Float(_) => T::Float,

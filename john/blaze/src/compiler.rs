@@ -1611,6 +1611,9 @@ pub fn compile_expr(
     pending: &mut Vec<PendingFn>,
 ) {
     match expr {
+        Expr::Lambda { .. } => {
+            unreachable!("the parser hoists every lambda into a nested def (lambda.rs)")
+        }
         Expr::Int(n) => {
             program.push(Instruction::Push(Value::Int(*n)));
             spans.push(current_span.clone());

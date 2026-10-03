@@ -1291,6 +1291,21 @@ fields shaped like `ValueError("...")`'s (`seed_error_fields`) — and with no
 (`PortError: 70000 is out of range`), as Python's does; it said `Error:` for
 everything.
 
+### `lambda`
+
+[lambda.rs](john/blaze/src/lambda.rs) runs at the end of `program_parser`
+and turns every `lambda` into a nested `def` with a hidden name
+(`lambda#N`), inserted just before the statement holding it; the expression
+becomes that name. `Expr::Lambda` therefore never reaches the resolver, the
+checker, or the compiler (whose arm is `unreachable!`), and closures, cells,
+and `nonlocal` all come from the machinery nested functions already have.
+Hoisting changes only *when* the closure value is built, never what it sees,
+because closures capture by reference — `[lambda: i for i in xs]` binds late,
+as in Python. Positions with no statement around them at run time (parameter
+defaults, class fields, decorators) are refused. Hidden names — anything with
+a `#` — are filtered out of completions; the formatter spaces a lambda's
+colon as `lambda x: x` even inside brackets.
+
 ### Garbage collection
 
 `Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks everything reachable from the VM's roots, then calls `.clear()` on unreachable containers registered in the thread-local `ALLOCATED_DICTS` and `ALLOCATED_LISTS` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.

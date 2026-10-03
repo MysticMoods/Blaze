@@ -1,0 +1,57 @@
+# `lambda` is a nested `def` in disguise (see lambda.rs), so it closes over
+# its surroundings by reference, nests, and works wherever an expression
+# does. Checked line for line against a CPython twin.
+rows = [{"name": "pear", "price": 5}, {"name": "fig", "price": 2}, {"name": "apple", "price": 3}]
+print([r["name"] for r in sorted(rows, key=lambda r: r["price"])])
+print(list(map(lambda x: x * x, range(5))))
+print(list(filter(lambda n: n % 2 == 1, range(8))))
+square = lambda x: x * x
+print(square(7), (lambda: "no params")(), (lambda a, b: a - b)(10, 3))
+
+def make_adder(n) {
+    return lambda x: x + n
+}
+add5 = make_adder(5)
+print(add5(1), make_adder(-1)(1))
+
+def counter() {
+    count = 0
+    def bump() {
+        nonlocal count
+        count += 1
+        return count
+    }
+    peek = lambda: count
+    bump()
+    bump()
+    return peek()
+}
+print(counter())
+
+# Late binding, as in Python: every lambda sees the final `i`.
+fs = [lambda: i for i in range(3)]
+print([f() for f in fs])
+
+curried = lambda a: lambda b: lambda c: a + b + c
+print(curried(1)(2)(3))
+
+pick = lambda x: "big" if x > 10 else "small"
+print(pick(3), pick(30))
+word = "shout"
+print(f"{(lambda s: s.upper())(word)}")
+
+ops = {"add": lambda a, b: a + b, "mul": lambda a, b: a * b}
+print(sorted([name + "=" + str(f(3, 4)) for name, f in ops.items()]))
+
+from functools import reduce
+print(reduce(lambda acc, x: acc * x, [1, 2, 3, 4], 1))
+
+class Shelf {
+    def init(self, items) {
+        self.items = items
+    }
+    def cheapest(self) {
+        return min(self.items, key=lambda item: item[1])[0]
+    }
+}
+print(Shelf([("a", 3), ("b", 1)]).cheapest())

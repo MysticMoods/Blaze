@@ -234,6 +234,14 @@ pub enum Expr {
     /// and no way to see its return value at the end.
     YieldFrom(Box<Expr>),
     Variable(String),
+    /// `lambda a, b: a + b`. Exists only between the parser's two halves:
+    /// `lambda::hoist` turns each into a nested `def` with a hidden name, placed
+    /// just before the statement that holds it, and leaves the name in its
+    /// place. No pass after parsing ever sees one.
+    Lambda {
+        params: Vec<String>,
+        body: Box<Expr>,
+    },
     /// `*xs` — or `**d` when `map` is set — in a call's argument list, and
     /// nowhere else. The parser only ever builds one inside `Call::arguments`,
     /// so no other position has to handle it. A `**d` is required to be the last

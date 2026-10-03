@@ -168,6 +168,7 @@ pub enum Token {
     #[token("match")] KwMatch,
     #[token("case")] KwCase,
     #[token("async")] KwAsync,
+    #[token("lambda")] KwLambda,
     #[token("await")] KwAwait,
 
 
@@ -346,6 +347,7 @@ impl Token {
             Token::KwCase => Some("case"),
             Token::KwAsync => Some("async"),
             Token::KwAwait => Some("await"),
+            Token::KwLambda => Some("lambda"),
             _ => None,
         }
     }

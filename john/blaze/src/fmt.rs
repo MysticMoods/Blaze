@@ -209,6 +209,13 @@ struct Emitter<'a> {
     /// accepts a keyword there (`gen.throw(e)`, `d.items()`), so `throw` in that
     /// position ends a value even though the statement keyword never does.
     prev_after_dot: bool,
+    /// `lambda`s whose parameter colon has not been reached. Their parameters
+    /// hold no colon, so the next one is theirs.
+    lambdas_open: usize,
+    /// The previous token was a lambda's colon, which is spaced as Python
+    /// spaces it (`lambda x: x`) even inside brackets, where a colon would
+    /// otherwise bound a slice.
+    prev_lambda_colon: bool,
     started: bool,
 }
 
@@ -223,6 +230,8 @@ impl<'a> Emitter<'a> {
             prev: None,
             prev_prefix: false,
             prev_after_dot: false,
+            lambdas_open: 0,
+            prev_lambda_colon: false,
             started: false,
         }
     }
@@ -319,6 +328,15 @@ impl<'a> Emitter<'a> {
                 .is_some_and(|p| self.prev_ends_value(p));
             self.prev_prefix = is_prefix_use(&t, after_a_value);
             self.prev_after_dot = matches!(self.prev, Some(Token::Dot));
+            self.prev_lambda_colon = false;
+            match t {
+                Token::KwLambda => self.lambdas_open += 1,
+                Token::Colon if self.lambdas_open > 0 => {
+                    self.lambdas_open -= 1;
+                    self.prev_lambda_colon = true;
+                }
+                _ => {}
+            }
             self.prev = Some(t);
         }
         self.started = true;
@@ -397,7 +415,7 @@ impl<'a> Emitter<'a> {
         // (`{1: 2}`) or bounds a slice (`xs[1:2]`), which the innermost open
         // delimiter decides.
         if matches!(prev, Colon) {
-            return self.stack.last() != Some(&Delim::Bracket);
+            return self.prev_lambda_colon || self.stack.last() != Some(&Delim::Bracket);
         }
 
         // A keyword argument or a parameter default binds tight: `f(key=neg)`,
@@ -641,6 +659,13 @@ mod tests {
             fmt("def f() {\nif x {\nreturn 1\n}\n}"),
             "def f() {\n    if x {\n        return 1\n    }\n}\n"
         );
+    }
+
+    #[test]
+    fn a_lambda_colon_is_spaced_even_inside_brackets() {
+        assert_eq!(fmt("fs = [lambda:i for i in xs]"), "fs = [lambda: i for i in xs]\n");
+        assert_eq!(fmt("xs[1:2]"), "xs[1:2]\n");
+        assert_eq!(fmt("[lambda a,b:a[1:2]]"), "[lambda a, b: a[1:2]]\n");
     }
 
     #[test]

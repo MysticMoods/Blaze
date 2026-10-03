@@ -1,7 +1,30 @@
 # functools -- operations on functions themselves.
 #
-# `reduce` is not here: it is a global builtin, because Blaze had nowhere to put
-# it before this module existed and moving it now would break every script.
+# `reduce` is also a global builtin, because Blaze had nowhere else to put it
+# before this module existed. It is here too, since `from functools import
+# reduce` is how Python spells it.
+
+# Fold `iterable` into one value: `reduce(f, [a, b, c], init)` is
+# `f(f(f(init, a), b), c)`. Without an initial value the first element is one.
+def reduce(function, iterable, *initial) {
+    if len(initial) > 1 {
+        throw TypeError("reduce() takes at most 3 arguments")
+    }
+    started = len(initial) == 1
+    acc = initial[0] if started else nil
+    for item in iterable {
+        if started {
+            acc = function(acc, item)
+        } else {
+            acc = item
+            started = true
+        }
+    }
+    if not started {
+        throw TypeError("reduce() of empty iterable with no initial value")
+    }
+    return acc
+}
 
 # Fix the leading arguments of a function: `add5 = partial(add, 5)`.
 def partial(f, *bound) {

@@ -699,6 +699,18 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .or(just(Token::KwYield)
                 .ignore_then(conditional.clone())
                 .map(|v| Expr::Yield(Box::new(v))))
+            // `lambda x, y: body`, at the same lowest level as Python's. The
+            // body is a whole expression, so `lambda: a if c else b` reads as
+            // the conditional.
+            .or(just(Token::KwLambda)
+                .ignore_then(
+                    select! { Token::Identifier(s) => s }
+                        .separated_by(just(Token::Comma))
+                        .allow_trailing(),
+                )
+                .then_ignore(just(Token::Colon))
+                .then(expr.clone())
+                .map(|(params, body)| Expr::Lambda { params, body: Box::new(body) }))
             .or(conditional)
     })
 }
@@ -1413,7 +1425,7 @@ pub fn program_parser() -> impl Parser<Token, Program, Error = Simple<Token>> {
         .or(function_parser().map(TopLevel::Func))
         .or(statement_parser().map(TopLevel::Stmt));
 
-    top_level.repeated().then_ignore(end()).map(|items| {
+    top_level.repeated().then_ignore(end()).try_map(|items, span| {
         let mut program = Program {
             classes: Vec::new(),
             functions: Vec::new(),
@@ -1435,7 +1447,11 @@ pub fn program_parser() -> impl Parser<Token, Program, Error = Simple<Token>> {
                 TopLevel::Stmt(s) => program.statements.push(s),
             }
         }
-        program
+        // Every `lambda` becomes a nested `def`, so nothing downstream has to
+        // know the syntax exists.
+        crate::lambda::hoist(&mut program)
+            .map_err(|(message, at)| Simple::custom(at.unwrap_or(span), message))?;
+        Ok(program)
     })
 }
 

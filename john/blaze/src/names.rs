@@ -359,6 +359,8 @@ fn children(e: &Expr) -> Vec<&Expr> {
         | Expr::Nil
         | Expr::Super
         | Expr::Variable(_) => Vec::new(),
+        // Hoisted away by the parser; its body has its own scope regardless.
+        Expr::Lambda { .. } => Vec::new(),
         Expr::Await(inner) | Expr::Yield(inner) | Expr::YieldFrom(inner) => vec![inner],
         Expr::Spread { value, .. } => vec![value],
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter().collect(),
@@ -519,7 +521,8 @@ fn is_pure(e: &Expr) -> bool {
         | Expr::Nil
         | Expr::String(_)
         | Expr::Bytes(_)
-        | Expr::Variable(_) => true,
+        | Expr::Variable(_)
+        | Expr::Lambda { .. } => true,
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter().all(is_pure),
         Expr::Dict(entries) => entries.iter().all(|(k, v)| is_pure(k) && is_pure(v)),
         Expr::Compare { first, rest } => is_pure(first) && rest.iter().all(|(_, e)| is_pure(e)),

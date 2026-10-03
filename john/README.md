@@ -218,6 +218,9 @@ for name, price in sorted(prices.items()) {
 }
 print([f"{i}:{c!r}" for i, c in enumerate("ab")])   # ["0:\"a\"", "1:\"b\""]
 
+# `lambda` for a one-expression function; it closes over its surroundings
+by_price = sorted(prices.items(), key=lambda kv: kv[1])
+
 # Membership
 print(2 in [1, 2, 3], "ell" in "hello", "k" not in {"a": 1})
 
@@ -780,8 +783,6 @@ Blaze is early and these are real. They are being worked on in roughly this orde
 - **Parameter defaults and class fields must be constants.** Both are evaluated once
   at compile time then deep-copied per use, so a mutable one cannot accumulate.
   Anything depending on runtime state belongs in `init`.
-- **No `lambda`.** Define a function with `def` — nested `def`s are closures, and
-  a function is a value, so `sorted(xs, key=by_price)` reads fine.
 - **A `for` target is flat.** `for k, v in d.items()` and `for (a, b) in pairs`
   work, in loops and comprehensions; a nested target like `for i, (k, v) in ...`
   does not parse yet.

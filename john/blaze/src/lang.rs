@@ -1075,6 +1075,18 @@ pub fn completions(
     offset: usize,
     path: Option<&std::path::Path>,
 ) -> Vec<CompletionItem> {
+    // A name holding `#` is one the implementation made up -- a hoisted
+    // `lambda#0`, a `for#12` loop temporary -- and no program can type it.
+    let mut items = completions_including_hidden(source, offset, path);
+    items.retain(|item| !item.label.contains('#'));
+    items
+}
+
+fn completions_including_hidden(
+    source: &str,
+    offset: usize,
+    path: Option<&std::path::Path>,
+) -> Vec<CompletionItem> {
     let offset = offset.min(source.len());
     let before = &source[..offset];
 
