@@ -264,6 +264,10 @@ pub enum Token {
     // `...rest` in a sequence pattern. Logos prefers the longest match, so this
     // wins over three `Dot`s.
     #[token("...")] Ellipsis,
+    /// `a..b`, a range excluding `b`, and `a..=b`, including it. From Rust
+    /// and Kotlin.
+    #[token("..")] DotDot,
+    #[token("..=")] DotDotEq,
     #[token("^")] Caret,
     #[token("~")] Tilde,
 

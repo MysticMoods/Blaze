@@ -1403,7 +1403,7 @@ because it takes any iterable, and draining an iterator needs the VM.
 The arithmetic of `//`, `%`, and `**` lives in `floor_div_values`, `mod_values`,
 and `pow_values`, so `divmod` and `pow` cannot drift from the operators.
 
-### `??`, `?.`, and `|>`
+### `??`, `?.`, `|>`, and `..`
 
 Three operators taken from other languages, each because it fits Blaze's
 design rather than for its own sake: `int?` types made nil checks common, and
@@ -1428,6 +1428,11 @@ design rather than for its own sake: `int?` types made nil checks common, and
 - **`x |> f(y)`** (Elixir) is `f(x, y)`, and `x |> f` is `f(x)`, desugared in
   the parser; nothing downstream knows the operator exists. A stage may be a
   lambda, whose body runs to the end of the pipeline.
+- **`a..b` and `a..=b`** (Rust, Kotlin) are `range(a, b)` and `range(a, b + 1)`,
+  desugared in the parser between bitwise-or and comparison. They call `range`
+  as `parser::RANGE_BUILTIN` (`range#builtin`, registered in `VM::new`), so a
+  program that binds its own `range` cannot change what `..` means. The
+  formatter hugs both, as those languages write them.
 
 ### Garbage collection
 

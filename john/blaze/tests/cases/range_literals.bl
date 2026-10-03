@@ -1,0 +1,14 @@
+# `a..b` excludes `b` and `a..=b` includes it (Rust, Kotlin). Each line's
+# Python equivalent is in the comment beside it; the outputs match.
+print(list(0..5), list(1..=5), list(5..2), list(3..=3))  # range(0, 5), range(1, 6), ...
+n = 4
+print(list(0..n + 1), sum(1..=100), len(0..10_000_000))  # range(0, n + 1), ...
+print(2 in 0..5, 5 in 0..5, 5 in 0..=5)  # True False True
+total = 0
+for i in 1..=10 {
+    total += i * i
+}
+print(total)  # 385
+print([x * x for x in 0..4], list(reversed(0..3)))  # [0, 1, 4, 9] [2, 1, 0]
+range = "shadowed"
+print(list(0..3), range)  # [0, 1, 2] shadowed

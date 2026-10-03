@@ -271,6 +271,10 @@ fn comprehension_targets(targets: Vec<crate::ast::Target>) -> (String, Vec<crate
     }
 }
 
+/// The name `a..b` calls `range` by. It holds a `#`, which starts a comment,
+/// so no program can rebind it; `VM::new` registers it beside `range`.
+pub const RANGE_BUILTIN: &str = "range#builtin";
+
 /// The expression grammar, standalone so that string interpolation can re-parse
 /// the contents of `{...}` holes without going through `statement_parser`.
 pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + Clone {
@@ -718,11 +722,46 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             })
             .boxed();
 
+        // `a..b` is `range(a, b)` and `a..=b` is `range(a, b + 1)`: Rust's and
+        // Kotlin's spelling, lazy because `range` is. Below arithmetic, so
+        // `0..n + 1` is `0..(n + 1)`; above comparison, so `i in 0..n` reads
+        // as it looks. It calls `range` by a hidden name, so a program that
+        // binds its own `range` cannot change what `..` means.
+        let range_expr = bit_or
+            .clone()
+            .then(
+                just(Token::DotDot)
+                    .to(false)
+                    .or(just(Token::DotDotEq).to(true))
+                    .then(bit_or.clone())
+                    .or_not(),
+            )
+            .map(|(start, end)| match end {
+                None => start,
+                Some((inclusive, end)) => {
+                    let end = if inclusive {
+                        Expr::BinaryOp {
+                            left: Box::new(end),
+                            operator: crate::ast::Operator::Add,
+                            right: Box::new(Expr::Int(1)),
+                        }
+                    } else {
+                        end
+                    };
+                    Expr::Call {
+                        callee: Box::new(Expr::Variable(RANGE_BUILTIN.to_string())),
+                        arguments: vec![start, end],
+                        keywords: Vec::new(),
+                    }
+                }
+            })
+            .boxed();
+
         // Kept as a flat chain rather than folded left, so `a < b < c` can compile
         // to `a < b and b < c` with `b` evaluated once.
-        let comparison = bit_or
+        let comparison = range_expr
             .clone()
-            .then(comparison_op.then(bit_or.clone()).repeated())
+            .then(comparison_op.then(range_expr.clone()).repeated())
             .map(|(first, rest)| {
                 if rest.is_empty() {
                     first

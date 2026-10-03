@@ -377,7 +377,10 @@ impl<'a> Emitter<'a> {
         }
 
         // `.` binds tighter than anything, on both sides.
-        if matches!(prev, Dot | QuestionDot) || matches!(cur, Dot | QuestionDot) {
+        // `a..b` and `a..=b` hug, as Rust and Kotlin write them.
+        if matches!(prev, Dot | QuestionDot | DotDot | DotDotEq)
+            || matches!(cur, Dot | QuestionDot | DotDot | DotDotEq)
+        {
             return false;
         }
         // `...rest`, and `@decorator`.
@@ -659,6 +662,12 @@ mod tests {
             fmt("def f() {\nif x {\nreturn 1\n}\n}"),
             "def f() {\n    if x {\n        return 1\n    }\n}\n"
         );
+    }
+
+    #[test]
+    fn range_literals_and_safe_navigation_hug() {
+        assert_eq!(fmt("xs = 0 .. n\nys = 1 ..= 5\nz = a ?. b"), "xs = 0..n\nys = 1..=5\nz = a?.b\n");
+        assert_eq!(fmt("y = a??b |> f"), "y = a ?? b |> f\n");
     }
 
     #[test]

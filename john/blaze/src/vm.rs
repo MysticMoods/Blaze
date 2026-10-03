@@ -509,6 +509,10 @@ impl VM {
         // `min`, `max`, and `sort` replace the plain versions registered above
         // and below rather than sitting alongside them.
         crate::callbacks::install(&mut globals);
+        // `a..b` calls `range` under a name no program can rebind.
+        if let Some(range) = globals.get("range").cloned() {
+            globals.insert(crate::parser::RANGE_BUILTIN.to_string(), range);
+        }
 
         // A constructor per built-in error type, so `throw ValueError("bad")`
         // reads the way it does in Python. Each builds exactly what the VM

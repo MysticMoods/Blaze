@@ -225,8 +225,10 @@ by_price = sorted(prices.items(), key=lambda kv: kv[1])
 #   ?? (C#, Swift, Kotlin) -- the left side unless it is nil
 #   ?. (JavaScript, Swift) -- nil if the receiver is, for the whole chain
 #   |> (Elixir)            -- the left side becomes the first argument
+#   .. and ..= (Rust, Kotlin) -- ranges that exclude or include their end
 name = user?.profile?.name ?? "anonymous"
 report = rows |> filter_valid |> summarize(by="month") |> render
+for day in 1..=31 { print(day) }
 
 # Membership
 print(2 in [1, 2, 3], "ell" in "hello", "k" not in {"a": 1})
@@ -419,7 +421,7 @@ print(math.sqrt(16))
 
 Operators: `+ - * / // % **` (and their `+=` compound forms), unary `-` and `~`,
 bitwise `& | ^ << >>`, `== != < > <= >=`, `and or not`, `in` / `not in`,
-`is` / `is not`, `a ?? b`, `a?.b`, `x |> f`, and `a if cond else b`. Precedence matches Python. Ints widen to
+`is` / `is not`, `a ?? b`, `a?.b`, `x |> f`, `a..b` / `a..=b`, and `a if cond else b`. Precedence matches Python. Ints widen to
 floats in mixed arithmetic, `and`/`or` short-circuit, `//` and `%` follow Python's
 sign rules, and integers promote to arbitrary precision rather than overflowing.
 Comparisons chain — `0 <= i < len(xs)` means `0 <= i and i < len(xs)`, with `i`
