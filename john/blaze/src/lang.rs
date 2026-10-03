@@ -215,10 +215,10 @@ fn scan_names(text: &str, base: usize, out: &mut Vec<NameToken>) {
             }
             Ok(Token::Identifier(name)) => {
                 let followed_by_assign = matches!(tokens.get(i + 1), Some((Ok(Token::Assign), _)));
-                let attribute = i > 0 && matches!(tokens[i - 1].0, Ok(Token::Dot));
+                let attribute = i > 0 && matches!(tokens[i - 1].0, Ok(Token::Dot | Token::QuestionDot));
                 let object = match (attribute, i.checked_sub(2).map(|j| &tokens[j])) {
                     (true, Some((Ok(Token::Identifier(obj)), obj_span)))
-                        if i < 3 || !matches!(tokens[i - 3].0, Ok(Token::Dot)) =>
+                        if i < 3 || !matches!(tokens[i - 3].0, Ok(Token::Dot | Token::QuestionDot)) =>
                     {
                         Some((obj.clone(), base + obj_span.start))
                     }
@@ -1129,7 +1129,11 @@ fn completions_including_hidden(
 
     // Check if after a dot: `receiver.` or `receiver.prefix`
     if trimmed_before.ends_with('.') && !trimmed_before.ends_with("..") {
-        let before_dot = trimmed_before[..trimmed_before.len() - 1].trim_end_matches([' ', '\t']);
+        // `user?.` completes like `user.`.
+        let before_dot = trimmed_before[..trimmed_before.len() - 1]
+            .strip_suffix('?')
+            .unwrap_or(&trimmed_before[..trimmed_before.len() - 1])
+            .trim_end_matches([' ', '\t']);
         let receiver_chars = before_dot
             .chars()
             .rev()

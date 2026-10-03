@@ -502,6 +502,8 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             Slice(Option<Expr>, Option<Expr>, Option<Expr>),
             Call(Vec<Expr>, Vec<(String, Expr)>),
             Property(String),
+            /// `?.name`: nil if the receiver is, for the rest of the chain.
+            OptionalProperty(String),
         }
 
         // `[a:b]` and `[a:b:c]`. Every bound is optional, so this must be tried
@@ -514,28 +516,56 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .then(just(Token::Colon).ignore_then(bound.clone()).or_not())
             .map(|((start, end), step)| Postfix::Slice(start, end, step.flatten()));
 
+        // Any keyword is accepted as a property name. After a `.` a name is
+        // the only thing that can follow, so there is no ambiguity to resolve
+        // -- and without this `gen.throw(e)` cannot be written at all, since
+        // `throw` is a statement keyword. It also makes a dict entry or field
+        // named `from`, `match`, or `nil` reachable with `.`. Keywords stay
+        // reserved everywhere else.
+        let property_name = filter_map(|span, token: Token| match token {
+            Token::Identifier(s) => Ok(s),
+            other => match other.keyword_name() {
+                Some(name) => Ok(name.to_string()),
+                None => Err(Simple::expected_input_found(span, None, Some(other))),
+            },
+        });
+
         let postfix = atom.clone().then(
             choice((
                 slice_body.or(expr.clone().map(Postfix::Index))
                     .delimited_by(just(Token::LeftBracket), just(Token::RightBracket)),
                 arg_list.clone().map(|(args, kw)| Postfix::Call(args, kw)),
-                // Any keyword is accepted as a property name. After a `.` a name
-                // is the only thing that can follow, so there is no ambiguity to
-                // resolve — and without this `gen.throw(e)` cannot be written at
-                // all, since `throw` is a statement keyword. It also makes a dict
-                // entry or field named `from`, `match`, or `nil` reachable with
-                // `.`. Keywords stay reserved everywhere else.
                 just(Token::Dot)
-                    .ignore_then(filter_map(|span, token: Token| match token {
-                        Token::Identifier(s) => Ok(s),
-                        other => match other.keyword_name() {
-                            Some(name) => Ok(name.to_string()),
-                            None => Err(Simple::expected_input_found(span, None, Some(other))),
-                        },
-                    }))
+                    .ignore_then(property_name.clone())
                     .map(Postfix::Property),
+                just(Token::QuestionDot)
+                    .ignore_then(property_name.clone())
+                    .map(Postfix::OptionalProperty),
             )).repeated()
-        ).foldl(|expr, postfix| match postfix {
+        ).map_with_span(|(atom, postfixes), span: std::ops::Range<usize>| {
+            // A chain with a `?.` in it is wrapped, so the compiler knows how
+            // far a nil receiver short-circuits: to the end of the chain.
+            let optional = postfixes.iter().any(|p| matches!(p, Postfix::OptionalProperty(_)));
+            let mut nth = 0usize;
+            let chain = postfixes.into_iter().fold(atom, |expr, postfix| match postfix {
+                Postfix::OptionalProperty(prop) => {
+                    nth += 1;
+                    Expr::PropertyAccess {
+                        obj: Box::new(Expr::NilCheck {
+                            value: Box::new(expr),
+                            // Hidden: a `#` starts a comment, so no program
+                            // can name it.
+                            temp: format!("nil#{}#{}", span.start, nth),
+                        }),
+                        property: prop,
+                    }
+                }
+                other => apply_postfix(expr, other),
+            });
+            if optional { Expr::OptionalChain(Box::new(chain)) } else { chain }
+        });
+        fn apply_postfix(expr: Expr, postfix: Postfix) -> Expr {
+            match postfix {
             Postfix::Index(idx) => Expr::Index { array: Box::new(expr), index: Box::new(idx) },
             Postfix::Slice(start, end, step) => Expr::Slice {
                 array: Box::new(expr),
@@ -549,7 +579,9 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                 keywords,
             },
             Postfix::Property(prop) => Expr::PropertyAccess { obj: Box::new(expr), property: prop },
-        });
+            Postfix::OptionalProperty(_) => unreachable!("handled by the fold"),
+            }
+        }
 
         let postfix = postfix.boxed();
         // `**` binds tighter than unary minus and is right-associative, so
@@ -722,14 +754,56 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .foldl(|l, (_, r)| Expr::BinaryOp { left: Box::new(l), operator: crate::ast::Operator::Or, right: Box::new(r) });
 
         let logical_or = logical_or.boxed();
+        // `a ?? b`, just below `or` -- C#'s placement: `a or b ?? c` is
+        // `(a or b) ?? c`.
+        let coalesce = logical_or
+            .clone()
+            .then(just(Token::Coalesce).ignore_then(logical_or.clone()).repeated())
+            .foldl(|l, r| Expr::BinaryOp {
+                left: Box::new(l),
+                operator: crate::ast::Operator::Coalesce,
+                right: Box::new(r),
+            })
+            .boxed();
+        let lambda = just(Token::KwLambda)
+            .ignore_then(
+                select! { Token::Identifier(s) => s }
+                    .separated_by(just(Token::Comma))
+                    .allow_trailing(),
+            )
+            .then_ignore(just(Token::Colon))
+            .then(expr.clone())
+            .map(|(params, body)| Expr::Lambda { params, body: Box::new(body) })
+            .boxed();
+        // `x |> f(y)` is `f(x, y)`, and `x |> f` is `f(x)`: the left side
+        // becomes the first argument, as in Elixir. Below `??` and above the
+        // conditional, so a pipeline reads left to right whole. Desugared
+        // here, so nothing downstream has to know the operator exists.
+        let pipeline = coalesce
+            .clone()
+            // A stage may be a lambda, whose body then runs to the end:
+            // `text |> lambda s: s.split() |> len` is `len(s.split())`.
+            .then(just(Token::PipeArrow).ignore_then(lambda.clone().or(coalesce.clone())).repeated())
+            .foldl(|value, stage| match stage {
+                Expr::Call { callee, mut arguments, keywords } => {
+                    arguments.insert(0, value);
+                    Expr::Call { callee, arguments, keywords }
+                }
+                callee => Expr::Call {
+                    callee: Box::new(callee),
+                    arguments: vec![value],
+                    keywords: Vec::new(),
+                },
+            })
+            .boxed();
         // Conditional expression, lowest precedence: `a if cond else b`.
         // Statements beginning with `if` are matched by `if_block` earlier in
         // the statement chain, so there is no ambiguity with if-statements.
-        let conditional = logical_or
+        let conditional = pipeline
             .clone()
             .then(
                 just(Token::KwIf)
-                    .ignore_then(logical_or.clone())
+                    .ignore_then(pipeline.clone())
                     .then_ignore(just(Token::KwElse))
                     .then(expr.clone())
                     .or_not(),
@@ -759,15 +833,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             // `lambda x, y: body`, at the same lowest level as Python's. The
             // body is a whole expression, so `lambda: a if c else b` reads as
             // the conditional.
-            .or(just(Token::KwLambda)
-                .ignore_then(
-                    select! { Token::Identifier(s) => s }
-                        .separated_by(just(Token::Comma))
-                        .allow_trailing(),
-                )
-                .then_ignore(just(Token::Colon))
-                .then(expr.clone())
-                .map(|(params, body)| Expr::Lambda { params, body: Box::new(body) }))
+            .or(lambda.clone())
             .or(conditional)
     })
 }

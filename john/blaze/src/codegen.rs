@@ -304,6 +304,7 @@ fn render_op(op: &Operator) -> &'static str {
         Operator::GreaterEq => ">=",
         Operator::And => "and",
         Operator::Or => "or",
+        Operator::Coalesce => "??",
         Operator::Not => "not",
         Operator::Neg => "-",
         Operator::In => "in",

@@ -343,6 +343,13 @@ fn collect_comp_vars_inner(expr: &Expr, out: &mut Vec<String>) {
             keywords.iter().for_each(|(_, v)| collect_comp_vars_inner(v, out));
         }
         Expr::PropertyAccess { obj, .. } => collect_comp_vars_inner(obj, out),
+        // A `?.` receiver's hidden temp is a local of the enclosing scope,
+        // bound by an expression, exactly like a comprehension variable.
+        Expr::NilCheck { value, temp } => {
+            out.push(temp.clone());
+            collect_comp_vars_inner(value, out);
+        }
+        Expr::OptionalChain(inner) => collect_comp_vars_inner(inner, out),
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
             items.iter().for_each(|i| collect_comp_vars_inner(i, out))
         }
@@ -454,6 +461,8 @@ fn collect_expr_names(expr: &Expr, out: &mut Vec<String>) {
         Expr::Yield(value)
         | Expr::YieldFrom(value)
         | Expr::Await(value)
+        | Expr::NilCheck { value, .. }
+        | Expr::OptionalChain(value)
         | Expr::Spread { value, .. } => collect_expr_names(value, out),
         _ => {}
     }

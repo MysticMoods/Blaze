@@ -1,0 +1,64 @@
+# `??` (from C#/Swift/Kotlin), `?.` (from JavaScript/Swift), and `|>` (from
+# Elixir). No CPython twin exists, so each line's expected value is written
+# beside it, and the counter proves what was and was not evaluated.
+calls = []
+def noisy(tag, value) {
+    calls.append(tag)
+    return value
+}
+
+# ?? : the left side unless it is nil; the right is evaluated only then.
+print(nil ?? 5, 0 ?? 5, "" ?? "x", false ?? true)  # 5 0  false
+print(noisy("a", 1) ?? noisy("b", 2), calls)  # 1 ["a"]
+print(nil ?? nil ?? 3, (nil ?? 1) + 1)  # 3 2
+
+class Profile {
+    def init(self, name) {
+        self.name = name
+    }
+    def shout(self) {
+        calls.append("shout")
+        return self.name.upper()
+    }
+}
+class User {
+    def init(self, profile) {
+        self.profile = profile
+    }
+}
+ada = User(Profile("ada"))
+ghost = User(nil)
+nobody = nil
+
+# ?. : nil if the receiver is, short-circuiting the whole rest of the chain.
+calls = []
+print(ada.profile?.name, ghost.profile?.name, nobody?.profile)  # ada nil nil
+print(ada?.profile?.shout(), calls)  # ADA ["shout"]
+calls = []
+print(ghost.profile?.shout(), nobody?.profile.name.upper(), calls)  # nil nil []
+print(ghost.profile?.name ?? "anonymous")  # anonymous
+d = {"k": [1, 2]}
+print(d?.get("k"), d?.get("missing"))  # [1, 2] nil
+calls = []
+def receiver() {
+    calls.append("receiver")
+    return ada
+}
+print(receiver()?.profile?.name, calls)  # ada ["receiver"]
+
+def first_name(user) {
+    return user?.profile?.name ?? "?"
+}
+print([first_name(u) for u in [ada, ghost, nil]])  # ["ada", "?", "?"]
+
+# |> : the left side becomes the first argument.
+def double(x) {
+    return x * 2
+}
+def add(x, y) {
+    return x + y
+}
+print(3 |> double, 3 |> add(10), 3 |> double |> add(1) |> str)  # 6 13 7
+print([3, 1, 2] |> sorted |> list, "a,b" |> lambda s: s.split(","))
+words = "the quick brown fox" |> lambda s: s.split() |> len
+print(words)  # 4

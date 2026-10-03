@@ -333,6 +333,7 @@ fn scan_suspensions(expr: &Expr, found: &mut (bool, bool)) {
         // Its own function once hoisted (see lambda.rs), so a suspension
         // inside it does not belong to this one -- and none survives parsing.
         Expr::Lambda { .. } => {}
+        Expr::NilCheck { value, .. } | Expr::OptionalChain(value) => go(value, found),
         Expr::Await(inner) => {
             found.0 = true;
             go(inner, found);
@@ -1442,6 +1443,12 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
     match expr {
         // Never reached: the parser hoists every lambda into a nested `def`.
         Expr::Lambda { .. } => T::Any,
+        // Past a `?.` the receiver is known not to be nil -- the chain stops
+        // otherwise -- and the chain as a whole may be.
+        Expr::NilCheck { value, .. } => infer(value, env, out).without_nil(),
+        Expr::OptionalChain(inner) => {
+            T::union(vec![infer(inner, env, out), T::Nil])
+        }
         // One type to the checker, as it is to a program: `2 ** 100` is an int.
         Expr::Int(_) | Expr::BigInt(_) => T::Int,
         Expr::Float(_) => T::Float,
@@ -2017,6 +2024,8 @@ fn binary_result(
             }
             T::Int
         }
+        // `a ?? b`: a non-nil `a`, or `b`.
+        Coalesce => l.without_nil().join(r),
         Eq | NotEq | Gt | Lt | LessEq | GreaterEq | And | Or | In | NotIn | Is | IsNot => T::Bool,
         Not | Neg | BitNot => T::Any,
     }
@@ -2027,7 +2036,7 @@ fn render_op(op: &Operator) -> &'static str {
     match op {
         Add => "+", Sub => "-", Mul => "*", Div => "/", FloorDiv => "//",
         Mod => "%", Pow => "**", BitAnd => "&", BitOr => "|", BitXor => "^",
-        Shl => "<<", Shr => ">>", _ => "operator",
+        Shl => "<<", Shr => ">>", Coalesce => "??", _ => "operator",
     }
 }
 

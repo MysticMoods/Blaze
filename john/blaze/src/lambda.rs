@@ -222,6 +222,7 @@ fn children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
         | Expr::Super
         | Expr::Variable(_) => Vec::new(),
         Expr::Lambda { body, .. } => vec![body],
+        Expr::NilCheck { value, .. } | Expr::OptionalChain(value) => vec![value],
         Expr::Await(inner) | Expr::Yield(inner) | Expr::YieldFrom(inner) => vec![inner],
         Expr::Spread { value, .. } => vec![value],
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter_mut().collect(),

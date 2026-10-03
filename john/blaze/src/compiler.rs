@@ -952,7 +952,7 @@ fn emit_binary_op(
             Instruction::Not
         }
         // Unary and short-circuit operators are not emitted through here.
-        Operator::And | Operator::Or | Operator::Not | Operator::Neg | Operator::BitNot => return,
+        Operator::And | Operator::Or | Operator::Coalesce | Operator::Not | Operator::Neg | Operator::BitNot => return,
     };
     program.push(inst);
     spans.push(span.clone());
@@ -1621,6 +1621,47 @@ pub fn compile_expr(
         Expr::Lambda { .. } => {
             unreachable!("the parser hoists every lambda into a nested def (lambda.rs)")
         }
+        // `a?.b.c(x)`. Rewritten, not jumped out of: the receiver of the
+        // first `?.` evaluated goes into its hidden temp, and the rest of the
+        // chain runs only if that is not nil -- with the receiver read back
+        // from the temp, so it is evaluated once and before anything after it.
+        // A call's arguments are compiled before its callee, so jumping out of
+        // the middle of a chain would leave them on the stack.
+        Expr::OptionalChain(inner) => {
+            let mut rest = (**inner).clone();
+            let Some((value, temp)) = take_first_nil_check(&mut rest) else {
+                compile_expr(inner, program, spans, current_span, scope, pending);
+                return;
+            };
+            compile_expr(&value, program, spans, current_span, scope, pending);
+            for inst in [
+                scope.store(&temp),
+                scope.load(&temp),
+                Instruction::Push(Value::Nil),
+                Instruction::Identical,
+            ] {
+                program.push(inst);
+                spans.push(current_span.clone());
+            }
+            let to_nil = program.len();
+            program.push(Instruction::JumpIfTrue(0));
+            spans.push(current_span.clone());
+            // Any further `?.` in the rest is handled the same way.
+            let rest = Expr::OptionalChain(Box::new(rest));
+            compile_expr(&rest, program, spans, current_span, scope, pending);
+            let to_end = program.len();
+            program.push(Instruction::Jump(0));
+            spans.push(current_span.clone());
+            program[to_nil] = Instruction::JumpIfTrue(program.len());
+            program.push(Instruction::Push(Value::Nil));
+            spans.push(current_span.clone());
+            program[to_end] = Instruction::Jump(program.len());
+        }
+        // Only ever inside an `OptionalChain`, which replaces it before
+        // compiling; on its own it is just its value.
+        Expr::NilCheck { value, .. } => {
+            compile_expr(value, program, spans, current_span, scope, pending)
+        }
         Expr::Int(n) => {
             program.push(Instruction::Push(Value::Int(*n)));
             spans.push(current_span.clone());
@@ -1993,6 +2034,23 @@ pub fn compile_expr(
                 spans.push(current_span.clone());
                 return;
             }
+            // `a ?? b`: keep `a` unless it is nil. Short-circuits like `or`,
+            // testing for nil rather than for falsiness.
+            if matches!(operator, Operator::Coalesce) {
+                compile_expr(left, program, spans, current_span, scope, pending);
+                for inst in [Instruction::Dup, Instruction::Push(Value::Nil), Instruction::Identical] {
+                    program.push(inst);
+                    spans.push(current_span.clone());
+                }
+                let keep = program.len();
+                program.push(Instruction::JumpIfFalse(0));
+                spans.push(current_span.clone());
+                program.push(Instruction::Pop);
+                spans.push(current_span.clone());
+                compile_expr(right, program, spans, current_span, scope, pending);
+                program[keep] = Instruction::JumpIfFalse(program.len());
+                return;
+            }
             // `and` / `or` short-circuit, so they compile to jumps rather than to
             // a stack op that would force both sides to be evaluated.
             if matches!(operator, Operator::And | Operator::Or) {
@@ -2100,6 +2158,30 @@ pub fn compile_expr(
             spans.push(current_span.clone());
         }
     }
+}
+
+/// The first `?.` receiver a chain evaluates -- the deepest along its spine --
+/// replaced by a read of its hidden temp. Returns the receiver and the temp.
+fn take_first_nil_check(expr: &mut Expr) -> Option<(Expr, String)> {
+    let child: &mut Expr = match expr {
+        Expr::PropertyAccess { obj, .. } => obj,
+        Expr::Call { callee, .. } => callee,
+        Expr::Index { array, .. } => array,
+        Expr::Slice { array, .. } => array,
+        // `a?.b?.c`: the inner `?.` sits inside the outer one's receiver, and
+        // is evaluated first.
+        Expr::NilCheck { value, .. } => value,
+        _ => return None,
+    };
+    if let Some(found) = take_first_nil_check(child) {
+        return Some(found);
+    }
+    if let Expr::NilCheck { value, temp } = child {
+        let found = ((**value).clone(), temp.clone());
+        *child = Expr::Variable(temp.clone());
+        return Some(found);
+    }
+    None
 }
 
 /// Leave the positional arguments of a call that spreads as a single list.

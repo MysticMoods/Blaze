@@ -327,7 +327,7 @@ impl<'a> Emitter<'a> {
                 .as_ref()
                 .is_some_and(|p| self.prev_ends_value(p));
             self.prev_prefix = is_prefix_use(&t, after_a_value);
-            self.prev_after_dot = matches!(self.prev, Some(Token::Dot));
+            self.prev_after_dot = matches!(self.prev, Some(Token::Dot | Token::QuestionDot));
             self.prev_lambda_colon = false;
             match t {
                 Token::KwLambda => self.lambdas_open += 1,
@@ -377,7 +377,7 @@ impl<'a> Emitter<'a> {
         }
 
         // `.` binds tighter than anything, on both sides.
-        if matches!(prev, Dot) || matches!(cur, Dot) {
+        if matches!(prev, Dot | QuestionDot) || matches!(cur, Dot | QuestionDot) {
             return false;
         }
         // `...rest`, and `@decorator`.

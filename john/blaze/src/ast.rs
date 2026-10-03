@@ -256,6 +256,16 @@ pub enum Expr {
     /// and no way to see its return value at the end.
     YieldFrom(Box<Expr>),
     Variable(String),
+    /// The receiver of a `?.`: if `value` is nil, the whole enclosing
+    /// `OptionalChain` is nil. `temp` is a hidden local (named by the parser,
+    /// holding a `#`) the compiler keeps the receiver in.
+    NilCheck {
+        value: Box<Expr>,
+        temp: String,
+    },
+    /// A postfix chain containing at least one `?.`: `a?.b.c(x)` is nil if
+    /// `a` is, without evaluating `.b`, `.c`, or `x`.
+    OptionalChain(Box<Expr>),
     /// `lambda a, b: a + b`. Exists only between the parser's two halves:
     /// `lambda::hoist` turns each into a nested `def` with a hidden name, placed
     /// just before the statement that holds it, and leaves the name in its
@@ -423,6 +433,10 @@ pub enum CompKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operator {
     Add, Sub, Mul, Div, FloorDiv, Mod, Pow, Eq, NotEq, Gt, Lt, LessEq, GreaterEq, And, Or, Not,
+    /// `a ?? b`: `a` unless it is nil, and then `b`, which is evaluated only
+    /// then. Short-circuits, as `or` does, but tests for nil, not falsiness:
+    /// `0 ?? 5` is 0.
+    Coalesce,
     /// Unary negation (`-x`).
     Neg,
     In, NotIn,

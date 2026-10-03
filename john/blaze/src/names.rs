@@ -362,6 +362,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
         | Expr::Nil
         | Expr::Super
         | Expr::Variable(_) => Vec::new(),
+        Expr::NilCheck { value, .. } | Expr::OptionalChain(value) => vec![value],
         // Hoisted away by the parser; its body has its own scope regardless.
         Expr::Lambda { .. } => Vec::new(),
         Expr::Await(inner) | Expr::Yield(inner) | Expr::YieldFrom(inner) => vec![inner],
@@ -534,6 +535,8 @@ fn is_pure(e: &Expr) -> bool {
         }
         Expr::UnaryOp { operand, .. } => is_pure(operand),
         Expr::BinaryOp { left, right, .. } => is_pure(left) && is_pure(right),
+        // A chain may call a method or read a property; neither is pure.
+        Expr::NilCheck { value, .. } | Expr::OptionalChain(value) => is_pure(value),
         Expr::Await(_)
         | Expr::Yield(_)
         | Expr::YieldFrom(_)

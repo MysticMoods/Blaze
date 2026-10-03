@@ -1403,6 +1403,32 @@ because it takes any iterable, and draining an iterator needs the VM.
 The arithmetic of `//`, `%`, and `**` lives in `floor_div_values`, `mod_values`,
 and `pow_values`, so `divmod` and `pow` cannot drift from the operators.
 
+### `??`, `?.`, and `|>`
+
+Three operators taken from other languages, each because it fits Blaze's
+design rather than for its own sake: `int?` types made nil checks common, and
+`?.`/`??` are what make them readable.
+
+- **`a ?? b`** (C#, Swift, Kotlin) is `Operator::Coalesce`, compiled like `or`
+  but testing `is nil` instead of falsiness, so `0 ?? 5` is `0`. It sits just
+  below `or`, C#'s placement. The checker types it as `a` without nil, joined
+  with `b`.
+- **`a?.b`** (JavaScript, Swift) short-circuits the *whole* chain:
+  `x?.y.z(f())` is nil without evaluating `.y`, `.z`, or `f()`. The parser
+  wraps a chain containing `?.` in `Expr::OptionalChain` and marks each
+  receiver with `Expr::NilCheck`, carrying a hidden temp (`nil#<offset>#<n>`).
+  **It is compiled by rewriting, not by jumping out**, because a call's
+  arguments are compiled before its callee: a jump from the middle of a chain
+  would leave them on the stack. `take_first_nil_check` replaces the first
+  receiver evaluated — the deepest on the spine, descending into an outer
+  `NilCheck`'s value for `a?.b?.c` — with a read of its temp, and the rest
+  compiles inside a nil test. The resolver collects the temps as locals,
+  exactly as it does comprehension variables, and `collect_expr_names` walks
+  into both nodes so closure capture sees names inside a chain.
+- **`x |> f(y)`** (Elixir) is `f(x, y)`, and `x |> f` is `f(x)`, desugared in
+  the parser; nothing downstream knows the operator exists. A stage may be a
+  lambda, whose body runs to the end of the pipeline.
+
 ### Garbage collection
 
 `Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks everything reachable from the VM's roots, then calls `.clear()` on unreachable containers registered in the thread-local `ALLOCATED_DICTS` and `ALLOCATED_LISTS` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.

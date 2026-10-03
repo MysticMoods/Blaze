@@ -259,6 +259,8 @@ pub enum Token {
     #[token(">>")] Shr,
     #[token("&")] Ampersand,
     #[token("|")] Pipe,
+    /// `x |> f(y)` is `f(x, y)`. From Elixir and F#.
+    #[token("|>")] PipeArrow,
     // `...rest` in a sequence pattern. Logos prefers the longest match, so this
     // wins over three `Dot`s.
     #[token("...")] Ellipsis,
@@ -268,6 +270,10 @@ pub enum Token {
     // Only ever a type annotation's `int?`. It is not an operator, so it appears
     // nowhere in the expression grammar.
     #[token("?")] Question,
+    /// `a ?? b`: `a`, unless it is nil. From C#, Swift, and Kotlin.
+    #[token("??")] Coalesce,
+    /// `a?.b`: nil if `a` is, short-circuiting the rest of the chain.
+    #[token("?.")] QuestionDot,
 
 
 
