@@ -1365,7 +1365,14 @@ rest on:
   break it.
 - **Class-derived caches** — `method_cache`, `mro_cache`, `instance_templates`
   — are cleared together by `invalidate_class_caches`, which runs whenever a
-  class is bound or rebound. A new cache keyed by class belongs there.
+  class is bound or rebound, and on every import and REPL entry. A new cache
+  keyed by class belongs there.
+- **A method is resolved once into a `MethodEntry`** (mangled name, start,
+  signature, kind), shared by the method cache, the instance template (for
+  `init`), and every `BoundMethod` made from it — so a method call and an
+  object construction do no table lookups at all. The entry copies the
+  signature and kind out of `function_params`/`method_kinds`, which is why
+  those caches must be invalidated whenever either table changes.
 - **`FastMap` (FxHash) is for name tables only** — keys from the program's own
   source. A dict built from input keeps SipHash, whose flooding resistance is
   the point there.

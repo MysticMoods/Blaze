@@ -576,18 +576,31 @@ pub enum Value {
 pub struct BoundMethodValue {
     pub fields: Rc<RefCell<FieldMap>>,
     pub class: Rc<str>,
-    pub mangled: String,
-    pub method: String,
+    pub entry: Rc<MethodEntry>,
+}
+
+impl BoundMethodValue {
+    /// The bare method name, the part of `Owner.method` after the owner.
+    pub fn method(&self) -> &str {
+        self.entry.mangled.rsplit('.').next().unwrap_or(&self.entry.mangled)
+    }
+}
+
+/// A method as resolved for one class: what a call needs, looked up once and
+/// shared by the method cache, the instance template (for `init`), and every
+/// method bound from it -- so a call does no table lookups at all.
+#[derive(Debug)]
+pub struct MethodEntry {
+    /// `Owner.method`, as the function table knows it.
+    pub mangled: Rc<str>,
+    pub start: usize,
+    pub sig: Option<Rc<crate::compiler::FunctionSignature>>,
+    pub kind: Option<crate::compiler::MethodKind>,
 }
 
 impl Value {
-    pub fn bound_method(
-        fields: Rc<RefCell<FieldMap>>,
-        class: Rc<str>,
-        mangled: String,
-        method: String,
-    ) -> Value {
-        Value::BoundMethod(Rc::new(BoundMethodValue { fields, class, mangled, method }))
+    pub fn bound_method(fields: Rc<RefCell<FieldMap>>, class: Rc<str>, entry: Rc<MethodEntry>) -> Value {
+        Value::BoundMethod(Rc::new(BoundMethodValue { fields, class, entry }))
     }
 
     pub fn bound_class_method(class: String, mangled: String) -> Value {
@@ -1209,7 +1222,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
                 }
             }
         }
-        Value::BoundMethod(b) => format!("<method {}.{}>", b.class, b.method),
+        Value::BoundMethod(b) => format!("<method {}.{}>", b.class, b.method()),
         Value::BoundNative(_, n, _) => format!("<method {}>", n),
         Value::Closure(c) => format!("<closure {}>", c.function),
         Value::Class(c) => format!("<class {}>", c.name),
@@ -1487,7 +1500,7 @@ impl std::fmt::Debug for Value {
             Value::Range(a, b, c) => write!(f, "range({}, {}, {})", a, b, c),
             Value::Dict(d) => write!(f, "{:?}", d.borrow()),
             Value::Object(n, _) => write!(f, "<object {}>", n),
-            Value::BoundMethod(b) => write!(f, "<method {}.{}>", b.class, b.method),
+            Value::BoundMethod(b) => write!(f, "<method {}.{}>", b.class, b.method()),
             Value::BoundNative(_, n, _) => write!(f, "<method {}>", n),
             Value::Closure(c) => write!(f, "<closure {}>", c.function),
             Value::Class(c) => write!(f, "<class {}>", c.name),

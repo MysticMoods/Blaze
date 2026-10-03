@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use crate::fxhash::FastMap;
 use crate::compiler::MethodKind;
-use crate::instructions::{format_value, Args, Instruction, IterState, Key, MatchOp, StrKey, Value};
+use crate::instructions::{format_value, Args, Instruction, IterState, Key, MatchOp, MethodEntry, StrKey, Value};
 use num_bigint::BigInt;
 use crate::compiler::CompiledProgram;
 use std::cell::RefCell;
@@ -38,13 +38,17 @@ pub struct Frame {
 
 /// See `VM::instance_template`.
 struct InstanceTemplate {
-    name: String,
+    /// Shared by every instance, rather than a copy of the name per object.
+    name: Rc<str>,
     fields: Vec<(Key, Value)>,
+    /// The class's `init`, resolved once: constructing an object then needs
+    /// no method lookup and no signature lookup.
+    init: Option<Rc<MethodEntry>>,
 }
 
 /// One class's cached method lookups: method name to the mangled name and
 /// start of the method that answers it, or `None` for a method it lacks.
-type MethodsOfClass = FastMap<String, Option<(String, usize)>>;
+type MethodsOfClass = FastMap<String, Option<Rc<MethodEntry>>>;
 
 /// Which file a run of instructions was compiled from, so a traceback can name
 /// it. The main script needs no entry; it falls back to `GLOBAL_FILE`.
@@ -695,11 +699,9 @@ impl VM {
                 // `GetProperty` checks fields *first*, so
                 // writing a field named like a property would
                 // shadow the getter permanently.
-                let getter = self.find_method(class_name, prop);
-                let is_property = getter.as_ref().is_some_and(|(m, _)| {
-                    self.method_kinds.get(m).copied()
-                        == Some(MethodKind::Property)
-                });
+                let is_property = self
+                    .method_entry(class_name, prop)
+                    .is_some_and(|entry| entry.kind == Some(MethodKind::Property));
                 if is_property {
                     let setter_name = format!(
                         "{}{}",
@@ -849,9 +851,10 @@ impl VM {
                 } else {
                     // Not a field, so look for a method on this
                     // class or anything it extends.
-                    match self.find_method(class_name, prop) {
-                        Some((mangled, _)) => {
-                            match self.method_kinds.get(&mangled).copied() {
+                    match self.method_entry(class_name, prop) {
+                        Some(entry) => {
+                            let mangled = entry.mangled.to_string();
+                            match entry.kind {
                                 // Reading the attribute *is* the
                                 // call: that is what a property is.
                                 Some(MethodKind::Property) => {
@@ -883,8 +886,7 @@ impl VM {
                                 None => self.stack.push(Value::bound_method(
                                     d.clone(),
                                     class_name.clone(),
-                                    mangled,
-                                    prop.clone(),
+                                    entry,
                                 )),
                             }
                         }
@@ -1685,8 +1687,8 @@ impl VM {
                             let parent = order.get(after).cloned().ok_or_else(|| {
                                 format!("Class {} has no parent to call super on", class_name)
                             })?;
-                            let (mangled, _) = self
-                                .find_method(&parent, method)
+                            let entry = self
+                                .method_entry(&parent, method)
                                 .ok_or_else(|| format!("No method {} on {}", method, parent))?;
 
                             // `self` is always slot 0 of a method frame.
@@ -1700,7 +1702,7 @@ impl VM {
                             };
                             // Look the method up starting at the parent, but keep the
                             // receiver's real class so `self` stays virtual.
-                            self.stack.push(Value::bound_method(obj_ref, actual_class, mangled, method.clone()));
+                            self.stack.push(Value::bound_method(obj_ref, actual_class, entry));
                         }
                         Instruction::Pop => {
                             self.stack.pop();
@@ -2114,13 +2116,14 @@ impl VM {
                                     let crate::instructions::BoundMethodValue {
                                         fields: obj_ref,
                                         class: actual_class,
-                                        mangled: func_name,
-                                        ..
+                                        entry,
                                     } = &**bound;
-                                    let start_pc = *self.functions.get(func_name).ok_or_else(|| format!("Method {} not found", func_name))?;
-                                    let sig = self.function_params.get(func_name)
-                                        .ok_or_else(|| format!("No parameter info for method {}", func_name))?
-                                        .clone();
+                                    // Resolved when the method was bound: no
+                                    // lookups left to do.
+                                    let func_name: &str = &entry.mangled;
+                                    let start_pc = entry.start;
+                                    let sig = entry.sig.clone()
+                                        .ok_or_else(|| format!("No parameter info for method {}", func_name))?;
 
                                     // The receiver keeps its real class, so calls it
                                     // makes on `self` still find overrides.
@@ -2132,7 +2135,7 @@ impl VM {
                                         slots: new_variables,
                                         cells: FastMap::default(),
                                         captured: Vec::new(),
-                                        func_name: Some(func_name.clone()),
+                                        func_name: Some(func_name.to_string()),
                                         discard_return: false,
                                     };
                                     if sig.is_async {
@@ -3548,35 +3551,41 @@ impl VM {
         let Value::Object(class_name, obj_ref) = receiver else {
             return Ok(None);
         };
-        let Some((mangled, start_pc)) = self.find_method(class_name, method) else {
+        let Some(entry) = self.method_entry(class_name, method) else {
             return Ok(None);
         };
         let args = args();
 
-        let sig = self
-            .function_params
-            .get(&mangled)
-            .ok_or_else(|| format!("No parameter info for {}", mangled))?
-            .clone();
+        let sig = entry
+            .sig
+            .clone()
+            .ok_or_else(|| format!("No parameter info for {}", entry.mangled))?;
         let bound_self = Value::Object(class_name.clone(), obj_ref.clone());
         // Operators always pass their operands positionally.
-        let slots = bind_arguments(&sig, args, None, Some(bound_self), &mangled)?;
+        let slots = bind_arguments(&sig, args, None, Some(bound_self), &entry.mangled)?;
 
         self.frames.last_mut().ok_or("No frame")?.pc = current_pc;
         self.frames.push(Frame {
-            pc: start_pc,
+            pc: entry.start,
             slots,
             cells: FastMap::default(),
             captured: Vec::new(),
-            func_name: Some(mangled),
+            func_name: Some(entry.mangled.to_string()),
             discard_return: false,
         });
-        Ok(Some(start_pc))
+        Ok(Some(entry.start))
     }
 
     /// Walk a class and its `extends` chain looking for a method, returning its
     /// mangled `Class.method` name and bytecode offset.
     fn find_method(&self, class_name: &str, method: &str) -> Option<(String, usize)> {
+        self.method_entry(class_name, method)
+            .map(|entry| (entry.mangled.to_string(), entry.start))
+    }
+
+    /// `find_method`, as the shared entry the method cache holds: what a call
+    /// needs (start, signature, kind) without looking any of it up again.
+    pub(crate) fn method_entry(&self, class_name: &str, method: &str) -> Option<Rc<MethodEntry>> {
         if let Some(found) = self
             .method_cache
             .borrow()
@@ -3588,8 +3597,13 @@ impl VM {
         let mut found = None;
         for c_name in self.mro(class_name).iter() {
             let mangled = format!("{}.{}", c_name, method);
-            if let Some(&pc) = self.functions.get(&mangled) {
-                found = Some((mangled, pc));
+            if let Some(&start) = self.functions.get(&mangled) {
+                found = Some(Rc::new(MethodEntry {
+                    sig: self.function_params.get(&mangled).cloned(),
+                    kind: self.method_kinds.get(&mangled).copied(),
+                    mangled: Rc::from(mangled),
+                    start,
+                }));
                 break;
             }
         }
@@ -4025,11 +4039,15 @@ impl VM {
     /// instance sharing one mutable default.
     fn new_instance(&mut self, class_name: &str) -> Result<Value, String> {
         let template = self.instance_template(class_name)?;
+        Ok(Self::instance_of(&template))
+    }
+
+    fn instance_of(template: &InstanceTemplate) -> Value {
         let mut attributes = crate::instructions::FieldMap::with_capacity(template.fields.len());
         for (field, value) in template.fields.iter() {
             attributes.insert(field.clone(), deep_copy(value));
         }
-        Ok(Value::new_object(template.name.clone(), attributes))
+        Value::new_object(Rc::clone(&template.name), attributes)
     }
 
     /// The fields a new instance of `class_name` starts with, already merged
@@ -4064,8 +4082,9 @@ impl VM {
             }
         }
         let template = Rc::new(InstanceTemplate {
-            name: class.name.clone(),
+            name: Rc::from(class.name.as_str()),
             fields: merged,
+            init: self.method_entry(&class.name, "init"),
         });
         self.instance_templates
             .borrow_mut()
@@ -4134,13 +4153,14 @@ impl VM {
         kw: Option<&[String]>,
         pc: usize,
     ) -> Result<Option<usize>, String> {
-        let obj = self.new_instance(class_name)?;
+        let template = self.instance_template(class_name)?;
+        let obj = Self::instance_of(&template);
         let Value::Object(name, obj_ref) = &obj else {
-            unreachable!("new_instance always returns an Object");
+            unreachable!("instance_of always returns an Object");
         };
         let (name, obj_ref) = (name.clone(), obj_ref.clone());
         self.stack.push(obj);
-        let Some((init_name, start_pc)) = self.find_method(&name, "init") else {
+        let Some(init) = template.init.clone() else {
             if self.seed_error_fields(&obj_ref_value(&name, &obj_ref), &args)? {
                 return Ok(None);
             }
@@ -4152,25 +4172,24 @@ impl VM {
             }
             return Ok(None);
         };
-        let sig = self
-            .function_params
-            .get(&init_name)
-            .ok_or_else(|| format!("No parameter info for {}", init_name))?
-            .clone();
+        let sig = init
+            .sig
+            .clone()
+            .ok_or_else(|| format!("No parameter info for {}", init.mangled))?;
         let receiver = Value::Object(name, obj_ref);
-        let slots = bind_arguments(&sig, args, kw, Some(receiver), &init_name)?;
+        let slots = bind_arguments(&sig, args, kw, Some(receiver), &init.mangled)?;
         if let Some(frame) = self.frames.last_mut() {
             frame.pc = pc;
         }
         self.frames.push(Frame {
-            pc: start_pc,
+            pc: init.start,
             slots,
             cells: FastMap::default(),
             captured: Vec::new(),
-            func_name: Some(init_name),
+            func_name: Some(init.mangled.to_string()),
             discard_return: true,
         });
-        Ok(Some(start_pc))
+        Ok(Some(init.start))
     }
 
     /// Give an instance of a user error class -- one whose hierarchy reaches a
@@ -4225,13 +4244,8 @@ impl VM {
         // it, so passing the subclass asks for an `init` that inheritance was
         // supposed to supply. `new B(1)` went through `Instantiate`, which already
         // used the resolved name, so only the class-as-callable form was wrong.
-        if let Some((mangled, _)) = self.find_method(actual, "init") {
-            let receiver = Value::bound_method(
-                obj_ref.clone(),
-                actual.clone(),
-                mangled,
-                "init".to_string(),
-            );
+        if let Some(entry) = self.method_entry(actual, "init") {
+            let receiver = Value::bound_method(obj_ref.clone(), actual.clone(), entry);
             // `init`'s own return value is discarded; the object is the result.
             self.call_blaze(&receiver, args, kw)?;
         } else if self.seed_error_fields(&obj, &args)? {
@@ -4770,15 +4784,10 @@ impl VM {
         let Value::Object(class_name, obj_ref) = receiver else {
             return Err(format!("{} expects an object", method));
         };
-        let Some((mangled, _)) = self.find_method(class_name, method) else {
+        let Some(entry) = self.method_entry(class_name, method) else {
             return Err(format!("'{}' has no {}", class_name, method));
         };
-        let callee = Value::bound_method(
-            obj_ref.clone(),
-            class_name.clone(),
-            mangled,
-            method.to_string(),
-        );
+        let callee = Value::bound_method(obj_ref.clone(), class_name.clone(), entry);
         self.call_value(&callee, args)
     }
 
@@ -4896,7 +4905,7 @@ impl VM {
             Value::Function(n) => (n.clone(), Vec::new(), None),
             Value::Closure(c) => (c.function.clone(), c.captured.clone(), None),
             Value::BoundMethod(bound) => (
-                bound.mangled.clone(),
+                bound.entry.mangled.to_string(),
                 Vec::new(),
                 // The real class, so an override still wins — same reason
                 // `CallDynamic` keeps them apart.
