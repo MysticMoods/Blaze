@@ -632,7 +632,7 @@ against the old return type.
 
 ### Dict keys: `instructions::Key`
 
-`Value::Dict` is `HashMap<Key, Value>`, not `HashMap<String, Value>`. `Value` cannot
+`Value::Dict` is keyed by `Key`, not `String`. `Value` cannot
 be a key itself — it holds an `f64` (neither `Eq` nor `Hash`) and `Rc<RefCell<..>>`
 containers, whose contents can change after insertion and would strand an entry under
 a hash that no longer matches. `Key` is the closed set of immutable hashable shapes:
@@ -675,6 +675,20 @@ numbers numerically rather than by bit pattern.
 Measured cost of all this versus the string-keyed version: **+3.9%** on a tight
 string-keyed dict loop, **+1.6%** on property access. Worth it to have the feature at
 all, but do not add per-lookup work casually.
+
+### `FieldMap`: small maps are lists
+
+A dict's and an object's storage is [fieldmap.rs](john/blaze/src/fieldmap.rs)'s
+`FieldMap`: a plain list of pairs up to 8 entries, a `HashMap` beyond. An
+object has a few fields, and comparing a few short names beats computing one
+SipHash — every `self.x` used to hash — so object-heavy code ran 13% faster,
+and a large dict still gets O(1) lookups and SipHash's flooding resistance.
+
+It offers the subset of `HashMap`'s API the interpreter uses, with the same
+meaning, so code cannot tell the forms apart. Two rules carry over exactly:
+`insert` on an equal key keeps the *first* key's spelling (`{1.0: "a", 1: "b"}`
+is `{1.0: "b"}`), and iteration order is unspecified — output sorts. A faster
+hasher (ahash) was tried first and measured slower overall; this was not.
 
 ### Sets
 

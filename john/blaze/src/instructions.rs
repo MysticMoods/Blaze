@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::collections::{HashMap, HashSet};
+pub use crate::fieldmap::FieldMap;
 
 /// A dict key.
 ///
@@ -337,7 +338,7 @@ impl PartialOrd for Key {
 /// where a non-string key is not merely unsupported but meaningless, so they
 /// keep working in `String` and convert here.
 pub fn dict_from_strings(map: HashMap<String, Value>) -> Value {
-    Value::new_dict(map.into_iter().map(|(k, v)| (Key::Str(k), v)).collect())
+    Value::new_dict(map.into_iter().map(|(k, v)| (Key::Str(k), v)).collect::<FieldMap>())
 }
 
 /// A key as a map lookup sees it, so a field can be found by `&str` without
@@ -433,7 +434,7 @@ impl From<String> for Key {
 }
 
 thread_local! {
-    pub static ALLOCATED_DICTS: RefCell<Vec<Weak<RefCell<HashMap<Key, Value>>>>> = const { RefCell::new(Vec::new()) };
+    pub static ALLOCATED_DICTS: RefCell<Vec<Weak<RefCell<FieldMap>>>> = const { RefCell::new(Vec::new()) };
     /// Lists are registered too, so a pure list cycle (`a = []; append(a, a)`)
     /// is reclaimable. Registration must stay O(1) — an earlier version scanned
     /// the registry per allocation and made building an n-element list O(n²).
@@ -495,10 +496,10 @@ pub enum Value {
     /// allocates nothing. Length and indexing are both O(1) arithmetic, which is
     /// all the index-based `for` loop needs.
     Range(i64, i64, i64),
-    Dict(Rc<RefCell<HashMap<Key, Value>>>),
+    Dict(Rc<RefCell<FieldMap>>),
     /// The class name is shared, not owned: every load of an object clones
     /// its `Value`, and an owned `String` made that an allocation.
-    Object(Rc<str>, Rc<RefCell<HashMap<Key, Value>>>),
+    Object(Rc<str>, Rc<RefCell<FieldMap>>),
     /// Fields, the receiver's *actual* class, the class to start method lookup
     /// from, and the method name. The two class names differ under `super`, and
     /// keeping the actual one is what preserves virtual dispatch: a method
@@ -573,7 +574,7 @@ pub enum Value {
 /// under — kept whole so a call need not rebuild it — and the bare name.
 #[derive(Debug, Clone)]
 pub struct BoundMethodValue {
-    pub fields: Rc<RefCell<HashMap<Key, Value>>>,
+    pub fields: Rc<RefCell<FieldMap>>,
     pub class: Rc<str>,
     pub mangled: String,
     pub method: String,
@@ -581,7 +582,7 @@ pub struct BoundMethodValue {
 
 impl Value {
     pub fn bound_method(
-        fields: Rc<RefCell<HashMap<Key, Value>>>,
+        fields: Rc<RefCell<FieldMap>>,
         class: Rc<str>,
         mangled: String,
         method: String,
@@ -1288,8 +1289,8 @@ impl Value {
             .collect()
     }
 
-    pub fn new_dict(dict: HashMap<Key, Value>) -> Value {
-        let rc = Rc::new(RefCell::new(dict));
+    pub fn new_dict(dict: impl Into<FieldMap>) -> Value {
+        let rc = Rc::new(RefCell::new(dict.into()));
         let weak = Rc::downgrade(&rc);
         ALLOCATED_DICTS.with(|dicts| {
             dicts.borrow_mut().push(weak);
@@ -1322,8 +1323,8 @@ impl Value {
         Value::List(rc)
     }
 
-    pub fn new_object(name: impl Into<Rc<str>>, dict: HashMap<Key, Value>) -> Value {
-        let rc = Rc::new(RefCell::new(dict));
+    pub fn new_object(name: impl Into<Rc<str>>, dict: impl Into<FieldMap>) -> Value {
+        let rc = Rc::new(RefCell::new(dict.into()));
         let weak = Rc::downgrade(&rc);
         ALLOCATED_DICTS.with(|dicts| {
             dicts.borrow_mut().push(weak);
@@ -1880,7 +1881,7 @@ mod key_tests {
     fn a_dict_holds_a_function_and_its_name_separately() {
         // The behavioural form of the test above: both entries must survive and
         // both must be retrievable.
-        let mut map: HashMap<Key, Value> = HashMap::new();
+        let mut map = FieldMap::default();
         map.insert(Key::Func("f".into()), Value::Int(1));
         map.insert(Key::Str("f".into()), Value::Int(2));
         assert_eq!(map.len(), 2, "a function and a string collided");

@@ -532,7 +532,7 @@ pub static DICT: NativeVmDef = NativeVmDef {
     name: "dict",
     params: &["iterable"],
     func: |vm, args| {
-        let mut out = std::collections::HashMap::new();
+        let mut out = crate::instructions::FieldMap::default();
         match optional(&args[0]) {
             None => {}
             Some(Value::Dict(source)) => {

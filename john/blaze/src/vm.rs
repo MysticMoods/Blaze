@@ -2376,7 +2376,7 @@ impl VM {
                                 let k = self.stack.pop().ok_or("Stack underflow")?;
                                 pairs.push((Key::from_owned(k)?, v));
                             }
-                            let mut dict = HashMap::with_capacity(pairs.len());
+                            let mut dict = crate::instructions::FieldMap::with_capacity(pairs.len());
                             for (k, v) in pairs.into_iter().rev() {
                                 dict.insert(k, v);
                             }
@@ -3179,7 +3179,7 @@ impl VM {
         // as Python's is. It is the storage for every name the module owns, and
         // also the module value the importer holds — one place, so a module
         // function updating its own global is seen through `mod.name`.
-        let namespace = Value::new_dict(HashMap::new());
+        let namespace = Value::new_dict(crate::instructions::FieldMap::default());
         // Held only by the instructions below until the importer caches it, and
         // the top level about to run can allocate enough to collect.
         self.root(namespace.clone());
@@ -4025,7 +4025,7 @@ impl VM {
     /// instance sharing one mutable default.
     fn new_instance(&mut self, class_name: &str) -> Result<Value, String> {
         let template = self.instance_template(class_name)?;
-        let mut attributes = HashMap::with_capacity(template.fields.len());
+        let mut attributes = crate::instructions::FieldMap::with_capacity(template.fields.len());
         for (field, value) in template.fields.iter() {
             attributes.insert(field.clone(), deep_copy(value));
         }
@@ -5311,7 +5311,7 @@ fn deep_copy(v: &Value) -> Value {
     match v {
         Value::List(l) => Value::new_list(l.borrow().iter().map(deep_copy).collect()),
         Value::Dict(d) => Value::new_dict(
-            d.borrow().iter().map(|(k, v)| (k.clone(), deep_copy(v))).collect(),
+            d.borrow().iter().map(|(k, v)| (k.clone(), deep_copy(v))).collect::<crate::instructions::FieldMap>(),
         ),
         other => other.clone(),
     }
@@ -5500,12 +5500,12 @@ fn builtin_method_for(receiver: &Value, prop: &str) -> Option<&'static str> {
 /// can do for an internal failure; a program that writes `ValueError("...")` has
 /// said which it means.
 /// An object value from its parts, for the helpers that take one whole.
-fn obj_ref_value(name: &Rc<str>, fields: &Rc<RefCell<HashMap<Key, Value>>>) -> Value {
+fn obj_ref_value(name: &Rc<str>, fields: &Rc<RefCell<crate::instructions::FieldMap>>) -> Value {
     Value::Object(Rc::clone(name), Rc::clone(fields))
 }
 
 pub(crate) fn typed_error(kind: &str, message: &str) -> Value {
-    let mut fields = HashMap::new();
+    let mut fields = crate::instructions::FieldMap::default();
     fields.insert(Key::from("kind"), Value::Str(kind.to_string()));
     fields.insert(Key::from("message"), Value::Str(message.to_string()));
     Value::new_object("Error".to_string(), fields)
@@ -5633,7 +5633,7 @@ pub(crate) fn make_error_value(message: &str) -> Value {
         "RuntimeError"
     };
 
-    let mut fields = HashMap::new();
+    let mut fields = crate::instructions::FieldMap::default();
     fields.insert(Key::from("kind"), Value::Str(kind.to_string()));
     fields.insert(Key::from("message"), Value::Str(message.to_string()));
     Value::new_object("Error".to_string(), fields)

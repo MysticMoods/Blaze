@@ -28,7 +28,6 @@
 //! that guarantee. `thread.spawn` remains the way to use another core.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -125,7 +124,7 @@ impl Scheduler {
 
 /// Build one of the marker objects the loop understands.
 fn marker(kind: &str, field: &str, value: Value) -> Value {
-    let mut fields = HashMap::new();
+    let mut fields = crate::instructions::FieldMap::default();
     fields.insert(Key::from(field), value);
     Value::new_object(kind.to_string(), fields)
 }
@@ -479,7 +478,7 @@ pub static GATHER: NativeVmDef = NativeVmDef {
 
 /// The module's contents, as `load_module` expects them.
 pub fn load() -> Value {
-    let mut dict = HashMap::new();
+    let mut dict = crate::instructions::FieldMap::default();
     for def in [&RUN, &SLEEP, &SPAWN, &GATHER] {
         dict.insert(Key::from(def.name), Value::NativeVm(def, None));
     }

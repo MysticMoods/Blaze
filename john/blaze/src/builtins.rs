@@ -31,7 +31,7 @@
 use crate::instructions::{format_float, format_value, Key, Value};
 use crate::vm::{resolve_index, sequence_items, type_name};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 pub type Native = fn(Vec<Value>) -> Result<Value, String>;
@@ -94,7 +94,7 @@ fn want_dict(
     args: &[Value],
     i: usize,
     name: &str,
-) -> Result<Rc<RefCell<HashMap<Key, Value>>>, String> {
+) -> Result<Rc<RefCell<crate::instructions::FieldMap>>, String> {
     match args.get(i) {
         Some(Value::Dict(d)) | Some(Value::Object(_, d)) => Ok(d.clone()),
         Some(other) => Err(format!(
@@ -336,7 +336,7 @@ fn str_rindex(args: Vec<Value>) -> Result<Value, String> {
 fn interpolate(
     template: &str,
     positional: &[Value],
-    named: Option<&HashMap<Key, Value>>,
+    named: Option<&crate::instructions::FieldMap>,
     name: &str,
 ) -> Result<String, String> {
     let mut out = String::new();
@@ -788,7 +788,7 @@ fn str_maketrans(args: Vec<Value>) -> Result<Value, String> {
     if from.chars().count() != to.chars().count() {
         return Err("maketrans(): both arguments must be the same length".to_string());
     }
-    let mut table = HashMap::new();
+    let mut table = crate::instructions::FieldMap::default();
     for (a, b) in from.chars().zip(to.chars()) {
         table.insert(Key::Str(a.to_string()), Value::Str(b.to_string()));
     }
@@ -961,7 +961,7 @@ fn pop(args: Vec<Value>) -> Result<Value, String> {
 /// Dict keys always come back sorted. `Value::Dict` is a `HashMap`, whose order
 /// is not stable across runs, and a language whose output changes between runs
 /// cannot have golden tests.
-fn sorted_keys(d: &Rc<RefCell<HashMap<Key, Value>>>) -> Vec<Key> {
+fn sorted_keys(d: &Rc<RefCell<crate::instructions::FieldMap>>) -> Vec<Key> {
     let mut keys: Vec<Key> = d.borrow().keys().cloned().collect();
     keys.sort();
     keys
@@ -1027,7 +1027,11 @@ fn dict_setdefault(args: Vec<Value>) -> Result<Value, String> {
     let key = want_key(&args, 1, "setdefault")?;
     let default = args.get(2).cloned().unwrap_or(Value::Nil);
     let mut borrowed = d.borrow_mut();
-    Ok(borrowed.entry(key).or_insert(default).clone())
+    if let Some(existing) = borrowed.get(&key) {
+        return Ok(existing.clone());
+    }
+    borrowed.insert(key, default.clone());
+    Ok(default)
 }
 
 fn dict_update(args: Vec<Value>) -> Result<Value, String> {
@@ -1069,7 +1073,7 @@ fn dict_fromkeys(args: Vec<Value>) -> Result<Value, String> {
         .and_then(sequence_items)
         .ok_or("fromkeys() requires a sequence of keys")?;
     let value = args.get(1).cloned().unwrap_or(Value::Nil);
-    let mut out = HashMap::new();
+    let mut out = crate::instructions::FieldMap::default();
     for key in keys {
         out.insert(
             Key::of(&key).map_err(|e| format!("fromkeys(): {}", e))?,
@@ -1638,6 +1642,7 @@ pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     /// Every name CPython exposes on these types, so a missing one is a test
     /// failure rather than something noticed later.
