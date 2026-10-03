@@ -753,6 +753,27 @@ matches its base's pattern.
 `match` and `case` are keywords, so they cannot be used as variable names. A match
 with no matching arm does nothing; there is no exhaustiveness checking.
 
+## Performance
+
+A bytecode VM, measured against CPython 3 on the programs in
+[blaze/bench/](blaze/bench/) — each a `.bl`/`.py` pair whose outputs are
+compared before anything is timed:
+
+| benchmark | what it stresses | time vs CPython |
+| --- | --- | --- |
+| loop | module-level integer arithmetic | 1.7× |
+| dicts | dict build and lookup | 2.9× |
+| lists | list build, index, append | 2.8× |
+| forsum | `for` over a range, bitwise ops | 3.1× |
+| fib | recursive function calls | 3.3× |
+| strings | string building and methods | 3.6× |
+| objects | instances, fields, method calls | 5.3× |
+| **geomean** | | **3.1×** |
+
+(Lower is better; 1.0 would be CPython's speed. The geomean was 7.9× before
+the current round of work.) Run them with `python3 bench/run.py` after
+`cargo build --release`.
+
 ## Known limitations
 
 Blaze is early and these are real. They are being worked on in roughly this order:

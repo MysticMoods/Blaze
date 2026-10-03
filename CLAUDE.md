@@ -1306,6 +1306,35 @@ defaults, class fields, decorators) are refused. Hidden names — anything with
 a `#` — are filtered out of completions; the formatter spaces a lambda's
 colon as `lambda x: x` even inside brackets.
 
+### Performance work
+
+`bench/` holds `.bl`/`.py` pairs and `bench/run.py`, which checks the two
+outputs agree before timing either (a speedup that changes the answer is a
+bug). [tools/profile.py](john/blaze/tools/profile.py) is a gdb-driven sampling
+profiler for machines where `perf` is unavailable. The rules the speedups
+rest on:
+
+- **`VM::fast_step` may only shortcut, never define.** It runs the hottest
+  instructions (local/global loads and stores, jumps, `+ - * %` and the
+  comparisons on two `i64`s, an existing object field, a range `ForIter`)
+  before the dispatch closure, and on anything unusual — another type, an
+  overflow, a zero divisor, a missing name — returns `false` *before changing
+  anything* so the general arm runs. `tests/cases/fast_paths.bl` sits on each
+  of those edges.
+- **The dispatch loop holds one `Rc` of the code** and refreshes it only when
+  `pc` passes its end. That is sound because code is append-only (imports and
+  REPL entries splice onto the end); rewriting an instruction in place would
+  break it.
+- **Class-derived caches** — `method_cache`, `mro_cache`, `instance_templates`
+  — are cleared together by `invalidate_class_caches`, which runs whenever a
+  class is bound or rebound. A new cache keyed by class belongs there.
+- **`FastMap` (FxHash) is for name tables only** — keys from the program's own
+  source. A dict built from input keeps SipHash, whose flooding resistance is
+  the point there.
+- **Field lookup borrows**: `StrKey(name).view()` finds a `Key::Str` without
+  allocating, and must hash exactly as `Key`'s own `Hash` does —
+  `key_tests::a_borrowed_name_finds_its_field` pins it.
+
 ### Garbage collection
 
 `Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks everything reachable from the VM's roots, then calls `.clear()` on unreachable containers registered in the thread-local `ALLOCATED_DICTS` and `ALLOCATED_LISTS` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.
