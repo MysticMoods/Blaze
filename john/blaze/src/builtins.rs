@@ -197,7 +197,7 @@ fn strip_set(args: &[Value], name: &str) -> Result<Option<Vec<char>>, String> {
 
 /// Render a value the way `join` and `format` splice it into text: bare, like
 /// `str()`, rather than the quoted form used inside a collection.
-fn as_text(v: &Value) -> String {
+pub(crate) fn as_text(v: &Value) -> String {
     match v {
         Value::Str(s) => s.clone(),
         Value::Int(n) => n.to_string(),
@@ -368,6 +368,16 @@ fn interpolate(
                 if !closed {
                     return Err(format!("{}(): unmatched brace", name));
                 }
+                // `{0!r:>10}`: which argument, then an optional conversion,
+                // then an optional format spec -- as in f-strings.
+                let (field, spec) = match field.split_once(':') {
+                    Some((f, spec)) => (f.to_string(), Some(spec.to_string())),
+                    None => (field, None),
+                };
+                let (field, conversion) = match field.split_once('!') {
+                    Some((f, c)) => (f.to_string(), Some(c.to_string())),
+                    None => (field, None),
+                };
                 let value = if field.is_empty() {
                     if automatic == Some(false) {
                         return Err(format!(
@@ -407,7 +417,22 @@ fn interpolate(
                         }
                     }
                 };
-                out.push_str(&as_text(&value));
+                let value = match conversion.as_deref() {
+                    None => value,
+                    Some("r") | Some("a") => Value::Str(crate::instructions::format_value(&value, true)),
+                    Some("s") => Value::Str(as_text(&value)),
+                    Some(other) => {
+                        return Err(format!("{}(): unknown conversion specifier {}", name, other))
+                    }
+                };
+                match spec {
+                    Some(spec) => out.push_str(&crate::format_spec::format_value_with(
+                        &value,
+                        &spec,
+                        &as_text(&value),
+                    )?),
+                    None => out.push_str(&as_text(&value)),
+                }
             }
             _ => out.push(c),
         }
@@ -991,7 +1016,8 @@ fn dict_items(args: Vec<Value>) -> Result<Value, String> {
         keys.into_iter()
             .map(|k| {
                 let v = borrowed[&k].clone();
-                Value::new_list(vec![k.to_value(), v])
+                // A tuple per pair, as Python's `items()` yields.
+                Value::Tuple(vec![k.to_value(), v])
             })
             .collect(),
     ))
@@ -1607,6 +1633,20 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<(&'static str, Native)
         _ => return None,
     };
     table.iter().find(|(name, _)| *name == prop).copied()
+}
+
+/// Every method name a built-in value answers to, for `dir()`.
+pub fn method_names(receiver: &Value) -> Vec<&'static str> {
+    let tables: &[&[(&'static str, Native)]] = match receiver {
+        Value::Set(_) => &[SET_METHODS, SEQ_METHODS],
+        Value::Str(_) => &[STR_METHODS],
+        Value::Bytes(_) => &[BYTES_METHODS],
+        Value::List(_) => &[LIST_METHODS],
+        Value::Dict(_) => &[DICT_METHODS],
+        Value::Tuple(_) | Value::Range(..) => &[SEQ_METHODS],
+        _ => &[],
+    };
+    tables.iter().flat_map(|t| t.iter().map(|(name, _)| *name)).collect()
 }
 
 /// Register every method as a free function as well, so `count(xs, 1)` and

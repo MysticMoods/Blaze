@@ -95,15 +95,21 @@ impl FnScope {
 pub fn resolve_function(
     params: &[Param],
     vararg: Option<&str>,
+    kwarg: Option<&str>,
     body: &[Statement],
     enclosing_locals: &HashSet<String>,
 ) -> FnScope {
     let mut scope = FnScope::default();
 
+    // Slots in this order -- parameters, `*args`, `**kwargs` -- which is what
+    // `bind_arguments` fills.
     for param in params {
         scope.declare(&param.name);
     }
     if let Some(name) = vararg {
+        scope.declare(name);
+    }
+    if let Some(name) = kwarg {
         scope.declare(name);
     }
 
@@ -170,6 +176,9 @@ fn mark_inner_captures(body: &[Statement], scope: &mut FnScope) {
         }
         if let Some((v, _)) = &func.vararg {
             inner_locals.insert(v.clone());
+        }
+        if let Some(k) = &func.kwarg {
+            inner_locals.insert(k.clone());
         }
         let mut inner_assigned = Vec::new();
         collect_assigned(&func.body, &mut inner_assigned);
@@ -702,7 +711,7 @@ mod tests {
             types: vec![None],
             values: vec![comprehension("item")],
         })];
-        let scope = resolve_function(&[], None, &body, &HashSet::new());
+        let scope = resolve_function(&[], None, None, &body, &HashSet::new());
         assert!(scope.lookup("item").is_some(), "comprehension variable needs a slot");
         assert!(scope.lookup("out").is_some());
     }
@@ -716,13 +725,13 @@ mod tests {
             keywords: Vec::new(),
         };
         let body = vec![stmt(StatementNode::ExprStatement(wrapped))];
-        let scope = resolve_function(&[], None, &body, &HashSet::new());
+        let scope = resolve_function(&[], None, None, &body, &HashSet::new());
         assert!(scope.lookup("deep").is_some());
     }
 
     #[test]
     fn parameters_occupy_the_first_slots_in_order() {
-        let scope = resolve_function(&[param("a"), param("b")], None, &[], &HashSet::new());
+        let scope = resolve_function(&[param("a"), param("b")], None, None, &[], &HashSet::new());
         assert_eq!(scope.lookup("a"), Some(0));
         assert_eq!(scope.lookup("b"), Some(1));
         assert_eq!(scope.slot_count(), 2);
@@ -730,20 +739,20 @@ mod tests {
 
     #[test]
     fn vararg_follows_the_named_parameters() {
-        let scope = resolve_function(&[param("a")], Some("rest"), &[], &HashSet::new());
+        let scope = resolve_function(&[param("a")], Some("rest"), None, &[], &HashSet::new());
         assert_eq!(scope.lookup("rest"), Some(1));
     }
 
     #[test]
     fn assigned_names_become_locals() {
-        let scope = resolve_function(&[], None, &[assign("x"), assign("y")], &HashSet::new());
+        let scope = resolve_function(&[], None, None, &[assign("x"), assign("y")], &HashSet::new());
         assert_eq!(scope.lookup("x"), Some(0));
         assert_eq!(scope.lookup("y"), Some(1));
     }
 
     #[test]
     fn repeated_assignment_reuses_one_slot() {
-        let scope = resolve_function(&[], None, &[assign("x"), assign("x")], &HashSet::new());
+        let scope = resolve_function(&[], None, None, &[assign("x"), assign("x")], &HashSet::new());
         assert_eq!(scope.slot_count(), 1);
     }
 
@@ -754,7 +763,7 @@ mod tests {
             assign("counter"),
             assign("other"),
         ];
-        let scope = resolve_function(&[], None, &body, &HashSet::new());
+        let scope = resolve_function(&[], None, None, &body, &HashSet::new());
         assert_eq!(scope.lookup("counter"), None, "global names must not get a slot");
         assert_eq!(scope.lookup("other"), Some(0));
     }
@@ -766,7 +775,7 @@ mod tests {
             condition: Expr::Bool(true),
             body: inner,
         })];
-        let scope = resolve_function(&[], None, &body, &HashSet::new());
+        let scope = resolve_function(&[], None, None, &body, &HashSet::new());
         assert_eq!(scope.lookup("deep"), Some(0));
     }
 
@@ -788,14 +797,14 @@ mod tests {
                 finally_body: None,
             }),
         ];
-        let scope = resolve_function(&[], None, &body, &HashSet::new());
+        let scope = resolve_function(&[], None, None, &body, &HashSet::new());
         assert!(scope.lookup("i").is_some());
         assert!(scope.lookup("err").is_some());
     }
 
     #[test]
     fn temporaries_do_not_collide_with_named_locals() {
-        let mut scope = resolve_function(&[param("a")], None, &[assign("b")], &HashSet::new());
+        let mut scope = resolve_function(&[param("a")], None, None, &[assign("b")], &HashSet::new());
         let t1 = scope.alloc_temp();
         let t2 = scope.alloc_temp();
         assert_ne!(t1, t2);
@@ -806,7 +815,7 @@ mod tests {
     #[test]
     fn unassigned_names_are_not_local() {
         // A name only ever read resolves to the global scope.
-        let scope = resolve_function(&[], None, &[], &HashSet::new());
+        let scope = resolve_function(&[], None, None, &[], &HashSet::new());
         assert_eq!(scope.lookup("print"), None);
     }
 }

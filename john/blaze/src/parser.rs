@@ -1340,21 +1340,29 @@ where
                 .map(|t| t.unwrap_or(BlazeType::Any)),
         );
 
-    let args_list = param
+    // `**options`, which must come last, as in Python.
+    let kwarg = just(Token::Power).ignore_then(select! { Token::Identifier(s) => s });
+
+    let positional = param
         .clone()
         .separated_by(just(Token::Comma))
         .at_least(1)
         .then(just(Token::Comma).ignore_then(vararg.clone()).or_not())
-        .or(vararg.map(|v| (Vec::new(), Some(v))))
-        // A trailing comma, allowed after the last parameter *or* after the
-        // vararg. It cannot go on the `separated_by` above: `allow_trailing`
-        // there would eat the comma that introduces `*rest`, and the vararg
-        // would then fail to match.
+        .or(vararg.map(|v| (Vec::new(), Some(v))));
+
+    let args_list = positional
+        .then(just(Token::Comma).ignore_then(kwarg.clone()).or_not())
+        .map(|((params, vararg), kwarg)| (params, vararg, kwarg))
+        .or(kwarg.map(|k| (Vec::new(), None, Some(k))))
+        // A trailing comma, allowed after the last parameter of any kind. It
+        // cannot go on the `separated_by` above: `allow_trailing` there would
+        // eat the comma that introduces `*rest`, and the vararg would then
+        // fail to match.
         .then_ignore(just(Token::Comma).or_not());
 
     let args_list_delimited = args_list
         .or_not()
-        .map(|opt| opt.unwrap_or((Vec::new(), None)))
+        .map(|opt| opt.unwrap_or((Vec::new(), None, None)))
         .delimited_by(just(Token::LeftParen), just(Token::RightParen));
 
     let def = just(Token::KwAsync)
@@ -1367,7 +1375,7 @@ where
         .then_ignore(just(Token::LeftBrace))
         .then(body_parser.repeated()) // Get the body
         .then_ignore(just(Token::RightBrace))
-        .try_map(|((((is_async, name), (params, vararg)), return_type), body), span| {
+        .try_map(|((((is_async, name), (params, vararg, kwarg)), return_type), body), span| {
             // A required parameter after a defaulted one could never be supplied.
             let first_default = params.iter().position(|p| p.default.is_some());
             if let Some(idx) = first_default {
@@ -1386,6 +1394,7 @@ where
                 decorators: Vec::new(),
                 params,
                 vararg,
+                kwarg,
                 return_type,
                 body,
                 is_async: is_async.is_some(),

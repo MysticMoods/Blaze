@@ -1,0 +1,51 @@
+# `def f(**options)` collects the keywords no parameter claims, alongside
+# positional parameters, defaults, and `*args`, in functions, methods,
+# constructors, and nested functions. Checked against a CPython twin.
+def describe(name, **attrs) {
+    return name + " (" + ", ".join([k + "=" + str(attrs[k]) for k in sorted(attrs)]) + ")"
+}
+print(describe("box", width=3, height=4))
+print(describe("empty"))
+
+def everything(a, b=2, *rest, **options) {
+    return [a, b, rest, sorted(options.items())]
+}
+print(everything(1))
+print(everything(1, 5, 6, 7, x=8, y=9))
+print(everything(a=1, b=3, c=4))
+
+def forward(*args, **kwargs) {
+    return everything(*args, **kwargs)
+}
+print(forward(10, 20, z=30))
+
+class Config {
+    def init(self, **values) {
+        self.values = values
+    }
+    def get(self, key, default=nil) {
+        return self.values[key] if key in self.values else default
+    }
+}
+c = Config(debug=true, level=3)
+print(c.get("level"), c.get("missing", "none"))
+
+def outer() {
+    def inner(**kw) {
+        return len(kw)
+    }
+    return inner(p=1, q=2)
+}
+print(outer())
+options = {"sep": "-"}
+def joined(*parts, **kw) {
+    return kw["sep"].join(parts)
+}
+print(joined("a", "b", **options))
+try {
+    describe("x", **{"name": "dup"})
+} catch e (TypeError) {
+    print("TypeError")
+} catch e {
+    print("other:", e.kind, e.message)
+}

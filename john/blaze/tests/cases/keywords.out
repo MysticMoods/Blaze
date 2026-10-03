@@ -16,9 +16,9 @@ X7!
 10
 20
 6
-[1, 2, []]
-[1, 5, [6, 7]]
-[8, 9, []]
+[1, 2, ()]
+[1, 5, (6, 7)]
+[8, 9, ()]
 caught: f has no parameter named 'z'
 caught: f got multiple values for parameter 'a'
 caught: Missing argument a to f

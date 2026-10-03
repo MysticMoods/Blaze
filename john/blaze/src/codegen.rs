@@ -104,6 +104,9 @@ impl Scan {
         if !func.decorators.is_empty() {
             self.reject(format!("decorator on `{}`", func.name));
         }
+        if func.kwarg.is_some() {
+            self.reject(format!("keyword arguments collector (`**`) in `{}`", func.name));
+        }
         if func.vararg.is_some() {
             self.reject(format!("varargs in `{}`", func.name));
         }

@@ -673,10 +673,20 @@ pub static SEND: NativeVmDef = NativeVmDef {
 
 pub static PRINT: NativeVmDef = NativeVmDef {
     name: "print",
-    params: &["*values"],
+    // `sep` and `end` are keyword-only, as in Python: they follow the `*`.
+    // `flush` is accepted and honoured.
+    params: &["*values", "sep", "end", "flush"],
     func: |vm, mut args| {
         // Moved out rather than borrowed: `render` needs `&mut vm`, and cloning the
         // vector just to release the borrow would cost an allocation per `print`.
+        let flush = is_truthy(&args.pop().unwrap_or(Value::Nil));
+        let text_arg = |v: Value, default: &str, name: &str| match v {
+            Value::Nil => Ok(default.to_string()),
+            Value::Str(s) => Ok(s),
+            other => Err(format!("{} must be None or a string, not {}", name, type_name(&other))),
+        };
+        let end = text_arg(args.pop().unwrap_or(Value::Nil), "\n", "end")?;
+        let sep = text_arg(args.pop().unwrap_or(Value::Nil), " ", "sep")?;
         let Value::Tuple(items) = args.remove(0) else {
             return Err("print() expected its arguments as a tuple".to_string());
         };
@@ -684,7 +694,13 @@ pub static PRINT: NativeVmDef = NativeVmDef {
         for v in &items {
             parts.push(vm.render(v, false)?);
         }
-        println!("{}", parts.join(" "));
+        // `print!` panics on a closed pipe like `println!` does; `main`
+        // restores SIGPIPE's default, so a `| head` still ends quietly.
+        print!("{}{}", parts.join(&sep), end);
+        if flush {
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+        }
         Ok(Value::Nil)
     },
 };
@@ -715,6 +731,332 @@ pub static FORMAT: NativeVmDef = NativeVmDef {
 /// a comment, so no program can spell -- or shadow -- it: a module defining
 /// its own `format` (csv does) must not capture the f-strings inside it.
 pub const FSTRING_FORMAT: &str = "fstring#format";
+
+/// `sep.join(iterable)`, and the free form `join(iterable, sep)` in either
+/// order. Here rather than among the plain `str` methods because it takes
+/// any iterable -- `"".join(reversed(s))`, `", ".join(map(str, xs))` -- and
+/// draining an iterator needs the VM.
+pub static JOIN: NativeVmDef = NativeVmDef {
+    name: "join",
+    params: &["separator", "iterable"],
+    func: |vm, args| {
+        let (sep, source) = match (&args[0], &args[1]) {
+            (Value::Str(sep), source) => (sep.clone(), source),
+            (source, Value::Str(sep)) => (sep.clone(), source),
+            _ => return Err("join() requires a separator and a sequence".to_string()),
+        };
+        let items = items_of(vm, source, "join")?;
+        let parts: Vec<String> = items.iter().map(crate::builtins::as_text).collect();
+        Ok(Value::Str(parts.join(&sep)))
+    },
+};
+
+// --- introspection and number builtins -----------------------------------------
+
+/// The type a `classinfo` argument names: a class, a type builtin (`int`,
+/// `str`, ...), or -- since `type(x)` answers with a string -- a type's name.
+fn type_name_of_classinfo(vm: &VM, info: &Value) -> Option<String> {
+    match info {
+        Value::Class(class) => Some(class.name.clone()),
+        Value::Str(name) => Some(name.clone()),
+        Value::NativeVm(def, None) => Some(def.name.to_string()),
+        Value::NativeFunction(f) => vm.globals.iter().find_map(|(name, v)| match v {
+            Value::NativeFunction(g) if std::ptr::fn_addr_eq(*g, *f) => Some(name.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether `value` is an instance of the type called `name`. A bool is an
+/// int, as in Python; everything is an `object`.
+fn is_instance_named(vm: &VM, value: &Value, name: &str) -> bool {
+    match name {
+        "object" => true,
+        "int" => matches!(value, Value::Int(_) | Value::BigInt(_) | Value::Bool(_)),
+        "float" => matches!(value, Value::Float(_)),
+        "str" => matches!(value, Value::Str(_)),
+        "bool" => matches!(value, Value::Bool(_)),
+        "list" => matches!(value, Value::List(_)),
+        "tuple" => matches!(value, Value::Tuple(_)),
+        "dict" => matches!(value, Value::Dict(_)),
+        "set" => matches!(value, Value::Set(_)),
+        "bytes" => matches!(value, Value::Bytes(_)),
+        _ => {
+            let wanted = vm.resolve_class_name(name);
+            crate::vm::error_lineage_of(vm, value).contains(&wanted)
+        }
+    }
+}
+
+/// The names a `classinfo` stands for: one type, or a tuple of them.
+fn classinfo_names(vm: &VM, info: &Value, who: &str) -> Result<Vec<String>, String> {
+    let infos = match info {
+        Value::Tuple(items) => items.clone(),
+        other => vec![other.clone()],
+    };
+    infos
+        .iter()
+        .map(|i| {
+            type_name_of_classinfo(vm, i).ok_or_else(|| {
+                format!("{}() arg 2 must be a type or tuple of types, not {}", who, type_name(i))
+            })
+        })
+        .collect()
+}
+
+pub static ISINSTANCE: NativeVmDef = NativeVmDef {
+    name: "isinstance",
+    params: &["object", "classinfo"],
+    func: |vm, args| {
+        let names = classinfo_names(vm, &args[1], "isinstance")?;
+        Ok(Value::Bool(names.iter().any(|n| is_instance_named(vm, &args[0], n))))
+    },
+};
+
+pub static ISSUBCLASS: NativeVmDef = NativeVmDef {
+    name: "issubclass",
+    params: &["class", "classinfo"],
+    func: |vm, args| {
+        let Value::Class(class) = &args[0] else {
+            return Err(format!("issubclass() arg 1 must be a class, not {}", type_name(&args[0])));
+        };
+        let lineage = crate::vm::class_lineage(vm, &class.name);
+        let names = classinfo_names(vm, &args[1], "issubclass")?;
+        Ok(Value::Bool(names.iter().any(|n| {
+            let wanted = vm.resolve_class_name(n);
+            n == "object" || lineage.contains(&wanted)
+        })))
+    },
+};
+
+pub static CALLABLE: NativeVmDef = NativeVmDef {
+    name: "callable",
+    params: &["object"],
+    func: |_, args| {
+        Ok(Value::Bool(matches!(
+            args[0],
+            Value::Function(_)
+                | Value::Closure(_)
+                | Value::Class(_)
+                | Value::BoundMethod(_)
+                | Value::BoundClassMethod(_)
+                | Value::BoundNative(..)
+                | Value::NativeFunction(_)
+                | Value::NativeVm(..)
+        )))
+    },
+};
+
+/// `reversed(xs)`: an iterator over a sequence's elements, last first.
+pub static REVERSED: NativeVmDef = NativeVmDef {
+    name: "reversed",
+    params: &["sequence"],
+    func: |vm, args| {
+        let mut items = items_of(vm, &args[0], "reversed")?;
+        items.reverse();
+        vm.make_iterator(Value::new_list(items))
+    },
+};
+
+/// `divmod(a, b)`: `(a // b, a % b)`, by the same arithmetic as the operators.
+pub static DIVMOD: NativeVmDef = NativeVmDef {
+    name: "divmod",
+    params: &["a", "b"],
+    func: |_, args| {
+        let quotient = crate::vm::floor_div_values(args[0].clone(), args[1].clone())?;
+        let remainder = crate::vm::mod_values(args[0].clone(), args[1].clone())?;
+        Ok(Value::Tuple(vec![quotient, remainder]))
+    },
+};
+
+/// `pow(base, exp)` is `base ** exp`; `pow(base, exp, mod)` is modular
+/// exponentiation on integers, done without building the full power -- and
+/// with a negative exponent, the modular inverse, as Python 3.8+ allows.
+pub static POW: NativeVmDef = NativeVmDef {
+    name: "pow",
+    params: &["base", "exp", "mod"],
+    func: |vm, args| {
+        if matches!(args[2], Value::Nil) {
+            return crate::vm::pow_values(args[0].clone(), args[1].clone());
+        }
+        let (Some(base), Some(exp), Some(modulus)) =
+            (int_arg(&args[0]), int_arg(&args[1]), int_arg(&args[2]))
+        else {
+            return Err("pow() 3rd argument not allowed unless all arguments are integers".to_string());
+        };
+        use num_traits::{Signed, Zero};
+        if modulus.is_zero() {
+            vm.pending_error = Some(crate::vm::typed_error("ValueError", "pow() 3rd argument cannot be 0"));
+            return Err("pow() 3rd argument cannot be 0".to_string());
+        }
+        let m = modulus.abs();
+        let reduce = |n: num_bigint::BigInt| {
+            let r = ((n % &m) + &m) % &m;
+            // The result takes the modulus's sign, as Python's `%` does.
+            if modulus.is_negative() && !r.is_zero() { r - &m } else { r }
+        };
+        let base = ((base % &m) + &m) % &m;
+        if exp.is_negative() {
+            let Some(inverse) = mod_inverse(&base, &m) else {
+                vm.pending_error = Some(crate::vm::typed_error("ValueError", "base is not invertible for the given modulus"));
+                return Err("base is not invertible for the given modulus".to_string());
+            };
+            return Ok(Value::integer(reduce(inverse.modpow(&(-exp), &m))));
+        }
+        Ok(Value::integer(reduce(base.modpow(&exp, &m))))
+    },
+};
+
+fn int_arg(v: &Value) -> Option<num_bigint::BigInt> {
+    match v {
+        Value::Int(n) => Some((*n).into()),
+        Value::Bool(b) => Some(i64::from(*b).into()),
+        Value::BigInt(n) => Some((**n).clone()),
+        _ => None,
+    }
+}
+
+/// The inverse of `a` modulo `m`, by the extended Euclidean algorithm.
+fn mod_inverse(a: &num_bigint::BigInt, m: &num_bigint::BigInt) -> Option<num_bigint::BigInt> {
+    use num_traits::{One, Zero};
+    let (mut old_r, mut r) = (a.clone(), m.clone());
+    let (mut old_s, mut s) = (num_bigint::BigInt::one(), num_bigint::BigInt::zero());
+    while !r.is_zero() {
+        let q = &old_r / &r;
+        let next_r = &old_r - &q * &r;
+        old_r = std::mem::replace(&mut r, next_r);
+        let next_s = &old_s - &q * &s;
+        old_s = std::mem::replace(&mut s, next_s);
+    }
+    if !old_r.is_one() {
+        return None;
+    }
+    Some(((old_s % m) + m) % m)
+}
+
+/// `hash(x)`: an integer equal for equal keys -- `hash(1) == hash(1.0) ==
+/// hash(true)` -- and an error for an unhashable value, as in Python.
+pub static HASH: NativeVmDef = NativeVmDef {
+    name: "hash",
+    params: &["object"],
+    func: |_, args| {
+        use std::hash::{Hash, Hasher};
+        let key = crate::instructions::Key::of(&args[0])?;
+        let mut hasher = crate::fxhash::FxHasher::default();
+        key.hash(&mut hasher);
+        Ok(Value::Int(hasher.finish() as i64))
+    },
+};
+
+/// `id(x)`: an identity -- equal exactly when `a is b`. A container, object,
+/// or function is its allocation; an immutable value is identified by its
+/// value, since that is what `is` compares for one.
+pub static ID: NativeVmDef = NativeVmDef {
+    name: "id",
+    params: &["object"],
+    func: |_, args| {
+        let address = match &args[0] {
+            Value::List(l) => Rc::as_ptr(l) as usize,
+            Value::Dict(d) | Value::Object(_, d) => Rc::as_ptr(d) as usize,
+            Value::Set(s) => Rc::as_ptr(s) as usize,
+            Value::Closure(c) => Rc::as_ptr(c) as usize,
+            Value::Class(c) => Rc::as_ptr(c) as usize,
+            Value::BoundMethod(b) => Rc::as_ptr(b) as usize,
+            Value::Generator(g) | Value::Coroutine(g) => Rc::as_ptr(g) as usize,
+            Value::Iterator(i) => Rc::as_ptr(i) as usize,
+            other => {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = crate::fxhash::FxHasher::default();
+                crate::vm::type_name(other).hash(&mut hasher);
+                if let Ok(key) = crate::instructions::Key::of(other) {
+                    key.hash(&mut hasher);
+                } else {
+                    crate::instructions::format_value(other, true).hash(&mut hasher);
+                }
+                return Ok(Value::Int((hasher.finish() >> 1) as i64));
+            }
+        };
+        Ok(Value::Int(address as i64))
+    },
+};
+
+/// `dir(x)`: the names `x.name` can reach, sorted -- fields, then methods up
+/// the class hierarchy for an object; a module's names; a built-in type's
+/// methods.
+pub static DIR: NativeVmDef = NativeVmDef {
+    name: "dir",
+    params: &["object"],
+    func: |vm, args| {
+        let mut names: Vec<String> = Vec::new();
+        match &args[0] {
+            Value::Object(class, fields) => {
+                names.extend(fields.borrow().keys().filter_map(|k| match k {
+                    crate::instructions::Key::Str(s) => Some(s.clone()),
+                    _ => None,
+                }));
+                for owner in vm.mro(class) {
+                    let prefix = format!("{}.", owner);
+                    names.extend(vm.functions.keys().filter_map(|f| {
+                        f.strip_prefix(&prefix).filter(|m| !m.contains('.')).map(str::to_string)
+                    }));
+                }
+            }
+            Value::Class(class) => {
+                for owner in vm.mro(&class.name) {
+                    let prefix = format!("{}.", owner);
+                    names.extend(vm.functions.keys().filter_map(|f| {
+                        f.strip_prefix(&prefix).filter(|m| !m.contains('.')).map(str::to_string)
+                    }));
+                }
+            }
+            Value::Dict(d) if vm.is_module_namespace(d) => {
+                names.extend(d.borrow().keys().filter_map(|k| match k {
+                    crate::instructions::Key::Str(s) => Some(s.clone()),
+                    _ => None,
+                }));
+            }
+            other => names.extend(crate::builtins::method_names(other).iter().map(|s| s.to_string())),
+        }
+        names.retain(|n| !n.contains('#'));
+        names.sort();
+        names.dedup();
+        Ok(Value::new_list(names.into_iter().map(Value::Str).collect()))
+    },
+};
+
+/// `vars(obj)`: an object's fields as a dict -- the object's own storage, so
+/// a write through either is seen by both, as `__dict__` is in Python.
+pub static VARS: NativeVmDef = NativeVmDef {
+    name: "vars",
+    params: &["object"],
+    func: |vm, args| match &args[0] {
+        Value::Object(_, fields) => Ok(Value::Dict(Rc::clone(fields))),
+        Value::Dict(d) if vm.is_module_namespace(d) => Ok(Value::Dict(Rc::clone(d))),
+        other => Err(format!("vars() argument must have __dict__ attribute, not {}", type_name(other))),
+    },
+};
+
+/// `globals()`: the program's module-level names and values, as a new dict.
+/// Builtins are left out, as Python keeps them in `__builtins__` instead.
+pub static GLOBALS: NativeVmDef = NativeVmDef {
+    name: "globals",
+    params: &[],
+    func: |vm, _| {
+        let entries: crate::instructions::FieldMap = vm
+            .globals
+            .iter()
+            .filter(|(name, value)| {
+                !name.contains('#')
+                    && !name.starts_with("__")
+                    && !matches!(value, Value::NativeFunction(_) | Value::NativeVm(..))
+                    && !crate::names::is_builtin(name)
+            })
+            .map(|(name, value)| (crate::instructions::Key::from(name.as_str()), value.clone()))
+            .collect();
+        Ok(Value::new_dict(entries))
+    },
+};
 
 /// `repr(x)`: the form a value takes inside a collection -- strings quoted,
 /// an object's `__repr__` preferred -- which is also what the REPL echoes.
@@ -775,6 +1117,7 @@ pub static GEN_CLOSE: NativeVmDef = NativeVmDef {
 pub fn method_for(receiver: &Value, prop: &str) -> Option<&'static NativeVmDef> {
     match (receiver, prop) {
         (Value::List(_), "sort") => Some(&SORT),
+        (Value::Str(_), "join") => Some(&JOIN),
         // The generator protocol reads as methods, which is both Python's spelling
         // and the only one available to `throw`.
         (Value::Generator(_), "send") => Some(&SEND),
@@ -791,7 +1134,8 @@ pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
     for def in [
         &SORTED, &MIN, &MAX, &MAP, &FILTER, &REDUCE, &ANY, &ALL, &ENUMERATE, &ZIP, &SORT,
         &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR, &APPLY, &GETATTR,
-        &HASATTR, &SETATTR, &REPR, &DICT, &FORMAT,
+        &HASATTR, &SETATTR, &REPR, &DICT, &FORMAT, &JOIN, &ISINSTANCE, &ISSUBCLASS, &CALLABLE,
+        &REVERSED, &DIVMOD, &POW, &HASH, &ID, &DIR, &VARS, &GLOBALS,
     ] {
         globals.insert(def.name.to_string(), Value::NativeVm(def, None));
     }
@@ -823,7 +1167,9 @@ mod tests {
         let bound = PRINT
             .bind(vec![Value::Int(1), Value::Int(2), Value::Int(3)], None)
             .unwrap();
-        assert_eq!(bound.len(), 1);
+        // The values, then the keyword-only `sep`, `end`, `flush`, unset.
+        assert_eq!(bound.len(), 4);
+        assert!(bound[1..].iter().all(|v| matches!(v, Value::Nil)));
         let Value::Tuple(items) = &bound[0] else {
             panic!("variadic parameter should be a tuple");
         };

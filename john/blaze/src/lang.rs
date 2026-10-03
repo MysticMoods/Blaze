@@ -313,7 +313,8 @@ fn resolve(
         }
         let header_end = func.body.first().map(|s| s.span.start).unwrap_or(func.span.end);
         let is_param = func.params.iter().any(|p| p.name == name)
-            || func.vararg.as_ref().is_some_and(|(v, _)| v == name);
+            || func.vararg.as_ref().is_some_and(|(v, _)| v == name)
+            || func.kwarg.as_deref() == Some(name);
         if is_param {
             // The parameter list sits between the function's name and its body.
             let after_name = name_in(source, &func.span, &func.name).end;

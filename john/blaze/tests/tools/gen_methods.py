@@ -167,7 +167,7 @@ add(
     ('{"a": 1, "b": 2}.values()',
      '[v for _, v in sorted({"a": 1, "b": 2}.items())]'),
     ('{"b": 2, "a": 1}.items()',
-     '[list(p) for p in sorted({"b": 2, "a": 1}.items())]'),
+     'sorted({"b": 2, "a": 1}.items())'),
 )
 
 def main():

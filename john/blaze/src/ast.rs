@@ -599,6 +599,8 @@ pub struct FunctionDef {
     pub decorators: Vec<Expr>,
     pub params: Vec<Param>,
     pub vararg: Option<(String, BlazeType)>,
+    /// `**options`: keywords no named parameter claims, collected in a dict.
+    pub kwarg: Option<String>,
     pub return_type: Option<BlazeType>,
     pub body: Vec<Statement>,
     /// `async def`. Calling one builds a coroutine rather than running it —

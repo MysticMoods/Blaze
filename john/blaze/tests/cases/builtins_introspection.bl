@@ -1,0 +1,48 @@
+# isinstance, issubclass, callable, reversed, divmod, pow, hash, id, dir,
+# vars, and globals, as Python has them. Checked against a CPython twin.
+class Animal {
+    def init(self, name) {
+        self.name = name
+    }
+    def speak(self) {
+        return "..."
+    }
+}
+class Dog extends Animal {
+    def speak(self) {
+        return "woof"
+    }
+}
+class AppError extends ValueError {
+}
+
+rex = Dog("rex")
+print(isinstance(rex, Dog), isinstance(rex, Animal), isinstance(rex, (int, Animal)))
+print(isinstance(1, int), isinstance(true, int), isinstance(1, float), isinstance(1.5, (int, float)))
+print(isinstance("s", str), isinstance([1], list), isinstance({}, dict), isinstance((1,), tuple))
+print(isinstance(AppError("x"), ValueError), isinstance(AppError("x"), AppError), isinstance(rex, ValueError))
+print(issubclass(Dog, Animal), issubclass(Animal, Dog), issubclass(AppError, ValueError), issubclass(Dog, Dog))
+print(callable(len), callable(rex.speak), callable(Dog), callable(lambda: 1), callable(3), callable("len"))
+print(list(reversed([1, 2, 3])), "".join(reversed("abc")), list(reversed(range(4))))
+print(divmod(7, 2), divmod(-7, 2), divmod(7, -2), divmod(7.5, 2), divmod(2 ** 70, 3))
+print(pow(2, 10), pow(2, 10, 1000), pow(3, 200, 7), pow(2, -1, 7), pow(-2, 3, 5), pow(2, 3, -5), pow(2.0, 3))
+print(hash(1) == hash(1.0) == hash(true), hash("a") == hash("a"), hash((1, 2)) == hash((1, 2)))
+xs = [1]
+ys = xs
+print(id(xs) == id(ys), id(xs) == id([1]), id(rex) == id(rex))
+print([n for n in dir(rex) if n in ["name", "speak", "missing"]])
+print([n for n in dir("x") if not n.startswith("_")][:3], "append" in dir([]), "keys" in dir({}))
+fields = vars(rex)
+fields["age"] = 3
+print(getattr(rex, "age"), sorted(vars(rex).keys()))
+answer = 42
+print(globals()["answer"], "rex" in globals(), "len" in globals())
+for bad in ["unhashable", "pow0"] {
+    try {
+        if bad == "unhashable" { hash([1]) } else { pow(2, 3, 0) }
+    } catch e (TypeError) {
+        print("TypeError")
+    } catch e (ValueError) {
+        print("ValueError")
+    }
+}

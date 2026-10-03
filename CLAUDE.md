@@ -1380,6 +1380,27 @@ rest on:
   allocating, and must hash exactly as `Key`'s own `Hash` does —
   `key_tests::a_borrowed_name_finds_its_field` pins it.
 
+### Parameters and the introspection builtins
+
+**Slots run parameters, then `*args`, then `**kwargs`** (`resolve_function`
+declares them in that order and `bind_arguments` fills them so). A keyword no
+parameter claims goes into the `**kwargs` dict when there is one, and is an
+error otherwise. `*args` is a **tuple** and `dict.items()` yields **tuples**, as
+in Python; both were lists, and the CPython-derived generators in
+`tests/tools/` had been converting Python's tuples to match — they no longer do.
+
+`isinstance`, `issubclass`, typed `catch`, and `error_lineage_of` share
+`vm::class_lineage` (a class's MRO, then the built-in error chain), so the four
+cannot disagree about what a class is. `isinstance` accepts a class, a type
+builtin (`int`, `str`, ...), a tuple of either, or a type's name as a string —
+the last because `type(x)` answers with one. A bool is an `int`, as in Python.
+`vars(obj)` returns the object's own field storage, so writes through it show
+on the object, as `__dict__` does. `str.join` is a `NativeVm` (`callbacks::JOIN`)
+because it takes any iterable, and draining an iterator needs the VM.
+
+The arithmetic of `//`, `%`, and `**` lives in `floor_div_values`, `mod_values`,
+and `pow_values`, so `divmod` and `pow` cannot drift from the operators.
+
 ### Garbage collection
 
 `Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks everything reachable from the VM's roots, then calls `.clear()` on unreachable containers registered in the thread-local `ALLOCATED_DICTS` and `ALLOCATED_LISTS` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.

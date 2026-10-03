@@ -1263,15 +1263,7 @@ impl VM {
                                 pc = start;
                                 return Ok(());
                             }
-                            let res = numeric_binop(
-                                a, b, "//",
-                                int_floor_div,
-                                |x, y| {
-                                    if *y == BigInt::from(0) { return Err("Division by zero".to_string()); }
-                                    Ok(big_floor_div(x, y))
-                                },
-                                float_floor_div,
-                            )?;
+                            let res = floor_div_values(a, b)?;
                             self.stack.push(res);
                         }
                         Instruction::Mod => {
@@ -1283,15 +1275,7 @@ impl VM {
                                 pc = start;
                                 return Ok(());
                             }
-                            let res = numeric_binop(
-                                a, b, "%",
-                                int_mod,
-                                |x, y| {
-                                    if *y == BigInt::from(0) { return Err("Modulo by zero".to_string()); }
-                                    Ok(big_mod(x, y))
-                                },
-                                float_mod,
-                            )?;
+                            let res = mod_values(a, b)?;
                             self.stack.push(res);
                         }
                         Instruction::Pow => {
@@ -1303,48 +1287,7 @@ impl VM {
                                 pc = start;
                                 return Ok(());
                             }
-                            // A negative integer exponent widens to float, as in
-                            // Python. A positive one stays exact however large it
-                            // grows -- `2 ** 1000` is the headline case for having
-                            // arbitrary precision at all.
-                            let res = match (a.as_bigint(), b.as_bigint()) {
-                                (Some(base), Some(exp)) if !matches!(a, Value::Float(_)) => {
-                                    use num_traits::{Signed, ToPrimitive};
-                                    if exp.is_negative() {
-                                        let (x, y) = (base.to_f64(), exp.to_f64());
-                                        match (x, y) {
-                                            (Some(x), Some(y)) => Value::Float(x.powf(y)),
-                                            // Only if the base has no `f64` at
-                                            // all, which needs a magnitude past
-                                            // ~1.8e308.
-                                            _ => {
-                                                return Err(
-                                                    "'**' received an integer too large to convert to a float"
-                                                        .to_string(),
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        // The result has about `exp * log2(base)`
-                                        // bits, so a large exponent is not slow --
-                                        // it is an out-of-memory abort. Refused
-                                        // with an error instead.
-                                        let Some(exp) = exp.to_u32() else {
-                                            return Err(
-                                                "Exponent too large: the result would not fit in memory"
-                                                    .to_string(),
-                                            );
-                                        };
-                                        Value::integer(num_traits::Pow::pow(base, exp))
-                                    }
-                                }
-                                _ => numeric_binop(
-                                    a, b, "**",
-                                    |_, _| unreachable!("two integers are handled above"),
-                                    |_, _| unreachable!("two integers are handled above"),
-                                    |x, y| Ok(x.powf(y)),
-                                )?,
-                            };
+                            let res = pow_values(a, b)?;
                             self.stack.push(res);
                         }
                         Instruction::Eq => {
@@ -3424,9 +3367,16 @@ impl VM {
         collected
     }
 
-    /// C3 linearization of a class and its bases, as Python uses. Falls back to
-    /// a plain depth-first order if the hierarchy is inconsistent, so a bad
-    /// class definition degrades rather than hanging.
+    /// The canonical name of the class `name` refers to, or `name` itself.
+    pub(crate) fn resolve_class_name(&self, name: &str) -> String {
+        self.resolve_class(name).unwrap_or_else(|| name.to_string())
+    }
+
+    /// Whether `d` is an imported module's namespace.
+    pub(crate) fn is_module_namespace(&self, d: &Rc<RefCell<crate::instructions::FieldMap>>) -> bool {
+        self.module_namespaces.contains(&(Rc::as_ptr(d) as usize))
+    }
+
     /// Whatever a class-position name refers to: a global, or — for a
     /// module-qualified name like `sub.Shape` — what that module bound.
     fn class_reference(&self, name: &str) -> Option<Value> {
@@ -3455,7 +3405,10 @@ impl VM {
         }
     }
 
-    fn mro(&self, class_name: &str) -> Vec<String> {
+    /// C3 linearization of a class and its bases, as Python uses. Falls back to
+    /// a plain depth-first order if the hierarchy is inconsistent, so a bad
+    /// class definition degrades rather than hanging.
+    pub(crate) fn mro(&self, class_name: &str) -> Vec<String> {
         if let Some(cached) = self.mro_cache.borrow().get(class_name) {
             return cached.as_ref().clone();
         }
@@ -5205,6 +5158,79 @@ fn float_of(v: &Value) -> Option<f64> {
     }
 }
 
+/// `a ** b` on numbers: the arithmetic of `Instruction::Pow` once any
+/// `__pow__` has been ruled out, shared with the `pow` builtin.
+pub(crate) fn pow_values(a: Value, b: Value) -> Result<Value, String> {
+        // A negative integer exponent widens to float, as in
+        // Python. A positive one stays exact however large it
+        // grows -- `2 ** 1000` is the headline case for having
+        // arbitrary precision at all.
+        Ok(match (a.as_bigint(), b.as_bigint()) {
+            (Some(base), Some(exp)) if !matches!(a, Value::Float(_)) => {
+                use num_traits::{Signed, ToPrimitive};
+                if exp.is_negative() {
+                    let (x, y) = (base.to_f64(), exp.to_f64());
+                    match (x, y) {
+                        (Some(x), Some(y)) => Value::Float(x.powf(y)),
+                        // Only if the base has no `f64` at
+                        // all, which needs a magnitude past
+                        // ~1.8e308.
+                        _ => {
+                            return Err(
+                                "'**' received an integer too large to convert to a float"
+                                    .to_string(),
+                            )
+                        }
+                    }
+                } else {
+                    // The result has about `exp * log2(base)`
+                    // bits, so a large exponent is not slow --
+                    // it is an out-of-memory abort. Refused
+                    // with an error instead.
+                    let Some(exp) = exp.to_u32() else {
+                        return Err(
+                            "Exponent too large: the result would not fit in memory"
+                                .to_string(),
+                        );
+                    };
+                    Value::integer(num_traits::Pow::pow(base, exp))
+                }
+            }
+            _ => numeric_binop(
+                a, b, "**",
+                |_, _| unreachable!("two integers are handled above"),
+                |_, _| unreachable!("two integers are handled above"),
+                |x, y| Ok(x.powf(y)),
+            )?,
+        })
+}
+
+/// `a // b` on numbers, shared by `Instruction::FloorDiv` and `divmod`.
+pub(crate) fn floor_div_values(a: Value, b: Value) -> Result<Value, String> {
+    numeric_binop(
+        a, b, "//",
+        int_floor_div,
+        |x, y| {
+            if *y == BigInt::from(0) { return Err("Division by zero".to_string()); }
+            Ok(big_floor_div(x, y))
+        },
+        float_floor_div,
+    )
+}
+
+/// `a % b` on numbers, shared by `Instruction::Mod` and `divmod`.
+pub(crate) fn mod_values(a: Value, b: Value) -> Result<Value, String> {
+    numeric_binop(
+        a, b, "%",
+        int_mod,
+        |x, y| {
+            if *y == BigInt::from(0) { return Err("Modulo by zero".to_string()); }
+            Ok(big_mod(x, y))
+        },
+        float_mod,
+    )
+}
+
 /// Python's floor division on arbitrary-precision integers: the quotient rounds
 /// towards negative infinity rather than towards zero.
 fn big_floor_div(x: &BigInt, y: &BigInt) -> BigInt {
@@ -5342,7 +5368,8 @@ fn bind_arguments(
     // The usual call passes exactly its parameters, positionally: then the
     // arguments already *are* the first slots, in order, and the only work is
     // to append the locals.
-    let positional_only = kw_names.is_none_or(|k| k.is_empty()) && sig.vararg.is_none();
+    let positional_only =
+        kw_names.is_none_or(|k| k.is_empty()) && sig.vararg.is_none() && sig.kwarg.is_none();
     // `checked_sub`: a method declaring no `self` falls to the general path,
     // which reports it.
     let wanted = sig.params.len().checked_sub(usize::from(receiver.is_some()));
@@ -5423,6 +5450,7 @@ fn bind_arguments(
         }
     }
 
+    let mut extra = crate::instructions::FieldMap::default();
     for (name, value) in kw_names.iter().zip(kw_values) {
         if sig.vararg.as_deref() == Some(name.as_str()) {
             return Err(format!(
@@ -5430,11 +5458,16 @@ fn bind_arguments(
                 name, what
             ));
         }
-        let idx = sig
-            .params
-            .iter()
-            .position(|p| p == name)
-            .ok_or_else(|| format!("{} has no parameter named '{}'", what, name))?;
+        let Some(idx) = sig.params.iter().position(|p| p == name) else {
+            // A name no parameter claims belongs to `**kwargs`, if there is one.
+            if sig.kwarg.is_some() {
+                if extra.insert(Key::from(name.as_str()), value).is_some() {
+                    return Err(format!("{} got multiple values for keyword argument '{}'", what, name));
+                }
+                continue;
+            }
+            return Err(format!("{} has no parameter named '{}'", what, name));
+        };
         if filled[idx] {
             return Err(format!(
                 "{} got multiple values for parameter '{}'",
@@ -5459,11 +5492,17 @@ fn bind_arguments(
         }
     }
 
+    if sig.kwarg.is_some() {
+        // After the parameters and the vararg, by construction.
+        let slot = sig.params.len() + usize::from(sig.vararg.is_some());
+        slots[slot] = Value::new_dict(std::mem::take(&mut extra));
+    }
     match &sig.vararg {
         Some(_) => {
-            // Immediately after the named parameters, by construction.
+            // Immediately after the named parameters, by construction. A
+            // tuple, as Python's `*args` is.
             let slot = sig.params.len();
-            slots[slot] = Value::new_list(supplied.collect());
+            slots[slot] = Value::Tuple(supplied.collect());
         }
         None => {
             if supplied.next().is_some() {
@@ -5562,19 +5601,27 @@ pub(crate) fn error_lineage_of(vm: &VM, value: &Value) -> Vec<String> {
         return Vec::new();
     };
 
-    let mut names: Vec<String> = Vec::new();
     if &**class == "Error" {
         // A VM-raised error: the generic class name says nothing, the kind says
         // everything.
-        match fields.borrow().get(&Key::from("kind")) {
-            Some(Value::Str(kind)) => names.push(kind.clone()),
-            _ => names.push(class.to_string()),
-        }
-    } else {
-        names.extend(vm.mro(class));
+        let kind = match fields.borrow().get(&Key::from("kind")) {
+            Some(Value::Str(kind)) => kind.clone(),
+            _ => class.to_string(),
+        };
+        return with_error_parents(vec![kind]);
     }
+    class_lineage(vm, class)
+}
 
-    // Continue up the built-in chain from whichever name reaches it.
+/// A class and everything it inherits from, nearest first: its MRO, then the
+/// built-in error chain from whichever name reaches it -- so `class Timeout
+/// extends IOError` reaches `IOError` and `Error`. Shared by typed `catch`,
+/// `isinstance`, and `issubclass`, so the three cannot disagree.
+pub(crate) fn class_lineage(vm: &VM, class: &str) -> Vec<String> {
+    with_error_parents(vm.mro(class))
+}
+
+fn with_error_parents(mut names: Vec<String>) -> Vec<String> {
     let mut at = 0usize;
     while at < names.len() {
         if let Some((_, parent)) = ERROR_PARENTS.iter().find(|(k, _)| *k == names[at]) {
@@ -5628,6 +5675,10 @@ pub(crate) fn make_error_value(message: &str) -> Value {
     } else if message.contains("is not callable")
         || message.contains("is not iterable")
         || message.contains("unhashable type")
+        || message.contains("got multiple values for")
+        || message.contains("has no parameter named")
+        || message.starts_with("Missing argument")
+        || message.starts_with("Too many arguments")
     {
         // Python's kind for all three, so `catch e { if e.kind == "TypeError" }`
         // reads the same in both languages.
@@ -5985,6 +6036,7 @@ mod tests {
             params: params.iter().map(|p| p.to_string()).collect(),
             defaults: defaults.to_vec(),
             vararg: vararg.map(|v| v.to_string()),
+            kwarg: None,
             slot_count: params.len() + usize::from(vararg.is_some()),
             is_generator: false,
             is_async: false,
@@ -6855,6 +6907,7 @@ try {
             params: vec!["tags".into(), "opts".into()],
             defaults: vec![Some(default_list.clone()), Some(default_dict.clone())],
             vararg: None,
+            kwarg: None,
             slot_count: 2,
             is_generator: false,
             is_async: false,

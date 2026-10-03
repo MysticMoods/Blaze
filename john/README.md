@@ -561,10 +561,14 @@ type), `format` takes positional fields only because a builtin cannot receive
 keyword arguments — use `format_map` with a dict for named ones — and `popitem`
 removes the greatest key, there being no insertion order to honour.
 
-Free functions: `print`, `input`, `len`, `range`, `str`, `int`, `float`, `bool`,
-`list`, `tuple`, `set`, `sum`, `min`, `max`, `abs`, `sorted`, `map`, `filter`,
-`reduce`, `any`, `all`, `enumerate`, `zip`, `open`, `read`, `write`, `close`. Every method above is also available in this form, so
-`count(xs, 1)` and `xs.count(1)` are the same function.
+Free functions: `print` (with `sep=`, `end=`, `flush=`), `input`, `len`, `range`,
+`str`, `repr`, `format`, `int`, `float`, `bool`, `list`, `tuple`, `set`, `dict`,
+`sum`, `min`, `max`, `abs`, `round`, `pow` (with a modulus), `divmod`, `sorted`,
+`reversed`, `map`, `filter`, `reduce`, `any`, `all`, `enumerate`, `zip`,
+`isinstance`, `issubclass`, `callable`, `hasattr`/`getattr`/`setattr`, `hash`,
+`id`, `dir`, `vars`, `globals`, `open`, `read`, `write`, `close`. Every method
+above is also available in this form, so `count(xs, 1)` and `xs.count(1)` are
+the same function.
 
 ### Standard library
 
@@ -806,11 +810,12 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   `@<name>.setter`, `@staticmethod`, and `@classmethod` all work, but `@memoize` on
   a method is a compile-time error: classes are built at compile time, so there is
   no point at which a wrapper could run. It is reported rather than ignored.
-- **Most builtins take positional arguments only.** `f(x=1)` works for functions,
-  methods, and constructors you define, and for the higher-order builtins that
-  declare parameter names (`sorted(xs, key=f, reverse=true)`, `xs.sort(...)`,
-  `min`/`max`). The rest — `len`, `xs.append`, `format` — are Rust functions with no
-  names to match, and refuse a keyword.
+- **Some builtins take positional arguments only.** `f(x=1)` and `def f(**kw)`
+  work for everything you define, and the builtins that declare parameter names
+  take keywords (`sorted(xs, key=f, reverse=true)`, `print(..., end="")`,
+  `min`/`max`). The rest — `len`, `xs.append`, `"...".format` — are Rust functions
+  with no names to match, and refuse a keyword; `"{name}".format_map(d)` is the
+  named form of `format`.
 - **Parameter defaults and class fields must be constants.** Both are evaluated once
   at compile time then deep-copied per use, so a mutable one cannot accumulate.
   Anything depending on runtime state belongs in `init`.

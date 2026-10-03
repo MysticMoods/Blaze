@@ -175,6 +175,9 @@ impl Checker<'_> {
         if let Some((vararg, _)) = &func.vararg {
             local.insert(vararg.clone());
         }
+        if let Some(kwarg) = &func.kwarg {
+            local.insert(kwarg.clone());
+        }
         bind_all(&func.body, &mut local);
         self.scopes.push(local);
         self.body(&func.body);

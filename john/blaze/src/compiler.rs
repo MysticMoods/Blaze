@@ -117,6 +117,8 @@ pub struct FunctionSignature {
     /// Parallel to `params`; `None` means the argument is required.
     pub defaults: Vec<Option<Value>>,
     pub vararg: Option<String>,
+    /// `**options`, in the slot after the vararg (or after the parameters).
+    pub kwarg: Option<String>,
     /// Slots to allocate for a frame running this function. Parameters occupy
     /// slots `0..params.len()`, so argument binding fills them positionally.
     pub slot_count: usize,
@@ -258,6 +260,7 @@ pub fn const_value(expr: &Expr) -> Option<Value> {
 fn signature_of(
     params: &[crate::ast::Param],
     vararg: Option<String>,
+    kwarg: Option<String>,
     scope: &FnScope,
 ) -> FunctionSignature {
     FunctionSignature {
@@ -267,6 +270,7 @@ fn signature_of(
             .map(|p| p.default.as_ref().and_then(const_value))
             .collect(),
         vararg,
+        kwarg,
         slot_count: scope.slot_count(),
         // Filled in by `compile_function_body`, which is the only place that can
         // see whether a `Yield` was emitted.
@@ -288,10 +292,12 @@ fn compile_function_body(
     pending: &mut Vec<PendingFn>,
 ) -> FunctionSignature {
     let vararg_name = func.vararg.clone().map(|(name, _)| name);
+    let kwarg_name = func.kwarg.clone();
     let is_async = func.is_async;
     let mut fn_scope = crate::resolver::resolve_function(
         &func.params,
         vararg_name.as_deref(),
+        kwarg_name.as_deref(),
         &func.body,
         enclosing_locals,
     );
@@ -312,7 +318,7 @@ fn compile_function_body(
     instructions.push(Instruction::Return);
     spans.push(0..0);
 
-    let mut sig = signature_of(&func.params, vararg_name, &fn_scope);
+    let mut sig = signature_of(&func.params, vararg_name, kwarg_name, &fn_scope);
     // Read off the emitted code rather than re-walking the AST. A nested `def` is
     // compiled out-of-line through `pending`, so its `yield` lands outside this
     // range and cannot make the *enclosing* function a generator by mistake —
@@ -1459,6 +1465,7 @@ pub fn compile_statement_in(
             let inner_scope = crate::resolver::resolve_function(
                 &def.params,
                 inner_vararg.as_deref(),
+                def.kwarg.as_deref(),
                 &def.body,
                 &enclosing_locals,
             );

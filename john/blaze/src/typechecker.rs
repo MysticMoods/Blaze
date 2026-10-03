@@ -687,6 +687,9 @@ fn build_classes(program: &Program, base: &Env) -> HashMap<String, ClassInfo> {
                 }
                 scope.set(&param.name, param.ty.clone());
             }
+            if let Some(kwarg) = &method.kwarg {
+                scope.set(kwarg, BlazeType::Dict(Box::new(BlazeType::Str), Box::new(BlazeType::Any)));
+            }
             if let Some((vararg, _)) = &method.vararg {
                 scope.set(vararg, BlazeType::List(Box::new(BlazeType::Any)));
             }
@@ -872,6 +875,9 @@ fn check_function(
             continue;
         }
         env.set(&param.name, param.ty.clone());
+    }
+    if let Some(kwarg) = &func.kwarg {
+        env.set(kwarg, BlazeType::Dict(Box::new(BlazeType::Str), Box::new(BlazeType::Any)));
     }
     if let Some((vararg, _)) = &func.vararg {
         env.set(vararg, BlazeType::List(Box::new(BlazeType::Any)));

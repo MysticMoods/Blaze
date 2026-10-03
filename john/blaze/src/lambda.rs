@@ -90,6 +90,7 @@ fn lift(
                     .map(|p| Param { name: p.clone(), ty: BlazeType::Any, default: None })
                     .collect(),
                 vararg: None,
+                kwarg: None,
                 return_type: None,
                 body: function_body,
                 is_async: false,
