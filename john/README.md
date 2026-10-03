@@ -772,13 +772,13 @@ compared before anything is timed:
 | benchmark | what it stresses | time vs CPython |
 | --- | --- | --- |
 | loop | module-level integer arithmetic | 1.7× |
-| dicts | dict build and lookup | 2.9× |
-| lists | list build, index, append | 2.8× |
+| lists | list build, index, append | 2.6× |
+| dicts | dict build and lookup | 2.8× |
 | forsum | `for` over a range, bitwise ops | 3.1× |
-| fib | recursive function calls | 3.3× |
-| strings | string building and methods | 3.6× |
-| objects | instances, fields, method calls | 5.3× |
-| **geomean** | | **3.1×** |
+| fib | recursive function calls | 3.2× |
+| strings | string building and methods | 3.5× |
+| objects | instances, fields, method calls | 4.1× |
+| **geomean** | | **2.9×** |
 
 (Lower is better; 1.0 would be CPython's speed. The geomean was 7.9× before
 the current round of work.) Run them with `python3 bench/run.py` after

@@ -103,5 +103,5 @@ Roughly in the order the next stages will need them.
    defines resolves against the importing program's globals instead of failing.
    Harmless in practice, but not isolation.
 5. **Speed.** `lang.check` builds the parser on every call. The interpreter
-   is about 3× CPython's time on `bench/` (it was 8×); object-heavy code is
-   the slowest at about 5×. Not a problem at these sizes.
+   is about 2.9× CPython's time on `bench/` (it was 8×); object-heavy code is
+   the slowest at about 4×. Not a problem at these sizes.
