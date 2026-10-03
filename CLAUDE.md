@@ -1284,8 +1284,13 @@ unaffected, since methods dispatch straight to their implementation.
 only an ordinary loop and an ordinary destructuring assignment. A comprehension
 has no body to prepend to, so `Expr::Comprehension` grew an `unpack` field, and
 its compiled loop emits the same `Unpack` the assignment does; `variable` holds
-the first name so passes that read only `variable` still see a binding. Targets
-are flat — a nested `(k, v)` inside a target list does not parse.
+the first name so passes that read only `variable` still see a binding.
+
+Targets nest: `ast::Target` is a name or a parenthesised group. A loop's
+desugaring gives each group a hidden name of its own (`for#<offset>#<n>`) and
+destructures it with one more assignment; a comprehension emits an `Unpack` per
+group as its element comes off the stack. `Target::names` flattens a list for
+the passes that only need to know what is bound.
 
 `Unpack` drains any iterable through `iterable_to_vec` (`a, b = gen()` works) and
 fails as CPython does: `ValueError: too many values to unpack (expected 2)`, and

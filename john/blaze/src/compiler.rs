@@ -1847,11 +1847,31 @@ pub fn compile_expr(
             if unpack.is_empty() {
                 emit!(scope.store(variable));
             } else {
-                // `for a, b in pairs`: exactly what `a, b = item` compiles to.
-                emit!(Instruction::Unpack(unpack.len()));
-                for name in unpack.iter().rev() {
-                    emit!(scope.store(name));
+                // `for a, (b, c) in rows`: what `a, b = item` compiles to,
+                // one `Unpack` per level. Stores pop the last element first,
+                // so a group is unpacked when its turn comes off the stack.
+                fn store_targets(
+                    targets: &[crate::ast::Target],
+                    program: &mut Vec<Instruction>,
+                    spans: &mut Vec<std::ops::Range<usize>>,
+                    span: &std::ops::Range<usize>,
+                    scope: &mut Scope,
+                ) {
+                    program.push(Instruction::Unpack(targets.len()));
+                    spans.push(span.clone());
+                    for target in targets.iter().rev() {
+                        match target {
+                            crate::ast::Target::Name(name) => {
+                                program.push(scope.store(name));
+                                spans.push(span.clone());
+                            }
+                            crate::ast::Target::Tuple(inner) => {
+                                store_targets(inner, program, spans, span, scope)
+                            }
+                        }
+                    }
                 }
+                store_targets(unpack, program, spans, current_span, scope);
             }
 
             // A failed condition skips straight to the next iteration, so the

@@ -1550,8 +1550,8 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                 inner.set(variable, element_of(&seq));
             } else {
                 // What each destructured part holds is not tracked.
-                for name in unpack {
-                    inner.set(name, T::Any);
+                for name in crate::ast::Target::names(unpack) {
+                    inner.set(&name, T::Any);
                 }
             }
             if let Some(c) = condition {

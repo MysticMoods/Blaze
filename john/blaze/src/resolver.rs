@@ -284,7 +284,7 @@ fn collect_comp_vars(expr: &Expr, out: &mut Vec<String>) {
 fn collect_comp_vars_inner(expr: &Expr, out: &mut Vec<String>) {
     if let Expr::Comprehension { variable, unpack, element, value, iterable, condition, .. } = expr {
         out.push(variable.clone());
-        out.extend(unpack.iter().cloned());
+        out.extend(crate::ast::Target::names(unpack));
         collect_comp_vars_inner(element, out);
         if let Some(v) = value {
             collect_comp_vars_inner(v, out);

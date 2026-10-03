@@ -61,3 +61,29 @@ try {
 } catch e (ValueError) {
     print("ValueError")
 }
+
+# Nested targets destructure each level, in loops and comprehensions.
+stock = {"fig": 2, "apple": 3}
+for i, (name, count) in enumerate(sorted(stock.items())) {
+    print(i, name, count)
+}
+for (a, (b, c)), d in [((1, (2, 3)), 4)] {
+    print(a, b, c, d)
+}
+print([name + str(i) for i, (name, _) in enumerate(sorted(stock.items()))])
+print({k: (x, y) for k, (x, y) in [("p", (1, 2)), ("q", (3, 4))]} == {"p": (1, 2), "q": (3, 4)})
+def nested_in_function(rows) {
+    total = 0
+    for label, (low, high) in rows {
+        total += high - low
+    }
+    return total
+}
+print(nested_in_function([("a", (1, 5)), ("b", (2, 3))]))
+try {
+    for i, (x, y) in enumerate([(1, 2, 3)]) {
+        print(x, y)
+    }
+} catch e (ValueError) {
+    print("nested ValueError")
+}

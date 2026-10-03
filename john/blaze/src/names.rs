@@ -329,7 +329,7 @@ impl Checker<'_> {
                 // The iterable is evaluated before the loop variable exists.
                 self.expr(iterable, span);
                 let mut bound = HashSet::from([variable.clone()]);
-                bound.extend(unpack.iter().cloned());
+                bound.extend(crate::ast::Target::names(unpack));
                 self.scopes.push(bound);
                 self.expr(element, span);
                 for part in [value, condition].into_iter().flatten() {
@@ -400,7 +400,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
 fn bind_comprehensions(e: &Expr, out: &mut HashSet<String>) {
     if let Expr::Comprehension { variable, unpack, .. } = e {
         out.insert(variable.clone());
-        out.extend(unpack.iter().cloned());
+        out.extend(crate::ast::Target::names(unpack));
     }
     for child in children(e) {
         bind_comprehensions(child, out);

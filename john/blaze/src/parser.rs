@@ -205,14 +205,70 @@ fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, 
 /// The target of a `for`: one name, or several to destructure each element
 /// into -- `for k, v in d.items()`, optionally parenthesised as
 /// `for (k, v) in ...`, as Python allows.
-fn loop_targets() -> impl Parser<Token, Vec<String>, Error = Simple<Token>> + Clone {
-    let names = select! { Token::Identifier(s) => s }
-        .separated_by(just(Token::Comma))
-        .at_least(1);
-    names
-        .clone()
-        .delimited_by(just(Token::LeftParen), just(Token::RightParen))
-        .or(names)
+fn loop_targets() -> impl Parser<Token, Vec<crate::ast::Target>, Error = Simple<Token>> + Clone {
+    use crate::ast::Target;
+    let list = recursive(|list| {
+        let one = select! { Token::Identifier(s) => s }.map(Target::Name).or(list
+            .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+            .map(Target::Tuple));
+        one.separated_by(just(Token::Comma)).at_least(1)
+    });
+    // `for (a, b) in ..` is `for a, b in ..`: a group around the whole list
+    // adds nothing.
+    list.map(|mut targets: Vec<Target>| match targets.as_slice() {
+        [Target::Tuple(_)] => match targets.pop() {
+            Some(Target::Tuple(inner)) => inner,
+            _ => unreachable!("matched above"),
+        },
+        _ => targets,
+    })
+}
+
+/// The statements that destructure `source` into `targets`, for a desugared
+/// `for` loop: one assignment per level, a nested group going through a
+/// hidden name of its own (`for#<offset>#<n>`) and then its own assignment.
+fn destructure(
+    targets: Vec<crate::ast::Target>,
+    source: String,
+    span: &std::ops::Range<usize>,
+    next: &mut usize,
+) -> Vec<Statement> {
+    use crate::ast::Target;
+    let mut names = Vec::with_capacity(targets.len());
+    let mut nested = Vec::new();
+    for target in targets {
+        match target {
+            Target::Name(name) => names.push(name),
+            Target::Tuple(inner) => {
+                let hidden = format!("for#{}#{}", span.start, next);
+                *next += 1;
+                names.push(hidden.clone());
+                nested.push((inner, hidden));
+            }
+        }
+    }
+    let mut out = vec![Statement {
+        node: StatementNode::Assignment {
+            types: vec![None; names.len()],
+            names,
+            values: vec![Expr::Variable(source)],
+        },
+        span: span.clone(),
+    }];
+    for (inner, hidden) in nested {
+        out.extend(destructure(inner, hidden, span, next));
+    }
+    out
+}
+
+/// A comprehension's `variable` and `unpack` from its target list.
+fn comprehension_targets(targets: Vec<crate::ast::Target>) -> (String, Vec<crate::ast::Target>) {
+    use crate::ast::Target;
+    let first = Target::names(&targets).into_iter().next().unwrap_or_default();
+    match targets.as_slice() {
+        [Target::Name(_)] => (first, Vec::new()),
+        _ => (first, targets),
+    }
 }
 
 /// The expression grammar, standalone so that string interpolation can re-parse
@@ -248,8 +304,8 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                 kind: crate::ast::CompKind::List,
                 element: Box::new(element),
                 value: None,
-                variable: targets[0].clone(),
-                unpack: if targets.len() > 1 { targets } else { Vec::new() },
+                variable: comprehension_targets(targets.clone()).0,
+                unpack: comprehension_targets(targets).1,
                 iterable: Box::new(iterable),
                 condition: condition.map(Box::new),
             })
@@ -269,8 +325,8 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                 kind: crate::ast::CompKind::Dict,
                 element: Box::new(key),
                 value: Some(Box::new(val)),
-                variable: targets[0].clone(),
-                unpack: if targets.len() > 1 { targets } else { Vec::new() },
+                variable: comprehension_targets(targets.clone()).0,
+                unpack: comprehension_targets(targets).1,
                 iterable: Box::new(iterable),
                 condition: condition.map(Box::new),
             });
@@ -282,8 +338,8 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                 kind: crate::ast::CompKind::Set,
                 element: Box::new(element),
                 value: None,
-                variable: targets[0].clone(),
-                unpack: if targets.len() > 1 { targets } else { Vec::new() },
+                variable: comprehension_targets(targets.clone()).0,
+                unpack: comprehension_targets(targets).1,
                 iterable: Box::new(iterable),
                 condition: condition.map(Box::new),
             });
@@ -896,21 +952,15 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .then(expr.clone())
             .then_ignore(just(Token::Colon).or_not())
             .then(block_body.clone())
-            .map_with_span(|((targets, iterable), body), span: std::ops::Range<usize>| {
-                if targets.len() == 1 {
-                    let loop_variable = targets.into_iter().next().expect("at least one");
+            .map_with_span(|((mut targets, iterable), body), span: std::ops::Range<usize>| {
+                if let [crate::ast::Target::Name(_)] = targets.as_slice() {
+                    let Some(crate::ast::Target::Name(loop_variable)) = targets.pop() else {
+                        unreachable!("matched above");
+                    };
                     return StatementNode::ForBlock { loop_variable, iterable, body };
                 }
                 let hidden = format!("for#{}", span.start);
-                let mut unpacked = Vec::with_capacity(body.len() + 1);
-                unpacked.push(Statement {
-                    node: StatementNode::Assignment {
-                        types: vec![None; targets.len()],
-                        names: targets,
-                        values: vec![Expr::Variable(hidden.clone())],
-                    },
-                    span: span.clone(),
-                });
+                let mut unpacked = destructure(targets, hidden.clone(), &span, &mut 0);
                 unpacked.extend(body);
                 StatementNode::ForBlock { loop_variable: hidden, iterable, body: unpacked }
             });

@@ -17,3 +17,10 @@ true
 [12, 12]
 ok 1 2
 ValueError
+0 apple 3
+1 fig 2
+1 2 3 4
+["apple0", "fig1"]
+true
+5
+nested ValueError

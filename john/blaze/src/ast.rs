@@ -197,6 +197,28 @@ impl BlazeType {
     }
 }
 
+/// One position in a `for` target list: a name, or a parenthesised group
+/// that destructures in turn -- `for i, (k, v) in enumerate(d.items())`.
+#[derive(Debug, Clone)]
+pub enum Target {
+    Name(String),
+    Tuple(Vec<Target>),
+}
+
+impl Target {
+    /// Every name bound, left to right.
+    pub fn names(targets: &[Target]) -> Vec<String> {
+        let mut out = Vec::new();
+        for target in targets {
+            match target {
+                Target::Name(name) => out.push(name.clone()),
+                Target::Tuple(inner) => out.extend(Target::names(inner)),
+            }
+        }
+        out
+    }
+}
+
 // 1. Expressions (Things that result in a value)
 #[derive(Debug, Clone)]
 pub enum Expr {
@@ -284,11 +306,11 @@ pub enum Expr {
         /// Present only for a dict comprehension.
         value: Option<Box<Expr>>,
         variable: String,
-        /// `for a, b in pairs`: the names each element is destructured into,
-        /// in order. Empty for a single loop variable. When present,
-        /// `variable` is the first of them, so a pass that only reads
-        /// `variable` still sees a name the comprehension binds.
-        unpack: Vec<String>,
+        /// `for a, (b, c) in rows`: how each element is destructured, in
+        /// order. Empty for a single loop variable. When present, `variable`
+        /// is the first name in it, so a pass that only reads `variable`
+        /// still sees a name the comprehension binds.
+        unpack: Vec<Target>,
         iterable: Box<Expr>,
         condition: Option<Box<Expr>>,
     },

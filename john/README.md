@@ -211,7 +211,7 @@ for i in range(10) {
     print(i)
 }
 
-# A loop (or a comprehension) can destructure each element
+# A loop (or a comprehension) can destructure each element, at any depth
 prices = {"apple": 3, "fig": 2}
 for name, price in sorted(prices.items()) {
     print(f"{name:<8}{price:>6.2f}")     # format specs, as in Python
@@ -806,9 +806,6 @@ Blaze is early and these are real. They are being worked on in roughly this orde
 - **Parameter defaults and class fields must be constants.** Both are evaluated once
   at compile time then deep-copied per use, so a mutable one cannot accumulate.
   Anything depending on runtime state belongs in `init`.
-- **A `for` target is flat.** `for k, v in d.items()` and `for (a, b) in pairs`
-  work, in loops and comprehensions; a nested target like `for i, (k, v) in ...`
-  does not parse yet.
 - **No async generators**, and no `async for`/`async with`. A function is a
   generator or a coroutine, not both.
 - **`math` and `range` do not accept arbitrary-precision integers.** `math` is
