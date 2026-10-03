@@ -1224,10 +1224,20 @@ impl VM {
                         Instruction::Div => {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
-                            if let Some(start) =
-                                self.dispatch_dunder(&a, "__div__", || vec![b.clone()], pc)?
-                            {
-                                pc = start;
+                            // Python's name first; `__div__` is what Blaze
+                            // called it before `/` became true division.
+                            for dunder in ["__truediv__", "__div__"] {
+                                if let Some(start) =
+                                    self.dispatch_dunder(&a, dunder, || vec![b.clone()], pc)?
+                                {
+                                    pc = start;
+                                    return Ok(());
+                                }
+                            }
+                            // True division, as in Python 3: two integers give
+                            // a float (`7 / 2` is 3.5). `//` is the integer one.
+                            if let (Some(x), Some(y)) = (exact_integer(&a), exact_integer(&b)) {
+                                self.stack.push(Value::Float(int_true_div(&x, &y)?));
                                 return Ok(());
                             }
                             let res = numeric_binop(a, b, "/",
@@ -2410,7 +2420,7 @@ impl VM {
                                         self.stack
                                             .push(Value::Int(start + item as i64 * step));
                                     } else {
-                                        return Err("Range index must be integer".to_string());
+                                        return Err(index_error(&index_val, "Range"));
                                     }
                                 }
                                 Value::Bytes(ref b) => {
@@ -2419,7 +2429,7 @@ impl VM {
                                         self.stack.push(Value::Int(b[at] as i64));
                                         return Ok(());
                                     }
-                                    return Err("Bytes index must be integer".to_string());
+                                    return Err(index_error(&index_val, "Bytes"));
                                 }
                                 Value::Str(s) => {
                                     if let Value::Int(idx) = index_val {
@@ -2431,7 +2441,7 @@ impl VM {
                                             .ok_or("String index out of range")?;
                                         self.stack.push(Value::Str(c.to_string()));
                                     } else {
-                                        return Err("String index must be integer".to_string());
+                                        return Err(index_error(&index_val, "String"));
                                     }
                                 }
                                 Value::Dict(d) => {
@@ -2754,7 +2764,7 @@ impl VM {
                                 }
                                 Value::List(l) => {
                                     let Value::Int(idx) = index_val else {
-                                        return Err("List index must be integer".to_string());
+                                        return Err(index_error(&index_val, "List"));
                                     };
                                     let len = l.borrow().len();
                                     let item = resolve_index(idx, len, "List")?;
@@ -5688,10 +5698,15 @@ pub(crate) fn is_truthy(v: &Value) -> bool {
 /// simply wrong for it -- and it can never be a valid index, since no sequence
 /// has that many elements.
 fn index_error(index: &Value, what: &str) -> String {
-    if matches!(index, Value::BigInt(_)) {
-        format!("{} index out of range", what)
-    } else {
-        format!("{} index must be integer", what)
+    match index {
+        Value::BigInt(_) => format!("{} index out of range", what),
+        // Python's words, plus the likeliest cause since `/` became true
+        // division: `xs[n / 2]` that used to work.
+        Value::Float(_) => format!(
+            "{} indices must be integers, not float (use // for integer division)",
+            what.to_lowercase()
+        ),
+        other => format!("{} indices must be integers, not {}", what.to_lowercase(), type_name(other)),
     }
 }
 
@@ -5773,6 +5788,79 @@ fn int_floor_div(x: i64, y: i64) -> Result<Option<i64>, String> {
 }
 
 /// Modulo matching Python: the result takes the sign of the divisor.
+/// An integer operand of `/`: an `Int`, a `BigInt`, or a `Bool` (a bool is a
+/// number). `None` for anything else, which takes the general path.
+fn exact_integer(v: &Value) -> Option<BigInt> {
+    match v {
+        Value::Int(n) => Some(BigInt::from(*n)),
+        Value::Bool(b) => Some(BigInt::from(i64::from(*b))),
+        Value::BigInt(n) => Some((**n).clone()),
+        _ => None,
+    }
+}
+
+/// `a / b` for two integers, correctly rounded as CPython's is -- even when
+/// either is far beyond what an `f64` holds exactly, where converting both
+/// first would round twice.
+///
+/// Small operands (below 2^53) are exact as floats, so one IEEE division is
+/// already correctly rounded. Otherwise the quotient is computed in integers
+/// to 56 or 57 significant bits -- the 53 kept, a guard bit, and room below it
+/// -- with a sticky bit for any remainder in the lowest, and the one rounding
+/// left happens in the conversion to `f64`. (55 was too few: a quotient can
+/// come out a bit shorter than the operands' lengths suggest, and the sticky
+/// bit then landed on the guard bit.)
+fn int_true_div(a: &BigInt, b: &BigInt) -> Result<f64, String> {
+    use num_bigint::Sign;
+    use num_traits::{ToPrimitive, Zero};
+    if b.is_zero() {
+        return Err("Division by zero".to_string());
+    }
+    let negative = (a.sign() == Sign::Minus) != (b.sign() == Sign::Minus);
+    let (n, d) = (a.magnitude(), b.magnitude());
+    let sign = if negative { -1.0 } else { 1.0 };
+    const EXACT: u64 = 1 << 53;
+    if let (Some(x), Some(y)) = (n.to_u64(), d.to_u64()) {
+        if x <= EXACT && y <= EXACT {
+            return Ok(sign * (x as f64 / y as f64));
+        }
+    }
+    if n.is_zero() {
+        return Ok(sign * 0.0);
+    }
+    // Scale so the integer quotient has at least 56 significant bits.
+    let shift = 57 + d.bits() as i64 - n.bits() as i64;
+    let (q, r) = if shift >= 0 {
+        let scaled = n << shift as usize;
+        (&scaled / d, &scaled % d)
+    } else {
+        let scaled = d << (-shift) as usize;
+        (n / &scaled, n % &scaled)
+    };
+    let mut q = q.to_u64().ok_or("integer division overflowed its working precision")?;
+    if !r.is_zero() {
+        q |= 1;
+    }
+    // u64 -> f64 rounds to nearest, ties to even: the single rounding.
+    let mut value = q as f64;
+    // Undo the scaling by exact powers of two.
+    let mut exp = -shift;
+    while exp > 0 {
+        let step = exp.min(1000);
+        value *= 2f64.powi(step as i32);
+        exp -= step;
+    }
+    while exp < 0 {
+        let step = (-exp).min(1000);
+        value /= 2f64.powi(step as i32);
+        exp += step;
+    }
+    if value.is_infinite() {
+        return Err("integer division result too large for a float".to_string());
+    }
+    Ok(sign * value)
+}
+
 fn int_mod(x: i64, y: i64) -> Result<Option<i64>, String> {
     if y == 0 {
         return Err("Modulo by zero".to_string());

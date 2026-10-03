@@ -911,8 +911,76 @@ pub fn format_float(f: f64) -> String {
         // Kept visibly a float: `3.0`, not `3`.
         format!("{:.1}", f)
     } else {
-        f.to_string()
+        nearest_shortest(f, f.to_string())
     }
+}
+
+/// Rust's shortest round-tripping digits, with CPython's tie-break.
+///
+/// When the neighbouring last digit also reads back as `f`, there are two
+/// shortest strings, and they can be equally far from `f`'s exact value:
+/// 613641474706269.25 is .05 from both `...269.2` and `...269.3`. CPython
+/// (David Gay's algorithm) takes the nearer, and on a tie the even digit;
+/// Rust's formatter may take the other. `text` is a plain decimal or a
+/// mantissa (`d.ddd` without the exponent), and the result keeps its form.
+fn nearest_shortest(f: f64, text: String) -> String {
+    nearest_shortest_scaled(f, text, 0)
+}
+
+/// As `nearest_shortest`, for a mantissa that stands for `text * 10^exp10`.
+fn nearest_shortest_scaled(f: f64, text: String, exp10: i32) -> String {
+    use num_bigint::BigInt;
+    let Some(last) = text.chars().last().filter(|c| c.is_ascii_digit()) else {
+        return text;
+    };
+    let reads_as = |candidate: &str| -> bool {
+        format!("{}e{}", candidate, exp10).parse::<f64>().ok() == Some(f)
+    };
+    let digit = last as u8 - b'0';
+    let stem = &text[..text.len() - 1];
+    let mut best = text.clone();
+    for alternative in [digit.wrapping_sub(1), digit + 1] {
+        if alternative > 9 || (alternative == 0 && !stem.contains('.')) {
+            continue;
+        }
+        let candidate = format!("{}{}", stem, alternative);
+        if !reads_as(&candidate) {
+            continue;
+        }
+        // Exact distances. A decimal `digits * 10^k` and f = m * 2^e are
+        // both multiplied by 10^K10 * 2^K2, chosen to make every term an
+        // integer, and compared there.
+        let decimal = |text: &str| -> (BigInt, i64) {
+            let negative = text.starts_with('-');
+            let unsigned = text.trim_start_matches('-');
+            let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+            let n: BigInt = format!("{}{}", whole, fraction).parse().unwrap_or_default();
+            (if negative { -n } else { n }, exp10 as i64 - fraction.len() as i64)
+        };
+        let bits = f.to_bits();
+        let biased = ((bits >> 52) & 0x7ff) as i64;
+        let fraction = (bits & ((1u64 << 52) - 1)) as i64;
+        let (mantissa, e2) = if biased == 0 {
+            (fraction, -1074)
+        } else {
+            (fraction | (1 << 52), biased - 1075)
+        };
+        let m = BigInt::from(if f < 0.0 { -mantissa } else { mantissa });
+        let (c0, k0) = decimal(&best);
+        let (c1, k1) = decimal(&candidate);
+        let k10 = (-k0.min(k1)).max(0);
+        let k2 = (-e2).max(0);
+        let pow = |base: u32, n: i64| BigInt::from(base).pow(n as u32);
+        let scaled_decimal = |c: &BigInt, k: i64| c * pow(10, k + k10) * pow(2, k2);
+        let scaled_f = &m * pow(2, e2 + k2) * pow(10, k10);
+        let d0 = (scaled_decimal(&c0, k0) - &scaled_f).magnitude().clone();
+        let d1 = (scaled_decimal(&c1, k1) - &scaled_f).magnitude().clone();
+        let even = alternative % 2 == 0;
+        if d1 < d0 || (d1 == d0 && even) {
+            best = candidate;
+        }
+    }
+    best
 }
 
 /// A float in Python's exponent form: `1e+30`, `1.5e-07`, `-2.5e+20`.
@@ -925,6 +993,7 @@ fn format_exponential(f: f64) -> String {
     let Some((mantissa, exponent)) = text.split_once('e') else {
         return text;
     };
+    let mantissa = &nearest_shortest_scaled(f, mantissa.to_string(), exponent.parse().unwrap_or(0));
     let (sign, digits) = match exponent.strip_prefix('-') {
         Some(rest) => ('-', rest),
         None => ('+', exponent),

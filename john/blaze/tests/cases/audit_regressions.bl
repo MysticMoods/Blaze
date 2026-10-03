@@ -240,9 +240,10 @@ for p in pairs {
     assert_true(diff < 0.0000001, f"identity broken for {a}, {b}")
 }
 
-# Verify integer division preservation: / is truncating integer division, // is floor
-assert_true(7 / 2 == 3, "7 / 2 must remain 3 (integer truncating division)")
-assert_true(-7 / 2 == -3, "-7 / 2 must remain -3 (integer truncating division)")
+# Verify division: / is true division (as in Python 3), // is floor division
+assert_true(7 / 2 == 3.5, "7 / 2 must be 3.5 (true division)")
+assert_true(-7 / 2 == -3.5, "-7 / 2 must be -3.5 (true division)")
+assert_true(type(6 / 3) == "float", "/ on two ints must give a float")
 assert_true(-7 // 2 == -4, "-7 // 2 must remain -4 (floor division)")
 print("V-BLZ-010: PASSED")
 

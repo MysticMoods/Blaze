@@ -2,8 +2,7 @@
 # happens at a zero divisor. The values themselves are pinned against CPython in
 # float_divmod_cpython.bl; this file covers the rules around them.
 
-# Integer `/` truncates toward zero. That is Blaze's deliberate difference from
-# Python 3, and nothing about the float work changes it.
+# `/` is true division, as in Python 3: two integers give a float.
 print(7 / 2, -7 / 2, 7 / -2, -7 / -2)
 # `//` floors and `%` takes the divisor's sign, on integers as on floats.
 print(7 // 2, -7 // 2, 7 // -2, -7 // -2)

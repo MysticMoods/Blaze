@@ -686,6 +686,14 @@ one; both are compile-time errors. There are no async generators.
 
 ### Numbers
 
+`/` is true division, as in Python 3: `7 / 2` is `3.5` and `6 / 3` is `2.0`,
+correctly rounded even for integers too large for a float to hold. `//` is
+floor division and `%` takes the divisor's sign, both exactly as CPython's,
+and a zero divisor raises `ZeroDivisionError` from all three. (Blaze's `/`
+used to truncate on integers. The checker flags the places that change would
+break — a `/` result used as an index, slice bound, or `range()` argument —
+and suggests `//`.)
+
 Integers are **arbitrary-precision**: an `i64` that overflows promotes instead of
 raising, so `2 ** 1000` and a factorial of 500 are ordinary values.
 
@@ -830,15 +838,6 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   `x != nil and ...`, the value is known to be there. Still missing: generics and
   ADTs, and narrowing only reads conditions it recognises — a helper such as
   `is_present(x)` proves nothing.
-- **`/` truncates on integers.** `10 / 4` is `2`, while `10 / 4.0` is `2.5`. Use `//`
-  when you mean floor division explicitly — though note the two are not the same
-  operation on negatives: `/` truncates toward zero (`-7 / 2` is `-3`) where `//`
-  floors like Python's (`-7 // 2` is `-4`). Python 3 makes `/` true division and
-  always returns a float; matching it is a breaking change and has not been made.
-  With a float on either side `/` is true division, and `//` and `%` give exactly
-  CPython's answers (`-7.5 // 2` is `-4.0`, `-7.5 % 2` is `0.5`, `5.0 % inf` is
-  `5.0`). A zero divisor raises `ZeroDivisionError` from all three operators, for
-  floats as well as integers.
 
 ## Development
 

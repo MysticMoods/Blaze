@@ -489,14 +489,19 @@ Value val_mul(Value a, Value b) {
     return val_float(av * bv);
 }
 
-/* Blaze's `/` is *not* Python's: two ints divide to an int, truncating toward
-   zero, matching `Instruction::Div`. Promoting to double here would make
-   `7 / 2` print 3.5 where the interpreter prints 3. */
+/* `/` is true division, as in Python 3 and `Instruction::Div`: two ints give
+   a double. Up to 2^53 both convert exactly, so one IEEE division is correctly
+   rounded, as the interpreter's is. Beyond that the interpreter is exact and
+   this goes through `long double`, which can round twice -- a last-digit
+   difference in that range is a known divergence. */
 Value val_div(Value a, Value b) {
     if (a.type == VAL_INT && b.type == VAL_INT) {
         if (b.int_val == 0) blaze_fail("Division by zero");
-        if (a.int_val == LLONG_MIN && b.int_val == -1) blaze_fail("Integer overflow on '/'");
-        return val_int(a.int_val / b.int_val);
+        const long long exact = 9007199254740992LL; /* 2^53 */
+        /* Compared directly: llabs(LLONG_MIN) is undefined. */
+        if (a.int_val >= -exact && a.int_val <= exact && b.int_val >= -exact && b.int_val <= exact)
+            return val_float((double)a.int_val / (double)b.int_val);
+        return val_float((double)((long double)a.int_val / (long double)b.int_val));
     }
     double av = (a.type == VAL_FLOAT) ? a.float_val : (double)a.int_val;
     double bv = (b.type == VAL_FLOAT) ? b.float_val : (double)b.int_val;

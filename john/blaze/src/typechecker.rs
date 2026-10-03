@@ -1421,6 +1421,16 @@ fn element_of(seq: &BlazeType) -> BlazeType {
     }
 }
 
+/// What to say about a `/` result used where only an integer can go.
+const TRUE_DIVISION_INDEX: &str =
+    "'/' gives a float, which cannot index a sequence; use '//' for an integer";
+
+/// Whether `e` is a `/` division -- since `/` became true division, always a
+/// float, whatever its operands are known to be.
+fn is_true_division(e: &Expr) -> bool {
+    matches!(e, Expr::BinaryOp { operator: Operator::Div, .. })
+}
+
 fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
     use BlazeType as T;
     match expr {
@@ -1524,6 +1534,14 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         Expr::Index { array, index } => {
             let container = infer(array, env, out);
             infer(index, env, out);
+            // `/` always gives a float now, and no sequence takes a float
+            // index -- so `xs[n / 2]`, which used to work, is always a mistake.
+            // (A dict may be keyed by a float, so only a known sequence counts.)
+            if is_true_division(index)
+                && matches!(container, T::List(_) | T::Str | T::Tuple(_) | T::Bytes)
+            {
+                out.push(Warning { span: None, message: TRUE_DIVISION_INDEX.to_string() });
+            }
             match &container {
                 T::List(t) | T::Set(t) => (**t).clone(),
                 T::Dict(_, v) => (**v).clone(),
@@ -1535,7 +1553,11 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             let container = infer(array, env, out);
             for bound in [start, end, step].into_iter().flatten() {
                 let b = infer(bound, env, out);
-                warn_unless(&b, &T::Int, "slice bounds must be int", out);
+                if is_true_division(bound) {
+                    out.push(Warning { span: None, message: TRUE_DIVISION_INDEX.to_string() });
+                } else {
+                    warn_unless(&b, &T::Int, "slice bounds must be int", out);
+                }
             }
             match container {
                 T::Str => T::Str,
@@ -1572,6 +1594,15 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         }
 
         Expr::Call { callee, arguments, keywords } => {
+            // `range(n / 2)`: a float bound is always refused at run time.
+            if matches!(&**callee, Expr::Variable(name) if name == "range")
+                && arguments.iter().any(is_true_division)
+            {
+                out.push(Warning {
+                    span: None,
+                    message: "'/' gives a float, and range() needs integers; use '//'".to_string(),
+                });
+            }
             let callee_ty = infer(callee, env, out);
             let args: Vec<BlazeType> = arguments.iter().map(|a| infer(a, env, out)).collect();
             for (_, v) in keywords {
@@ -1955,7 +1986,12 @@ fn binary_result(
         // `*` is also repetition: `"-" * width`, `[0] * n`. Either order, as in
         // Python, and the sequence type is what comes back.
         Mul if is_repetition(l, r) => repeated(l, r),
-        Sub | Mul | Div | FloorDiv | Mod | Pow => numeric(out),
+        // True division: two numbers give a float, integers included.
+        Div => match numeric(out) {
+            T::Int => T::Float,
+            other => other,
+        },
+        Sub | Mul | FloorDiv | Mod | Pow => numeric(out),
         // `|`, `&`, and `^` are the set algebra when either side is a set. The
         // shifts are integer-only whatever the operands.
         BitAnd | BitOr | BitXor if is_setwise(l, r) => set_result(l, r),
@@ -2008,6 +2044,28 @@ mod tests {
             .into_iter()
             .map(|w| w.message)
             .collect()
+    }
+
+    #[test]
+    fn a_division_used_as_an_integer_is_reported() {
+        // `/` is true division: these all fail at run time.
+        let xs = "xs = [1, 2, 3, 4]\n";
+        for src in ["print(xs[4 / 2])", "print(xs[1:4 / 2])", "for i in range(10 / 2) { print(i) }"] {
+            let found = warnings_for(&format!("{}{}", xs, src));
+            assert!(found.iter().any(|w| w.contains("use '//'")), "{}: {:?}", src, found);
+        }
+        // `//` is right, a dict may be keyed by a float, and a plain `/` is fine.
+        for src in ["print(xs[4 // 2])", "d = {2.0: 1}\nprint(d[4 / 2])", "print(7 / 2)"] {
+            let found = warnings_for(&format!("{}{}", xs, src));
+            assert!(!found.iter().any(|w| w.contains("'/'")), "{}: {:?}", src, found);
+        }
+    }
+
+    #[test]
+    fn integer_division_is_a_float() {
+        let found = warnings_for("half: int = 7 / 2");
+        assert!(!found.is_empty(), "an int annotation should not accept 7 / 2");
+        assert!(warnings_for("half: float = 7 / 2").is_empty());
     }
 
     /// The class model. Blaze has no field declarations, so a class's shape is

@@ -495,12 +495,24 @@ them sitting exactly on the promotion boundary.
 
 | | integers | a float on either side |
 |---|---|---|
-| `/` | **truncates** toward zero: `-7 / 2 == -3` | true division: `7 / 2.0 == 3.5` |
+| `/` | true division: `7 / 2 == 3.5`, `6 / 3 == 2.0` | true division: `7 / 2.0 == 3.5` |
 | `//` | floors: `-7 // 2 == -4` | floors, as a float: `-7 // 2.0 == -4.0` |
 | `%` | takes the divisor's sign: `-7 % 3 == 2` | the same, as a float: `-7 % 2.5 == 0.5` |
 
-Integer `/` truncating is Blaze's one deliberate difference from Python 3 here;
-everything else matches CPython exactly. Float `//` and `%` are computed
+All of it matches CPython. Integer `/` used to truncate; it is true division
+now, and `int_true_div` makes it **correctly rounded** for integers of any
+size, as CPython's is: operands below 2^53 are exact as floats, and beyond that
+the quotient is computed in integers to 56+ bits with a sticky bit, leaving one
+rounding. (Converting both to `f64` first rounds twice; a 3,400-pair fuzz
+against CPython found the difference.) The checker warns where the change
+breaks old code — a `/` result as an index, slice bound, or `range()`
+argument — and the index error suggests `//`.
+
+`format_float` breaks ties as CPython's repr does. When the neighbouring last
+digit also reads back as the same double, the two shortest strings can be
+equally far from its exact value (613641474706269.25 prints as `...269.2` in
+CPython, `...269.3` from Rust's formatter); `nearest_shortest` takes the nearer,
+then the even digit, comparing exactly with big integers. Float `//` and `%` are computed
 together by `float_divmod`, a port of CPython's: the remainder starts from an
 exact `fmod`, never `a - floor(a / b) * b` — whose quotient rounds before it is
 multiplied back, giving `1e300 % 7.0 == 0.0` (the answer is `1.0`) and
