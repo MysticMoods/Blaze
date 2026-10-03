@@ -22,9 +22,9 @@ scratch, and `.gitignore` allowlists accordingly.
 `gen_methods.fmt` is the shared renderer: it prints a Python value the way
 Blaze's `format_value` would, which is what makes a byte-for-byte diff possible.
 `key_order` in the same file mirrors Blaze's `Key` ordering, because Blaze sorts
-dict keys and set elements (its output has to be reproducible) while Python
-leaves both unspecified — and Python's own `sorted` cannot even compare a `str`
-with an `int`.
+set elements (its output has to be reproducible) while Python leaves their order
+unspecified — and Python's own `sorted` cannot even compare a `str` with an
+`int`. Dicts need no such help: both languages keep insertion order.
 
 **`BLESS=1 cargo test --test golden` is the wrong tool for these two cases.** It
 would overwrite CPython's answers with Blaze's own, which is exactly the

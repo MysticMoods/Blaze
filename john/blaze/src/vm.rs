@@ -4957,14 +4957,10 @@ pub(crate) fn sequence_items(v: &Value) -> Option<Vec<Value>> {
         // and the point of the type: `b"ab"[0]` is 97, so a byte cannot be
         // mistaken for a character.
         Value::Bytes(b) => Some(b.iter().map(|&n| Value::Int(n as i64)).collect()),
-        // A dict iterates as its keys, as in Python — sorted, for the same reason
-        // a set is. `PrepareIter` converts one the same way, so `for k in d` and
-        // `sorted(d)` cannot disagree about what iterating a dict means.
-        Value::Dict(d) => {
-            let mut keys: Vec<Key> = d.borrow().keys().cloned().collect();
-            keys.sort();
-            Some(keys.iter().map(Key::to_value).collect())
-        }
+        // A dict iterates as its keys in insertion order, as in Python.
+        // `make_iterator` converts one the same way, so `for k in d` and
+        // `list(d)` cannot disagree about what iterating a dict means.
+        Value::Dict(d) => Some(d.borrow().keys().map(Key::to_value).collect()),
         _ => None,
     }
 }

@@ -983,25 +983,22 @@ fn pop(args: Vec<Value>) -> Result<Value, String> {
 
 // --- dict -------------------------------------------------------------------
 
-/// Dict keys always come back sorted. `Value::Dict` is a `HashMap`, whose order
-/// is not stable across runs, and a language whose output changes between runs
-/// cannot have golden tests.
-fn sorted_keys(d: &Rc<RefCell<crate::instructions::FieldMap>>) -> Vec<Key> {
-    let mut keys: Vec<Key> = d.borrow().keys().cloned().collect();
-    keys.sort();
-    keys
+/// A dict's keys in insertion order -- the order `keys()`, `values()`, and
+/// `items()` all report, as in Python.
+fn ordered_keys(d: &Rc<RefCell<crate::instructions::FieldMap>>) -> Vec<Key> {
+    d.borrow().keys().cloned().collect()
 }
 
 fn dict_keys(args: Vec<Value>) -> Result<Value, String> {
     let d = want_dict(&args, 0, "keys")?;
     Ok(Value::new_list(
-        sorted_keys(&d).iter().map(Key::to_value).collect(),
+        ordered_keys(&d).iter().map(Key::to_value).collect(),
     ))
 }
 
 fn dict_values(args: Vec<Value>) -> Result<Value, String> {
     let d = want_dict(&args, 0, "values")?;
-    let keys = sorted_keys(&d);
+    let keys = ordered_keys(&d);
     let borrowed = d.borrow();
     Ok(Value::new_list(
         keys.iter().map(|k| borrowed[k].clone()).collect(),
@@ -1010,7 +1007,7 @@ fn dict_values(args: Vec<Value>) -> Result<Value, String> {
 
 fn dict_items(args: Vec<Value>) -> Result<Value, String> {
     let d = want_dict(&args, 0, "items")?;
-    let keys = sorted_keys(&d);
+    let keys = ordered_keys(&d);
     let borrowed = d.borrow();
     Ok(Value::new_list(
         keys.into_iter()
@@ -1078,12 +1075,11 @@ fn dict_update(args: Vec<Value>) -> Result<Value, String> {
 
 fn dict_popitem(args: Vec<Value>) -> Result<Value, String> {
     let d = want_dict(&args, 0, "popitem")?;
-    // Python removes the most recently inserted pair; a HashMap has no such
-    // notion, so the greatest key goes instead — deterministic, if not LIFO.
-    let key = sorted_keys(&d)
-        .pop()
-        .ok_or("popitem(): dict is empty".to_string())?;
-    let value = d.borrow_mut().remove(&key).unwrap_or(Value::Nil);
+    // The most recently inserted pair, as in Python.
+    let (key, value) = d
+        .borrow_mut()
+        .pop_last()
+        .ok_or_else(|| "popitem(): dictionary is empty".to_string())?;
     Ok(Value::Tuple(vec![key.to_value(), value]))
 }
 

@@ -7,8 +7,8 @@ nil int float bool string
 list tuple set dict range
 function builtin generator iterator
 Tool class method
-loud HI SAM
 plain hi sam
+loud HI SAM
 2 the greeter just a word
 2
 hi x HI X

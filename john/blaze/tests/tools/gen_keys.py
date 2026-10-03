@@ -46,11 +46,10 @@ EXPRS = [
     '1.0 in {1: "a"}',
     '2 in {1: "a"}',
     '(1, 2) in {(1, 2): "a"}',
-    # Sorted views. Blaze sorts; CPython needs to be asked to.
-    ('{3: "c", 1: "a", 2: "b"}.keys()', 'sorted({3: "c", 1: "a", 2: "b"}.keys())'),
-    ('{3: "c", 1: "a", 2: "b"}.values()',
-     '[v for _, v in sorted({3: "c", 1: "a", 2: "b"}.items())]'),
-    ('{3: "c", 1: "a"}.items()', 'sorted({3: "c", 1: "a"}.items())'),
+    # Views, in insertion order. Blaze returns a list where CPython has a view.
+    ('{3: "c", 1: "a", 2: "b"}.keys()', 'list({3: "c", 1: "a", 2: "b"}.keys())'),
+    ('{3: "c", 1: "a", 2: "b"}.values()', 'list({3: "c", 1: "a", 2: "b"}.values())'),
+    ('{3: "c", 1: "a"}.items()', 'list({3: "c", 1: "a"}.items())'),
     # Methods take the same key set.
     '{1: "a"}.get(1)',
     '{1: "a"}.get(2, "default")',

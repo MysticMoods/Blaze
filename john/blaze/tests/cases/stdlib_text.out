@@ -31,7 +31,7 @@ a%20b/c%3F a%20b%2Fc%3F
 a+b a b!
 héllo
 n=2&q=a+b
-{"n": "2", "q": "a b"} [("a", "1"), ("a", "2")]
+{"q": "a b", "n": "2"} [("a", "1"), ("a", "2")]
 https example.com 8080 user /p/q x=1 top
 https://user@example.com:8080/p/q?x=1#top
 https://a.com/x/z https://a.com/w

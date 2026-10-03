@@ -1178,11 +1178,10 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
             let Some(_guard) = RenderGuard::enter(Rc::as_ptr(d) as usize) else {
                 return Ok("{...}".to_string());
             };
-            // Sorted so output is stable across runs; HashMap order is not.
-            // Snapshotted for the same reason as a list's contents.
+            // In insertion order, as Python prints a dict. Snapshotted for the
+            // same reason as a list's contents.
             let snapshot = d.borrow().clone();
-            let mut keys: Vec<&Key> = snapshot.keys().collect();
-            keys.sort();
+            let keys: Vec<&Key> = snapshot.keys().collect();
             let mut items = Vec::with_capacity(keys.len());
             for k in keys {
                 // The key is rendered nested, so a string key keeps its quotes

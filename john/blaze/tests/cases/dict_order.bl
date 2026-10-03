@@ -1,0 +1,30 @@
+# A dict keeps insertion order, as Python's has since 3.7: printing,
+# iteration, the views, popitem, comprehensions, and JSON in both directions.
+# Re-assigning keeps a key's place; deleting and re-inserting moves it to the
+# end. Checked line for line against a CPython twin.
+import json
+d = {"zebra": 1, "apple": 2}
+d["mango"] = 3
+d["zebra"] = 10
+print(d, list(d), list(d.keys()), list(d.values()), list(d.items()))
+del d["zebra"]
+d["zebra"] = 9
+print(d)
+print(d.popitem(), d)
+big = {}
+for i in range(20) {
+    big[19 - i] = i
+}
+del big[10]
+big[10] = "back"
+print(list(big)[:3], list(big)[-2:], len(big))
+print({k: v for k, v in [("q", 1), ("p", 2), ("q", 3)]})
+merged = dict({"b": 1, "a": 2})
+merged.update({"c": 3, "b": 4})
+print(merged)
+text = json.stringify({"b": 1, "a": {"y": 2, "x": 3}})
+print(json.parse(text))
+print(json.parse("{\"z\": 1, \"m\": [2, {\"k\": 3, \"j\": 4}]}"))
+for k in {"c": 1, "b": 2, "a": 3} {
+    print(k)
+}

@@ -22,7 +22,9 @@ serde = "1.0.228"
 # `arbitrary_precision` so a JSON number keeps its exact digits. Without it an
 # integer past 2^53 is stored as an `f64`, and `json.stringify` silently rounded
 # arbitrary-precision integers -- or, before that, wrote `null`.
-serde_json = { version = "1.0.150", features = ["arbitrary_precision"] }
+# `preserve_order` so an object's keys keep their order through parse and
+# stringify, as Python's `json` keeps a dict's insertion order.
+serde_json = { version = "1.0.150", features = ["arbitrary_precision", "preserve_order"] }
 sha2 = "0.10.8"
 # The rest of the digest family, plus HMAC. Same RustCrypto stack as sha2, all
 # pure Rust: `md5`/`sha1` are for reading data other tools wrote, not for new

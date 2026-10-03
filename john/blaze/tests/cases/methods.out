@@ -6,10 +6,10 @@ hello blaze
 ["Hello", "World"]
 HELLO hello 5
 true true 2
-["a", "b"] [1, 2] 2
+["b", "a"] [2, 1] 2
 true fallback
-  a = 1
   b = 2
+  a = 1
 true true
 data
 caught: No method 'nonesuch' on list

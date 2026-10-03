@@ -211,8 +211,8 @@ def render(v):
             return "(" + items[0] + ",)"
         return "(" + ", ".join(items) + ")"
     if isinstance(v, dict):
-        # Sorted, because Blaze sorts a dict's keys so its output is reproducible.
-        pairs = sorted(v.items(), key=lambda kv: key_order(kv[0]))
+        # Insertion order, Python's own -- which Blaze's dicts keep too.
+        pairs = list(v.items())
         return "{" + ", ".join("%s: %s" % (fmt(k, True), render(x)) for k, x in pairs) + "}"
     return fmt(v, True)
 

@@ -825,10 +825,9 @@ Blaze is early and these are real. They are being worked on in roughly this orde
   float-only and `range` keeps 64-bit bounds; both say so rather than rounding.
 - **`match` is not checked for exhaustiveness**, and does not warn about an
   unreachable `case`. A subject that matches nothing falls through silently.
-- **Set and dict order is sorted, not arbitrary.** Python leaves a set's iteration
-  order unspecified and gives a dict insertion order; Blaze sorts both, so output is
-  reproducible. `set.pop` likewise removes the smallest element rather than an
-  arbitrary one, and `dict.popitem` the greatest key.
+- **Set order is sorted, not arbitrary.** Python leaves a set's iteration order
+  unspecified; Blaze sorts, so output is reproducible, and `set.pop` removes the
+  smallest element. Dicts keep insertion order, exactly as Python's do.
 - **`blaze compile` is a subset**, and says so. The C backend covers assignment,
   `if`/`while`/`for`, `return`, `def`, arithmetic, comparison, and `print`/`len`/`range`
   — no classes, collections, try/catch, or imports. Anything outside that is reported

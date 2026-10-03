@@ -6,12 +6,12 @@ origin point
 {1: "bool"} 1
 {1: "second"}
 {"a": 2}
-{nil: 1, 1.5: 1, 2: 1, 3: 1, "a": 1, "b": 1}
+{"b": 1, 3: 1, 1.5: 1, "a": 1, 2: 1, nil: 1}
 true false false
-[1, 2, 3] ["a", "b", "c"]
-[(1, "a"), (2, "b"), (3, "c")]
+[3, 1, 2] ["c", "a", "b"]
+[(3, "c"), (1, "a"), (2, "b")]
 b default true
-a {2: "b", 3: "c"}
+a {3: "c", 2: "b"}
 TypeError | unhashable type: list
 TypeError | unhashable type: dict
 fromkeys: fromkeys(): unhashable type: list

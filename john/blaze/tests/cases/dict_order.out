@@ -1,0 +1,11 @@
+{"zebra": 10, "apple": 2, "mango": 3} ["zebra", "apple", "mango"] ["zebra", "apple", "mango"] [10, 2, 3] [("zebra", 10), ("apple", 2), ("mango", 3)]
+{"apple": 2, "mango": 3, "zebra": 9}
+("zebra", 9) {"apple": 2, "mango": 3}
+[19, 18, 17] [0, 10] 20
+{"q": 3, "p": 2}
+{"b": 4, "a": 2, "c": 3}
+{"b": 1, "a": {"y": 2, "x": 3}}
+{"z": 1, "m": [2, {"k": 3, "j": 4}]}
+c
+b
+a

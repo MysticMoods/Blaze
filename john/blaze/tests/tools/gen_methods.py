@@ -56,11 +56,10 @@ def fmt(v, nested=False):
         items = sorted(v, key=key_order)
         return "{" + ", ".join(fmt(x, True) for x in items) + "}"
     if isinstance(v, dict):
-        # Sorted the way Blaze's `Key` ordering sorts: nil, then numbers
-        # numerically, then strings, then tuples. Python's own `sorted` cannot
-        # compare a str with an int, and Blaze must print dicts in *some* stable
-        # order because a HashMap has none.
-        pairs = sorted(v.items(), key=lambda kv: key_order(kv[0]))
+        # Insertion order, Python's own -- which Blaze's dicts keep too.
+        # (Sets are still sorted above: Python leaves their order
+        # unspecified, and Blaze sorts them so output is reproducible.)
+        pairs = list(v.items())
         return "{" + ", ".join("%s: %s" % (fmt(k, True), fmt(x, True)) for k, x in pairs) + "}"
     raise SystemExit("unhandled type: %r" % (v,))
 
@@ -159,15 +158,13 @@ add(
     '{"a": 1}.copy()',
 )
 
-# Blaze returns a sorted list where CPython returns a view, so these need the
-# two spellings written out separately.
+# Blaze returns a list where CPython returns a view, so these need the two
+# spellings written out separately. Both are in insertion order.
 add(
-    ('{"a": 1, "b": 2}.keys()', 'sorted({"a": 1, "b": 2}.keys())'),
-    ('{"b": 2, "a": 1}.keys()', 'sorted({"b": 2, "a": 1}.keys())'),
-    ('{"a": 1, "b": 2}.values()',
-     '[v for _, v in sorted({"a": 1, "b": 2}.items())]'),
-    ('{"b": 2, "a": 1}.items()',
-     'sorted({"b": 2, "a": 1}.items())'),
+    ('{"a": 1, "b": 2}.keys()', 'list({"a": 1, "b": 2}.keys())'),
+    ('{"b": 2, "a": 1}.keys()', 'list({"b": 2, "a": 1}.keys())'),
+    ('{"a": 1, "b": 2}.values()', 'list({"a": 1, "b": 2}.values())'),
+    ('{"b": 2, "a": 1}.items()', 'list({"b": 2, "a": 1}.items())'),
 )
 
 def main():

@@ -668,9 +668,12 @@ per lookup, measured at 7% on a tight `d["k"]` loop. `dict_from_strings` goes th
 way, for the places that are string-keyed by construction — stdlib module namespaces,
 JSON objects, a module's globals.
 
-`Ord` exists only so dict output is deterministic (a `HashMap` has no order and golden
-tests need one). It groups by type — nil, numbers, strings, tuples — and compares
-numbers numerically rather than by bit pattern.
+**A dict keeps insertion order**, as Python's has since 3.7: printing, iteration,
+`keys()`/`values()`/`items()`, `popitem` (last in, first out), and JSON (serde_json's
+`preserve_order`) all follow it. `FieldMap` keeps the order in both its forms. `Ord`
+on `Key` remains for *sets*, whose order Python leaves unspecified and Blaze sorts. It
+groups by type — nil, numbers, strings, tuples — and compares numbers numerically
+rather than by bit pattern.
 
 Measured cost of all this versus the string-keyed version: **+3.9%** on a tight
 string-keyed dict loop, **+1.6%** on property access. Worth it to have the feature at
@@ -704,9 +707,8 @@ container.** Sets therefore cannot form a cycle, need no entry in
 cycle guard for.
 
 Three places commit to an order Python leaves unspecified — display, iteration
-(`sequence_items`), and `pop`, which takes the smallest element. All sorted, for the
-same reason dict keys are: a language with golden tests cannot have output that
-varies between runs.
+(`sequence_items`), and `pop`, which takes the smallest element. All sorted: a
+language with golden tests cannot have output that varies between runs.
 
 `|`, `&`, `-`, and `^` are the set algebra when *either* operand is a set, and
 `<=`/`<`/`>=`/`>` are subset and superset. Those comparisons cannot go through
@@ -747,8 +749,8 @@ until the stack overflowed and **aborted the process** — not a catchable error
 unrelated print elide a container that is not recursive at all.
 
 Use `format_value(v, nested)` in [instructions.rs](john/blaze/src/instructions.rs) for
-any user-facing rendering; it is what `print` and `str()` both call. Dict keys are
-sorted there so output is deterministic.
+any user-facing rendering; it is what `print` and `str()` both call. A dict prints in
+insertion order, a set sorted.
 
 ### Bytecode layout and the `spans` parallel array
 
@@ -1602,7 +1604,7 @@ Treat these as pre-existing, not as things you broke:
 - `Instruction::Call` is an `unreachable!()` variant — `CallDynamic` does all the work. (`MakeTuple` and `MakeSet` are *not* dead any more; tuple and set literals emit them.)
 - `blaze compile` writes C but never invokes a C compiler. It covers only a subset of the language — but that subset is now enforced, and verified against the interpreter by a differential test, rather than silently miscompiled. Every construct added since (`match`, `await`, a bignum literal) is named in its rejection list; the C runtime's `Value` holds an `int64_t`, so an arbitrary-precision literal has nowhere to go.
 - Sets and dicts have no positional access, so `make_iterator` flattens them to a
-  list *once* — a dict to its sorted keys. Doing it per step would make iterating an
+  list *once* — a dict to its keys, in insertion order. Doing it per step would make iterating an
   n-element container O(n²). **`for k in d` and `sorted(d)` must agree**, and before
   both were taught about dicts, iterating one raised `Key not found: 0`.
 - Collection helpers exist in both spellings — `append(xs, v)` and `xs.append(v)` are the same function (see `builtins::install`).

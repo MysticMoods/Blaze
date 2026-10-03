@@ -8,12 +8,16 @@
 //! and SipHash's resistance to keys chosen to collide.
 //!
 //! The API is the subset of `HashMap`'s that the interpreter uses, with the
-//! same meaning, so a map behaves identically in either form. Iteration order
-//! is unspecified, as `HashMap`'s is; everything that prints a map sorts it.
+//! same meaning, so a map behaves identically in either form.
+//!
+//! **Order is insertion order**, in both forms, as Python's dict has kept it
+//! since 3.7: re-assigning a key keeps its place, deleting and re-inserting
+//! moves it to the end. The large form is CPython's own layout -- entries in a
+//! vector, a hash index into it, and tombstones for deletions, compacted when
+//! they come to outnumber the live entries.
 
 use crate::instructions::{Key, Value};
 use std::borrow::Borrow;
-use std::collections::hash_map;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -24,7 +28,89 @@ const SMALL: usize = 8;
 #[derive(Clone, Debug)]
 pub enum FieldMap {
     Small(Vec<(Key, Value)>),
-    Hashed(HashMap<Key, Value>),
+    Hashed(Ordered),
+}
+
+/// The large form: entries in insertion order, `None` where one was removed,
+/// and an index from key to position.
+#[derive(Clone, Debug, Default)]
+pub struct Ordered {
+    entries: Vec<Option<(Key, Value)>>,
+    index: HashMap<Key, usize>,
+}
+
+impl Ordered {
+    fn with_capacity(capacity: usize) -> Self {
+        Ordered { entries: Vec::with_capacity(capacity), index: HashMap::with_capacity(capacity) }
+    }
+
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    fn get<Q>(&self, key: &Q) -> Option<(&Key, &Value)>
+    where
+        Key: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let at = *self.index.get(key)?;
+        self.entries[at].as_ref().map(|(k, v)| (k, v))
+    }
+
+    fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut Value>
+    where
+        Key: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let at = *self.index.get(key)?;
+        self.entries[at].as_mut().map(|(_, v)| v)
+    }
+
+    fn insert(&mut self, key: Key, value: Value) -> Option<Value> {
+        if let Some(&at) = self.index.get(&key) {
+            let slot = self.entries[at].as_mut().expect("indexed entries are live");
+            return Some(std::mem::replace(&mut slot.1, value));
+        }
+        self.index.insert(key.clone(), self.entries.len());
+        self.entries.push(Some((key, value)));
+        None
+    }
+
+    fn remove_entry<Q>(&mut self, key: &Q) -> Option<(Key, Value)>
+    where
+        Key: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let at = self.index.remove(key)?;
+        let removed = self.entries[at].take();
+        self.compact_if_sparse();
+        removed
+    }
+
+    /// Rebuild without tombstones once they outnumber the live entries, so
+    /// a map that churns does not grow without bound.
+    fn compact_if_sparse(&mut self) {
+        if self.entries.len() > 16 && self.index.len() * 2 < self.entries.len() {
+            self.entries.retain(Option::is_some);
+            for (at, entry) in self.entries.iter().enumerate() {
+                if let Some((k, _)) = entry {
+                    *self.index.get_mut(k).expect("live entries are indexed") = at;
+                }
+            }
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Key, &mut Value) -> bool) {
+        for entry in self.entries.iter_mut() {
+            if let Some((k, v)) = entry {
+                if !keep(k, v) {
+                    self.index.remove(&*k);
+                    *entry = None;
+                }
+            }
+        }
+        self.compact_if_sparse();
+    }
 }
 
 impl Default for FieldMap {
@@ -40,7 +126,7 @@ impl FieldMap {
 
     pub fn with_capacity(capacity: usize) -> Self {
         if capacity > SMALL {
-            FieldMap::Hashed(HashMap::with_capacity(capacity))
+            FieldMap::Hashed(Ordered::with_capacity(capacity))
         } else {
             FieldMap::Small(Vec::with_capacity(capacity))
         }
@@ -64,7 +150,7 @@ impl FieldMap {
     {
         match self {
             FieldMap::Small(pairs) => pairs.iter().find(|(k, _)| k.borrow() == key).map(|(_, v)| v),
-            FieldMap::Hashed(map) => map.get(key),
+            FieldMap::Hashed(map) => map.get(key).map(|(_, v)| v),
         }
     }
 
@@ -90,7 +176,7 @@ impl FieldMap {
             FieldMap::Small(pairs) => {
                 pairs.iter().find(|(k, _)| k.borrow() == key).map(|(k, v)| (k, v))
             }
-            FieldMap::Hashed(map) => map.get_key_value(key),
+            FieldMap::Hashed(map) => map.get(key),
         }
     }
 
@@ -115,7 +201,11 @@ impl FieldMap {
                     pairs.push((key, value));
                     return None;
                 }
-                let mut map: HashMap<Key, Value> = std::mem::take(pairs).into_iter().collect();
+                // Upgraded in order, so the switch is invisible.
+                let mut map = Ordered::with_capacity(SMALL * 2);
+                for (k, v) in std::mem::take(pairs) {
+                    map.insert(k, v);
+                }
                 map.insert(key, value);
                 *self = FieldMap::Hashed(map);
                 None
@@ -132,9 +222,10 @@ impl FieldMap {
         match self {
             FieldMap::Small(pairs) => {
                 let at = pairs.iter().position(|(k, _)| k.borrow() == key)?;
-                Some(pairs.swap_remove(at).1)
+                // `remove`, not `swap_remove`: the order is the point.
+                Some(pairs.remove(at).1)
             }
-            FieldMap::Hashed(map) => map.remove(key),
+            FieldMap::Hashed(map) => map.remove_entry(key).map(|(_, v)| v),
         }
     }
 
@@ -146,7 +237,7 @@ impl FieldMap {
         match self {
             FieldMap::Small(pairs) => {
                 let at = pairs.iter().position(|(k, _)| k.borrow() == key)?;
-                Some(pairs.swap_remove(at))
+                Some(pairs.remove(at))
             }
             FieldMap::Hashed(map) => map.remove_entry(key),
         }
@@ -159,21 +250,38 @@ impl FieldMap {
     pub fn retain(&mut self, mut keep: impl FnMut(&Key, &mut Value) -> bool) {
         match self {
             FieldMap::Small(pairs) => pairs.retain_mut(|(k, v)| keep(k, v)),
-            FieldMap::Hashed(map) => map.retain(|k, v| keep(k, v)),
+            FieldMap::Hashed(map) => map.retain(keep),
         }
     }
 
     pub fn iter(&self) -> Iter<'_> {
         match self {
             FieldMap::Small(pairs) => Iter::Small(pairs.iter()),
-            FieldMap::Hashed(map) => Iter::Hashed(map.iter()),
+            FieldMap::Hashed(map) => Iter::Hashed(map.entries.iter(), map.len()),
         }
     }
 
     pub fn iter_mut(&mut self) -> IterMut<'_> {
         match self {
             FieldMap::Small(pairs) => IterMut::Small(pairs.iter_mut()),
-            FieldMap::Hashed(map) => IterMut::Hashed(map.iter_mut()),
+            FieldMap::Hashed(map) => IterMut::Hashed(map.entries.iter_mut()),
+        }
+    }
+
+    /// Remove and return the most recently inserted entry, as Python's
+    /// `dict.popitem()` does.
+    pub fn pop_last(&mut self) -> Option<(Key, Value)> {
+        match self {
+            FieldMap::Small(pairs) => pairs.pop(),
+            FieldMap::Hashed(map) => {
+                while let Some(entry) = map.entries.pop() {
+                    if let Some((k, v)) = entry {
+                        map.index.remove(&k);
+                        return Some((k, v));
+                    }
+                }
+                None
+            }
         }
     }
 
@@ -197,7 +305,8 @@ impl FieldMap {
 
 pub enum Iter<'a> {
     Small(std::slice::Iter<'a, (Key, Value)>),
-    Hashed(hash_map::Iter<'a, Key, Value>),
+    /// The entries, and how many live ones remain to yield.
+    Hashed(std::slice::Iter<'a, Option<(Key, Value)>>, usize),
 }
 
 impl<'a> Iterator for Iter<'a> {
@@ -205,20 +314,26 @@ impl<'a> Iterator for Iter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Iter::Small(it) => it.next().map(|(k, v)| (k, v)),
-            Iter::Hashed(it) => it.next(),
+            Iter::Hashed(it, left) => {
+                let found = it.find_map(|e| e.as_ref().map(|(k, v)| (k, v)));
+                if found.is_some() {
+                    *left -= 1;
+                }
+                found
+            }
         }
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
         match self {
             Iter::Small(it) => it.size_hint(),
-            Iter::Hashed(it) => it.size_hint(),
+            Iter::Hashed(_, left) => (*left, Some(*left)),
         }
     }
 }
 
 pub enum IterMut<'a> {
     Small(std::slice::IterMut<'a, (Key, Value)>),
-    Hashed(hash_map::IterMut<'a, Key, Value>),
+    Hashed(std::slice::IterMut<'a, Option<(Key, Value)>>),
 }
 
 impl<'a> Iterator for IterMut<'a> {
@@ -226,23 +341,17 @@ impl<'a> Iterator for IterMut<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             IterMut::Small(it) => it.next().map(|(k, v)| (&*k, v)),
-            IterMut::Hashed(it) => it.next(),
+            IterMut::Hashed(it) => it.find_map(|e| e.as_mut().map(|(k, v)| (&*k, v))),
         }
     }
 }
 
-pub enum IntoIter {
-    Small(std::vec::IntoIter<(Key, Value)>),
-    Hashed(hash_map::IntoIter<Key, Value>),
-}
+pub struct IntoIter(std::iter::Flatten<std::vec::IntoIter<Option<(Key, Value)>>>);
 
 impl Iterator for IntoIter {
     type Item = (Key, Value);
     fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            IntoIter::Small(it) => it.next(),
-            IntoIter::Hashed(it) => it.next(),
-        }
+        self.0.next()
     }
 }
 
@@ -250,10 +359,11 @@ impl IntoIterator for FieldMap {
     type Item = (Key, Value);
     type IntoIter = IntoIter;
     fn into_iter(self) -> IntoIter {
-        match self {
-            FieldMap::Small(pairs) => IntoIter::Small(pairs.into_iter()),
-            FieldMap::Hashed(map) => IntoIter::Hashed(map.into_iter()),
-        }
+        let entries: Vec<Option<(Key, Value)>> = match self {
+            FieldMap::Small(pairs) => pairs.into_iter().map(Some).collect(),
+            FieldMap::Hashed(map) => map.entries,
+        };
+        IntoIter(entries.into_iter().flatten())
     }
 }
 
@@ -281,13 +391,11 @@ impl Extend<(Key, Value)> for FieldMap {
     }
 }
 
+/// For tests and the occasional builder that started from a `HashMap`. Its
+/// order is arbitrary, so the result's is too.
 impl From<HashMap<Key, Value>> for FieldMap {
     fn from(map: HashMap<Key, Value>) -> Self {
-        if map.len() > SMALL {
-            FieldMap::Hashed(map)
-        } else {
-            FieldMap::Small(map.into_iter().collect())
-        }
+        map.into_iter().collect()
     }
 }
 
@@ -315,6 +423,48 @@ mod tests {
         assert!(matches!(map, FieldMap::Hashed(_)));
         assert_eq!(map.remove(&Key::Int(3)), Some(Value::Int(30)));
         assert_eq!(map.len(), 19);
+    }
+
+    #[test]
+    fn order_is_insertion_order_in_both_forms() {
+        for n in [5, 40] {
+            let mut map = FieldMap::default();
+            for i in (0..n).rev() {
+                map.insert(Key::Int(i), Value::Int(i));
+            }
+            // Re-assigning keeps a key's place; deleting and re-inserting
+            // moves it to the end.
+            map.insert(Key::Int(n - 1), Value::Int(0));
+            map.remove(&Key::Int(0));
+            map.insert(Key::Int(0), Value::Int(0));
+            let keys: Vec<i64> = map
+                .keys()
+                .map(|k| match k {
+                    Key::Int(i) => *i,
+                    _ => unreachable!(),
+                })
+                .collect();
+            let mut expected: Vec<i64> = (1..n).rev().collect();
+            expected.push(0);
+            assert_eq!(keys, expected, "n = {n}");
+            assert_eq!(map.pop_last().map(|(k, _)| k), Some(Key::Int(0)));
+            assert_eq!(map.len(), (n - 1) as usize);
+        }
+    }
+
+    #[test]
+    fn churn_does_not_grow_the_large_form() {
+        let mut map = FieldMap::default();
+        for i in 0..20 {
+            map.insert(Key::Int(i), Value::Nil);
+        }
+        for round in 0..1000 {
+            map.remove(&Key::Int(round % 20));
+            map.insert(Key::Int(round % 20), Value::Nil);
+        }
+        let FieldMap::Hashed(ordered) = &map else { panic!("should be hashed") };
+        assert!(ordered.entries.len() <= 40, "{}", ordered.entries.len());
+        assert_eq!(map.len(), 20);
     }
 
     #[test]

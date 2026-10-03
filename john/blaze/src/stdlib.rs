@@ -1819,13 +1819,12 @@ fn json_to_value(jv: &serde_json::Value) -> Value {
             let v = arr.iter().map(json_to_value).collect();
             Value::new_list(v)
         }
-        serde_json::Value::Object(obj) => {
-            let mut dict = HashMap::new();
-            for (k, v) in obj {
-                dict.insert(k.clone(), json_to_value(v));
-            }
-            crate::instructions::dict_from_strings(dict)
-        }
+        // In the document's order, which a dict keeps.
+        serde_json::Value::Object(obj) => Value::new_dict(
+            obj.iter()
+                .map(|(k, v)| (crate::instructions::Key::from(k.as_str()), json_to_value(v)))
+                .collect::<crate::instructions::FieldMap>(),
+        ),
     }
 }
 
