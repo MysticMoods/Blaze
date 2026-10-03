@@ -82,7 +82,7 @@ fn report_invalid_input(code: &str, file: &str) -> bool {
     for span in &bad {
         let (line, col, text) = line_col(code, span.start);
         eprintln!("❌ Invalid input at {}:{}:{}", file, line, col);
-        eprintln!("   unrecognized {:?}", &code[span.clone()]);
+        eprintln!("   {}", lexer::describe_invalid(&code[span.clone()]));
         if !text.trim().is_empty() {
             eprintln!("   {}", text.trim_end());
         }

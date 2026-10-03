@@ -1,0 +1,25 @@
+# Every spelling of a string literal Python has, except prefixes Blaze lacks
+# (`u`, `rb`): single and double quotes, triple quotes across lines, raw
+# strings, and string literals inside f-string holes. Checked against CPython.
+print('single', "double", 'it\'s', "say \"hi\"", 'mixed "quotes"', "it's")
+d = {"k": 1, 'n': 2}
+who = {'name': 'Ada'}
+print(f"{d['k']} {who['name']!r} {'nested':>8}|")
+print(f'{d["k"] + 1} and {"x" * 3}')
+text = """first line
+    second, indented
+third with "quotes" and 'apostrophes'"""
+print(text)
+print(len(text.splitlines()))
+doc = '''one \
+joined'''
+print(doc)
+print("""escaped \"\"\" inside""")
+print(r"\d+\s*", len(r"\n"), r'C:\path\to')
+print(f"""{len(text)} chars,
+{text.count("e")} e's""")
+print(b'bytes' == b"bytes", b'\x41')
+empty = ""
+print(len(empty), len(''), len(""""""), len(''''''))
+import regex
+print([m["text"] for m in regex.find_all(r"\d+", "a1 b22 c333")])

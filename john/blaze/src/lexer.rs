@@ -28,10 +28,7 @@ fn strip_separators(raw: &str) -> String {
 /// ambiguous (the source is already UTF-8), and makes `b"café"` mean what a
 /// reader would expect.
 fn cook_bytes(raw: &str) -> Vec<u8> {
-    let inner = raw
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(raw);
+    let inner = strip_quotes(raw);
 
     let mut out = Vec::with_capacity(inner.len());
     let mut chars = inner.chars().peekable();
@@ -48,6 +45,7 @@ fn cook_bytes(raw: &str) -> Vec<u8> {
             Some('0') => out.push(0),
             Some('\\') => out.push(b'\\'),
             Some('"') => out.push(b'"'),
+            Some('\'') => out.push(b'\''),
             Some('x') => {
                 // Exactly two hex digits, as Python requires. Anything else
                 // keeps its backslash rather than silently losing a byte, which
@@ -81,12 +79,48 @@ fn cook_bytes(raw: &str) -> Vec<u8> {
     out
 }
 
-fn cook_string(raw: &str) -> String {
-    let inner = raw
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(raw);
+/// The rest of a triple-quoted literal whose opening `delimiter` was just
+/// matched: everything up to the closing one, with escapes left for the
+/// caller. A backslash always takes the next character with it, so `\"""`
+/// does not close the string. `None` (unterminated) is a lexer error, which
+/// every caller reports with its location.
+fn triple_quoted(lex: &mut logos::Lexer<Token>, delimiter: &str) -> Option<String> {
+    let rest = lex.remainder();
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i..].starts_with(delimiter) {
+            let inner = rest[..i].to_string();
+            lex.bump(i + delimiter.len());
+            return Some(inner);
+        }
+        let step = if rest[i..].starts_with('\\') { 2 } else { 1 };
+        i += step;
+        while i < rest.len() && !rest.is_char_boundary(i) {
+            i += 1;
+        }
+    }
+    None
+}
 
+fn cook_string(raw: &str) -> String {
+    cook_inner(strip_quotes(raw))
+}
+
+/// The text between a literal's delimiters: one quote of either kind, or
+/// three. `raw` starts at the opening quote (any `f`/`b`/`r` prefix removed).
+fn strip_quotes(raw: &str) -> &str {
+    for delimiter in ["\"\"\"", "'''", "\"", "'"] {
+        if raw.len() >= 2 * delimiter.len() {
+            if let Some(inner) = raw.strip_prefix(delimiter).and_then(|s| s.strip_suffix(delimiter)) {
+                return inner;
+            }
+        }
+    }
+    raw
+}
+
+/// Resolve the escapes in a literal's contents.
+fn cook_inner(inner: &str) -> String {
     if !inner.contains('\\') {
         return inner.to_string();
     }
@@ -105,6 +139,10 @@ fn cook_string(raw: &str) -> String {
             Some('0') => out.push('\0'),
             Some('\\') => out.push('\\'),
             Some('"') => out.push('"'),
+            Some('\'') => out.push('\''),
+            // A backslash at the end of a line joins it to the next, as in
+            // Python -- what makes a long triple-quoted string wrappable.
+            Some('\n') => {}
             Some(other) => {
                 out.push('\\');
                 out.push(other);
@@ -251,17 +289,33 @@ pub enum Token {
     FloatVal(String),
 
     // Allows escaped characters inside the literal, including \" and \\.
+    // Either quote, as in Python: `'it\'s'` and `"say \"hi\""`, and so
+    // `f"{d['key']}"` -- a string inside an f-string hole. A triple quote is
+    // scanned by `triple_quoted` (a regex for it is fragile around escapes);
+    // Logos takes the longest match, so `"""` beats the empty string `""`. A
+    // raw string (`r"\d+"`) keeps every backslash, for regular expressions.
     #[regex(r#""([^"\\]|\\.)*""#, |lex| cook_string(lex.slice()))]
+    #[regex(r#"'([^'\\]|\\.)*'"#, |lex| cook_string(lex.slice()))]
+    #[token("\"\"\"", |lex| triple_quoted(lex, "\"\"\"").map(|t| cook_inner(&t)))]
+    #[token("'''", |lex| triple_quoted(lex, "'''").map(|t| cook_inner(&t)))]
+    #[regex(r#"[rR]"([^"\\]|\\.)*""#, |lex| strip_quotes(&lex.slice()[1..]).to_string())]
+    #[regex(r#"[rR]'([^'\\]|\\.)*'"#, |lex| strip_quotes(&lex.slice()[1..]).to_string())]
+    #[token("r\"\"\"", |lex| triple_quoted(lex, "\"\"\""))]
+    #[token("r'''", |lex| triple_quoted(lex, "'''"))]
     StringVal(String),
 
     // Interpolated string: f"total is {a + b}". Escapes are resolved here, but
     // the `{...}` holes are left intact for the parser to split and re-parse.
     #[regex(r#"f"([^"\\]|\\.)*""#, |lex| cook_string(&lex.slice()[1..]))]
+    #[regex(r#"f'([^'\\]|\\.)*'"#, |lex| cook_string(&lex.slice()[1..]))]
+    #[token("f\"\"\"", |lex| triple_quoted(lex, "\"\"\"").map(|t| cook_inner(&t)))]
+    #[token("f'''", |lex| triple_quoted(lex, "'''").map(|t| cook_inner(&t)))]
     FStringVal(String),
 
     // Byte string: b"PNG\x89". Logos prefers the longest match, so this wins
     // over an identifier `b` followed by a string.
     #[regex(r#"b"([^"\\]|\\.)*""#, |lex| cook_bytes(&lex.slice()[1..]))]
+    #[regex(r#"b'([^'\\]|\\.)*'"#, |lex| cook_bytes(&lex.slice()[1..]))]
     BytesVal(Vec<u8>),
 
     // Skip whitespace and comments.
@@ -273,6 +327,18 @@ pub enum Token {
     #[regex(r"[ \t\r\n\f]+", logos::skip)]
     #[regex(r"#[^\n]*", logos::skip)]
     Error,
+}
+
+/// What to call an invalid span in a message. A literal that never closes
+/// lexes as an error at its opening quote, and "unrecognized `\"\"\"`" would
+/// not say what is actually wrong.
+pub fn describe_invalid(text: &str) -> String {
+    let unprefixed = text.trim_start_matches(['f', 'b', 'r', 'R']);
+    if unprefixed.starts_with('"') || unprefixed.starts_with('\'') {
+        "unterminated string literal".to_string()
+    } else {
+        format!("unrecognized {:?}", text)
+    }
 }
 
 /// Byte ranges of `code` that are not any token: a stray `$` or backtick, an

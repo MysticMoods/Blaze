@@ -421,12 +421,14 @@ evaluated once.
 Integer literals accept `0xff`, `0b1010`, `0o17`, and `_` separators; floats accept
 exponents (`1.5e3`, `1e-2`). `assert cond, "message"` and `del d["k"]` are statements.
 
-Strings support escapes (`\n`, `\t`, `\"`, `\\`) and interpolation with `f"..."`;
-inside a hole any expression is allowed, and `{{`/`}}` are literal braces. A hole
-takes Python's conversions and format specs — `{x!r}`, `{price:>10,.2f}`,
+Strings are written as in Python: `"..."` or `'...'`, `"""..."""` or `'''...'''`
+across lines, `r"\d+"` raw (every backslash kept), and `b"..."` for bytes. They
+support escapes (`\n`, `\t`, `\"`, `\'`, `\\`, and a backslash ending a line
+joins it to the next) and interpolation with `f"..."`; inside a hole any
+expression is allowed — `f"{d['key']}"` — and `{{`/`}}` are literal braces. A
+hole takes Python's conversions and format specs — `{x!r}`, `{price:>10,.2f}`,
 `{n:#x}`, `{name:{width}}` — and `format(value, spec)` is the same thing as a
-function. Strings are double-quoted and on one line, so a string literal cannot
-appear inside a hole; bind it to a name first.
+function.
 
 Closures capture by reference, so `nonlocal` (like `global`) is needed to rebind an
 enclosing variable rather than shadow it.

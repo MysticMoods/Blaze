@@ -3089,11 +3089,11 @@ impl VM {
             let line = code[..bad.start].matches('\n').count() + 1;
             let column = bad.start - code[..bad.start].rfind('\n').map(|i| i + 1).unwrap_or(0) + 1;
             return Err(format!(
-                "Syntax error in module {} at line {}, column {}: unrecognized {:?}",
+                "Syntax error in module {} at line {}, column {}: {}",
                 name,
                 line,
                 column,
-                &code[bad.clone()]
+                crate::lexer::describe_invalid(&code[bad.clone()])
             ));
         }
         let lex = crate::lexer::Token::lexer(code);

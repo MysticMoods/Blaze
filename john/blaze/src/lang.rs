@@ -757,7 +757,10 @@ fn check(source: &str) -> Vec<Diagnostic> {
         return invalid
             .into_iter()
             .map(|span| Diagnostic {
-                message: format!("unrecognized input {:?}", &source[span.clone()]),
+                message: match crate::lexer::describe_invalid(&source[span.clone()]) {
+                    d if d.starts_with("unrecognized ") => format!("unrecognized input {}", &d["unrecognized ".len()..]),
+                    d => d,
+                },
                 span,
                 severity: "error",
             })
@@ -850,6 +853,26 @@ impl CompletionItem {
 }
 
 fn is_inside_comment_or_string(source: &str, offset: usize) -> bool {
+    // A complete literal is found by the lexer, so a cursor on the second
+    // line of a triple-quoted string counts. Inside an f-string, a hole left
+    // open before the cursor is code, and completes.
+    use logos::Logos;
+    for (token, span) in crate::lexer::Token::lexer(source).spanned() {
+        if span.start >= offset {
+            break;
+        }
+        if offset < span.end {
+            return match token {
+                Ok(crate::lexer::Token::StringVal(_)) | Ok(crate::lexer::Token::BytesVal(_)) => true,
+                Ok(crate::lexer::Token::FStringVal(_)) => {
+                    let before = &source[span.start..offset];
+                    before.matches('{').count() <= before.matches('}').count()
+                }
+                _ => false,
+            };
+        }
+    }
+    // A literal still being typed is not a token yet; judge by its line.
     let line_start = source[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_before = &source[line_start..offset];
 
@@ -1711,6 +1734,16 @@ print(shapes.area(2), area(3), Square(), shapes.UNIT, shapes.missing, collection
         let found = summary("x = 1\nif true {\n    y = \"s\" // 2\n}\n");
         assert_eq!(found.len(), 1, "{:?}", found);
         assert_eq!((found[0].0, found[0].1, found[0].2), (2, 4, "warning"));
+    }
+
+    #[test]
+    fn no_completions_inside_any_string_literal() {
+        let source = "total = 1\nnote = \"\"\"first line\nsecond to\"\"\"\nmsg = f'{to'\n";
+        let inside_triple = source.find("second to").unwrap() + "second to".len();
+        assert!(completions(source, inside_triple, None).is_empty());
+        // An open hole in an f-string is code, so it completes.
+        let in_hole = source.find("{to").unwrap() + "{to".len();
+        assert!(completions(source, in_hole, None).iter().any(|c| c.label == "total"));
     }
 
     #[test]

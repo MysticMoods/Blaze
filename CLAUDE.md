@@ -691,6 +691,13 @@ equal nor is one less than the other, and an `Ordering` has no way to say so —
 
 ### Value representation
 
+**String literals take every Python spelling Blaze has a use for**: either
+quote, triple quotes (scanned by `lexer::triple_quoted`, since a regex for them
+is fragile around escapes — Logos takes the longest match, so `"""` beats the
+empty string `""`), and `r` raw strings, which skip `cook_inner` entirely. An
+unclosed literal is reported as "unterminated string literal"
+(`lexer::describe_invalid`), not as an unrecognized quote.
+
 `Value::Str` holds the **cooked** string — no surrounding quotes. `cook_string` in
 [lexer.rs](john/blaze/src/lexer.rs) is the single place delimiters are stripped and
 escapes (`\n`, `\t`, `\r`, `\0`, `\\`, `\"`) are resolved; an unrecognized escape keeps
@@ -1705,10 +1712,12 @@ Four things about it are not obvious:
    ever cover one. `color_spans` marks the bytes every token claimed and treats
    any unclaimed `#` as a comment to end of line — which is also what keeps the
    `#` inside a string uncoloured.
-3. **Typing repaints one line; a paste repaints everything.** No Blaze token
-   spans a newline (strings are single-line, `#` stops at one), so a keystroke
-   only invalidates its own line. The buffer's length delta decides: more than
-   two characters is a paste or a block delete, and repaints the file.
+3. **Typing repaints one line; a paste repaints everything.** Outside a
+   triple-quoted string no token spans a newline (`#` stops at one), so a
+   keystroke only invalidates its own line. The buffer's length delta decides:
+   more than two characters is a paste or a block delete, and repaints the
+   file. A file containing `"""` or `'''` repaints whole on every keystroke,
+   since opening or closing one recolours every line after it.
 4. **A run happens on a worker thread**, posting back through an `nwg::Notice`
    with its `Child` parked in a mutex so *Stop* can kill it. It used to call
    `Command::output()` on the UI thread, so a script with an infinite loop froze

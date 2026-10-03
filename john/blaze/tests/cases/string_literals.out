@@ -1,0 +1,15 @@
+single double it's say "hi" mixed "quotes" it's
+1 "Ada"   nested|
+2 and xxx
+first line
+    second, indented
+third with "quotes" and 'apostrophes'
+3
+one joined
+escaped """ inside
+\d+\s* 2 C:\path\to
+69 chars,
+6 e's
+true b"A"
+0 0 0 0
+["1", "22", "333"]

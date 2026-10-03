@@ -42,19 +42,20 @@ fn int_literal(text: &str) -> Expr {
 fn split_hole(source: &str) -> (&str, Option<&str>, Option<&str>) {
     let bytes = source.as_bytes();
     let mut depth = 0i32;
-    let mut in_string = false;
+    // The quote that opened the string being skipped, if any.
+    let mut in_string: Option<u8> = None;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
-        if in_string {
+        if let Some(quote) = in_string {
             match b {
                 b'\\' => i += 1,
-                b'"' => in_string = false,
+                _ if b == quote => in_string = None,
                 _ => {}
             }
         } else {
             match b {
-                b'"' => in_string = true,
+                b'"' | b'\'' => in_string = Some(b),
                 b'(' | b'[' | b'{' => depth += 1,
                 b')' | b']' | b'}' => depth -= 1,
                 b'!' if depth == 0 && bytes.get(i + 1) != Some(&b'=') => {

@@ -28,15 +28,15 @@
       "patterns": [
         {
           "name": "keyword.control.blaze",
-          "match": "\\b(if|elif|else|while|for|in|return|try|catch)\\b"
+          "match": "\\b(if|elif|else|while|for|in|return|try|catch|finally|throw|break|continue|match|case|with|as|yield|await|async|assert|del|global|nonlocal|from|and|or|not|is)\\b"
         },
         {
           "name": "keyword.declaration.blaze",
-          "match": "\\b(def|class|import|extends|new)\\b"
+          "match": "\\b(def|class|import|extends|new|lambda|super)\\b"
         },
         {
           "name": "constant.language.blaze",
-          "match": "\\b(true|false)\\b"
+          "match": "\\b(true|false|nil)\\b"
         },
         {
           "name": "keyword.operator.logical.blaze",
@@ -49,13 +49,70 @@
       ]
     },
     "strings": {
-      "name": "string.quoted.double.blaze",
-      "begin": "\"",
-      "end": "\"",
       "patterns": [
         {
-          "name": "constant.character.escape.blaze",
-          "match": "\\\\."
+          "name": "string.quoted.triple.blaze",
+          "begin": "(?i:[fb])?\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.blaze",
+              "match": "\\\\(.|\\n)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.blaze",
+          "begin": "(?i:[fb])?'''",
+          "end": "'''",
+          "patterns": [
+            {
+              "name": "constant.character.escape.blaze",
+              "match": "\\\\(.|\\n)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.raw.blaze",
+          "begin": "(?i:r)\"\"\"",
+          "end": "\"\"\""
+        },
+        {
+          "name": "string.quoted.raw.blaze",
+          "begin": "(?i:r)'''",
+          "end": "'''"
+        },
+        {
+          "name": "string.quoted.raw.blaze",
+          "begin": "(?i:r)\"",
+          "end": "\""
+        },
+        {
+          "name": "string.quoted.raw.blaze",
+          "begin": "(?i:r)'",
+          "end": "'"
+        },
+        {
+          "name": "string.quoted.double.blaze",
+          "begin": "(?i:[fb])?\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.blaze",
+              "match": "\\\\(.|\\n)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.blaze",
+          "begin": "(?i:[fb])?'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.blaze",
+              "match": "\\\\(.|\\n)"
+            }
+          ]
         }
       ]
     },

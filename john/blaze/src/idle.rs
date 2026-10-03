@@ -444,8 +444,9 @@ impl Ui {
         self.last_len.set(text.len());
     }
 
-    /// Repaint only the line holding the caret. Correct because no Blaze token
-    /// spans a line break: strings are single-line and `#` runs to the newline.
+    /// Repaint only the line holding the caret. Correct only while no token
+    /// spans a line break, which a triple-quoted string does -- so
+    /// `on_text_changed` repaints everything in a file that has one.
     fn repaint_caret_line(&self) {
         let text = self.text();
         let map = utf16_map(&text);
@@ -954,10 +955,13 @@ impl Ui {
         if self.indent_pending.replace(false) {
             self.auto_indent();
         }
-        let length = self.text().len();
+        let text = self.text();
         // A keystroke touches one line; a paste or a block delete can touch any
         // number, and repainting only the caret's line would leave the rest stale.
-        if length.abs_diff(self.last_len.get()) > 2 {
+        // So can typing in a file with a triple-quoted string: opening or
+        // closing one recolours every line after it.
+        let multiline = text.contains("\"\"\"") || text.contains("'''");
+        if multiline || text.len().abs_diff(self.last_len.get()) > 2 {
             self.repaint_all();
         } else {
             self.repaint_caret_line();
