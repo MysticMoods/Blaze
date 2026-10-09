@@ -1,0 +1,7 @@
+true true
+["Apple", "banana", "cherry"]
+["a", "b"] X
+[3, 4] 1
+{"a": 1, "b": 2} {"x": 2, "y": 3}
+255 5 -127 35
+true false

@@ -1,0 +1,18 @@
+# printf-style formatting with `%`, rendered by the same engine as f-strings.
+# Checked line for line against a CPython twin.
+print("%s is %d years" % ("Ada", 36))
+print("%5d|%-5d|%05d|%+d|% d" % (42, 42, 42, 42, 42))
+print("%.2f|%8.3f|%-8.1f|%e|%g" % (3.14159, 2.5, 1.25, 12345.678, 0.0001))
+print("%x %X %#x %o %#o" % (255, 255, 255, 8, 8))
+print("%r %s %c %c" % ("text", [1, 2], 65, "z"))
+print("%10s|%-10s|%.3s" % ("right", "left", "truncate"))
+print("100%% sure, %s" % "really")
+print("%(name)s has %(count)d items" % {"name": "cart", "count": 3})
+print("%d" % 7.9, "%s" % (1,), "%s" % nil)
+for bad in [("%d %d", (1,)), ("%d", (1, 2))] {
+    try {
+        print(bad[0] % bad[1])
+    } catch e (TypeError) {
+        print("TypeError:", e.message)
+    }
+}

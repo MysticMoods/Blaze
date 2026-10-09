@@ -609,7 +609,7 @@ fn build_classes(program: &Program, base: &Env) -> HashMap<String, ClassInfo> {
 
         // Class-level `name = <constant>`.
         for field in &class.fields {
-            if let StatementNode::Assignment { names, types, values } = &field.node {
+            if let StatementNode::Assignment { names, types, values, .. } = &field.node {
                 for ((name, declared), value) in names.iter().zip(types).zip(values) {
                     let ty = match declared {
                         Some(t) => t.clone(),
@@ -771,7 +771,7 @@ fn collect_assigned_fields(
             }
             // A local binding inside the body can feed the next `self.x = local`,
             // so ordinary assignments are tracked too.
-            StatementNode::Assignment { names, types, values } if names.len() == values.len() => {
+            StatementNode::Assignment { names, types, values, .. } if names.len() == values.len() => {
                 for ((name, declared), value) in names.iter().zip(types).zip(values) {
                     let ty = match declared {
                         Some(t) => t.clone(),
@@ -1012,12 +1012,17 @@ fn check_body(statements: &[Statement], env: &mut Env, out: &mut Vec<Warning>) {
 
 fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
     match &stmt.node {
-        StatementNode::Assignment { names, types, values } => {
+        StatementNode::Assignment { names, types, values, star } => {
             // Destructuring spreads one value over several names; element types
-            // are not tracked through it yet.
+            // are not tracked through it yet. A starred name is always a list.
             if names.len() != values.len() {
-                for name in names {
-                    env.set(name, BlazeType::Any);
+                for (i, name) in names.iter().enumerate() {
+                    let ty = if *star == Some(i) {
+                        BlazeType::List(Box::new(BlazeType::Any))
+                    } else {
+                        BlazeType::Any
+                    };
+                    env.set(name, ty);
                 }
                 for value in values {
                     infer(value, env, out);
@@ -2006,6 +2011,8 @@ fn binary_result(
             T::Int => T::Float,
             other => other,
         },
+        // `"%s" % x`: printf-style formatting, always a string.
+        Mod if matches!(l, T::Str) => T::Str,
         Sub | Mul | FloorDiv | Mod | Pow => numeric(out),
         // `|`, `&`, and `^` are the set algebra when either side is a set. The
         // shifts are integer-only whatever the operands.

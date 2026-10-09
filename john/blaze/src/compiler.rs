@@ -1002,7 +1002,7 @@ pub fn compile_statement_in(
 ) {
     let span = stmt.span.clone();
     match stmt.node {
-        StatementNode::Assignment { names, values, .. } => {
+        StatementNode::Assignment { names, values, star, .. } => {
             // Evaluate every right-hand side before storing any target, so that
             // `a, b = b, a` swaps rather than clobbering. Targets are then stored
             // in reverse, because the last value evaluated is on top of the stack.
@@ -1011,7 +1011,10 @@ pub fn compile_statement_in(
             }
             // `a, b = xs` — one value feeding several targets. Unpack spreads it
             // into the same stack layout the multi-value form produces.
-            if names.len() > 1 && values.len() == 1 {
+            if let Some(at) = star {
+                program.push(Instruction::UnpackStar { before: at, after: names.len() - at - 1 });
+                spans.push(span.clone());
+            } else if names.len() > 1 && values.len() == 1 {
                 program.push(Instruction::Unpack(names.len()));
                 spans.push(span.clone());
             }

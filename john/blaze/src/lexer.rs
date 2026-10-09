@@ -176,9 +176,15 @@ pub enum Token {
     // The unit value. `Value::Nil` has always existed -- every function returns
     // something -- but until now there was no way to *write* one, so tests had to
     // obtain nil from a function that fell off its end.
-    #[token("nil")] KwNil,
-    #[token("true")] KwTrue,
-    #[token("false")] KwFalse,
+    // Python's capitalised spellings are accepted for the three constants, so
+    // pasted code runs: they lex to the very same tokens, and so are literals
+    // everywhere a lowercase one is (patterns, narrowing, constants).
+    #[token("nil")]
+    #[token("None")] KwNil,
+    #[token("true")]
+    #[token("True")] KwTrue,
+    #[token("false")]
+    #[token("False")] KwFalse,
     #[token("and")] KwAnd,
     #[token("or")] KwOr,
     #[token("not")] KwNot,

@@ -2,6 +2,6 @@ caught: List index 99 out of range (length 3)
 still running
 caught: Key not found: "missing"
 caught: Cannot apply '+' to 1 and "text"
-caught: Cannot convert "not-a-number" to int
+caught: invalid literal for int() with base 10: "not-a-number"
 caught from callee
 done

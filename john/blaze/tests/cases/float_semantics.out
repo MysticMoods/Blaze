@@ -34,7 +34,7 @@ x / 0 -> TypeError Cannot apply '/' to "x" and 0
 [1] / 0.0 -> TypeError Cannot apply '/' to [1] and 0.0
 x // 0 -> TypeError Cannot apply '//' to "x" and 0
 [1] // 0.0 -> TypeError Cannot apply '//' to [1] and 0.0
-x % 0 -> TypeError Cannot apply '%' to "x" and 0
+x % 0 -> TypeError not all arguments converted during string formatting
 [1] % 0.0 -> TypeError Cannot apply '%' to [1] and 0.0
 caught as ZeroDivisionError
 caught as TypeError

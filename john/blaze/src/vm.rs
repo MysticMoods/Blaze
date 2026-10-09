@@ -310,6 +310,16 @@ impl VM {
         }));
 
         globals.insert("int".to_string(), Value::NativeFunction(|args| {
+            // `int("ff", 16)`, `int("0b101", 0)`: a string in a given base.
+            if let (Some(Value::Str(text)), Some(base)) = (args.first(), args.get(1)) {
+                let base = match base {
+                    Value::Int(b) if *b == 0 || (2..=36).contains(b) => *b as u32,
+                    _ => return Err("int() base must be >= 2 and <= 36, or 0".to_string()),
+                };
+                return parse_int_in_base(text, base).map(Value::integer).ok_or_else(|| {
+                    format!("invalid literal for int() with base {}: {:?}", base, text)
+                });
+            }
             match args.first().ok_or("int() requires 1 argument")? {
                 Value::Int(n) => Ok(Value::Int(*n)),
                 Value::BigInt(n) => Ok(Value::BigInt(n.clone())),
@@ -335,7 +345,7 @@ impl VM {
                         Err(_) => text
                             .parse::<num_bigint::BigInt>()
                             .map(Value::integer)
-                            .map_err(|_| format!("Cannot convert {:?} to int", s)),
+                            .map_err(|_| format!("invalid literal for int() with base 10: {:?}", s)),
                     }
                 }
                 other => Err(format!("Cannot convert {:?} to int", other)),
@@ -693,6 +703,153 @@ impl VM {
         self.run_until(0)
     }
 
+    /// `template % values`, Python's printf-style formatting. Each conversion
+    /// is translated into the format-spec mini-language and rendered by the
+    /// same engine as f-strings and `format()`, so the three cannot drift.
+    ///
+    /// `values` is a tuple of arguments, a dict for `%(name)s`, or a single
+    /// value; `%%` is a literal percent sign. Too few or too many arguments
+    /// are a `TypeError`, with CPython's wording.
+    fn percent_format(&mut self, template: &str, values: Value) -> Result<String, String> {
+        let mapping = match &values {
+            Value::Dict(d) => Some(Rc::clone(d)),
+            _ => None,
+        };
+        let mut positional = match values {
+            Value::Tuple(items) => items,
+            other => vec![other],
+        }
+        .into_iter();
+        let type_error = |vm: &mut VM, message: &str| {
+            vm.pending_error = Some(typed_error("TypeError", message));
+            message.to_string()
+        };
+
+        let mut out = String::new();
+        let mut chars = template.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                out.push(c);
+                continue;
+            }
+            if chars.peek() == Some(&'%') {
+                chars.next();
+                out.push('%');
+                continue;
+            }
+            // %(name)
+            let mut key = None;
+            if chars.peek() == Some(&'(') {
+                chars.next();
+                let name: String = chars.by_ref().take_while(|&c| c != ')').collect();
+                key = Some(name);
+            }
+            let mut flags = String::new();
+            while let Some(&f) = chars.peek() {
+                if "-+ #0".contains(f) {
+                    flags.push(f);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let mut width = String::new();
+            while let Some(&d) = chars.peek().filter(|d| d.is_ascii_digit()) {
+                width.push(d);
+                chars.next();
+            }
+            let mut precision = None;
+            if chars.peek() == Some(&'.') {
+                chars.next();
+                let mut p = String::new();
+                while let Some(&d) = chars.peek().filter(|d| d.is_ascii_digit()) {
+                    p.push(d);
+                    chars.next();
+                }
+                precision = Some(p);
+            }
+            let Some(kind) = chars.next() else {
+                return Err(type_error(self, "incomplete format"));
+            };
+
+            let value = match &key {
+                Some(name) => {
+                    let Some(map) = &mapping else {
+                        return Err(type_error(self, "format requires a mapping"));
+                    };
+                    let found = map.borrow().get(&Key::from(name.as_str())).cloned();
+                    found.ok_or_else(|| format!("Key not found: {:?}", name))?
+                }
+                None => match positional.next() {
+                    Some(v) => v,
+                    None => {
+                        return Err(type_error(self, "not enough arguments for format string"))
+                    }
+                },
+            };
+
+            // The spec: [fill-and-align][sign][#][0][width][.precision][type].
+            let numeric = !matches!(kind, 's' | 'r' | 'a' | 'c');
+            let mut spec = String::new();
+            if flags.contains('-') {
+                spec.push('<');
+            }
+            if numeric {
+                if flags.contains('+') {
+                    spec.push('+');
+                } else if flags.contains(' ') {
+                    spec.push(' ');
+                }
+                if flags.contains('#') {
+                    spec.push('#');
+                }
+                if flags.contains('0') && !flags.contains('-') {
+                    spec.push('0');
+                }
+            } else if !flags.contains('-') && !width.is_empty() {
+                // Text is right-aligned by `%`, left by format specs.
+                spec.push('>');
+            }
+            spec.push_str(&width);
+            if let Some(p) = &precision {
+                spec.push('.');
+                spec.push_str(if p.is_empty() { "0" } else { p });
+            }
+            let (value, kind) = match kind {
+                's' => (Value::Str(self.render(&value, false)?), None),
+                'r' | 'a' => (Value::Str(self.render(&value, true)?), None),
+                // `%d` truncates a float, as in Python.
+                'd' | 'i' | 'u' => {
+                    let as_int = match value {
+                        Value::Float(f) if f.is_finite() => {
+                            use num_traits::FromPrimitive;
+                            Value::integer(BigInt::from_f64(f.trunc()).unwrap_or_default())
+                        }
+                        other => other,
+                    };
+                    (as_int, Some('d'))
+                }
+                // `%c` takes a one-character string as itself.
+                'c' if matches!(value, Value::Str(_)) => (value, None),
+                'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'x' | 'X' | 'o' | 'c' => (value, Some(kind)),
+                other => {
+                    let message = format!("unsupported format character '{}'", other);
+                    self.pending_error = Some(typed_error("ValueError", &message));
+                    return Err(message);
+                }
+            };
+            if let Some(kind) = kind {
+                spec.push(kind);
+            }
+            let text = self.render(&value, false)?;
+            out.push_str(&crate::format_spec::format_value_with(&value, &spec, &text)?);
+        }
+        if mapping.is_none() && positional.next().is_some() {
+            return Err(type_error(self, "not all arguments converted during string formatting"));
+        }
+        Ok(out)
+    }
+
     /// `obj.prop = value`: a property's setter if it has one, otherwise the
     /// field. The whole of `SetProperty`, shared with `setattr`.
     pub(crate) fn set_attribute(&mut self, obj: Value, prop: &String, value: Value) -> Result<(), String> {
@@ -910,6 +1067,31 @@ impl VM {
                     prop,
                     type_name(&obj)
                 ))
+            }
+            // `str.lower`, `list.append`, `dict.get`: a type's method,
+            // unbound -- the implementation every method already has as a
+            // free function taking its receiver first. So
+            // `sorted(words, key=str.lower)` works, as in Python.
+            Value::NativeVm(def, None)
+                if matches!(def.name, "str" | "list" | "tuple" | "set" | "dict") =>
+            {
+                let sample = match def.name {
+                    "str" => Value::Str(String::new()),
+                    "list" => Value::new_list(Vec::new()),
+                    "tuple" => Value::Tuple(Vec::new()),
+                    "set" => Value::new_set(Vec::new())?,
+                    _ => Value::new_dict(crate::instructions::FieldMap::default()),
+                };
+                if let Some(method) = crate::callbacks::method_for(&sample, prop) {
+                    self.stack.push(Value::NativeVm(method, None));
+                } else if let Some((_, implementation)) = crate::builtins::method_for(&sample, prop) {
+                    self.stack.push(Value::NativeFunction(implementation));
+                } else {
+                    return Err(format!(
+                        "No property '{}': type object '{}' has no attribute '{}'",
+                        prop, def.name, prop
+                    ));
+                }
             }
             other => return Err(format!(
                 "Cannot read property '{}' of {:?}", prop, other
@@ -1277,6 +1459,12 @@ impl VM {
                                 self.dispatch_dunder(&a, "__mod__", || vec![b.clone()], pc)?
                             {
                                 pc = start;
+                                return Ok(());
+                            }
+                            // `"%s is %d" % (name, n)`: printf-style formatting.
+                            if let Value::Str(template) = &a {
+                                let text = self.percent_format(template, b)?;
+                                self.stack.push(Value::Str(text));
                                 return Ok(());
                             }
                             let res = mod_values(a, b)?;
@@ -2621,6 +2809,37 @@ impl VM {
                             for item in items {
                                 self.stack.push(item);
                             }
+                        }
+                        Instruction::UnpackStar { before, after } => {
+                            let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let mut items = match self.iterable_to_vec(&value) {
+                                Ok(items) => items,
+                                Err(e) if e.contains("is not iterable") => {
+                                    let message = format!(
+                                        "cannot unpack non-iterable {} object",
+                                        type_name(&value)
+                                    );
+                                    self.pending_error = Some(typed_error("TypeError", &message));
+                                    return Err(message);
+                                }
+                                Err(e) => return Err(e),
+                            };
+                            if items.len() < before + after {
+                                let message = format!(
+                                    "not enough values to unpack (expected at least {}, got {})",
+                                    before + after,
+                                    items.len()
+                                );
+                                self.pending_error = Some(typed_error("ValueError", &message));
+                                return Err(message);
+                            }
+                            // In order -- head, the starred list, tail -- so the
+                            // reverse-order stores that follow bind left to right.
+                            let tail = items.split_off(items.len() - after);
+                            let middle = items.split_off(before);
+                            self.stack.extend(items);
+                            self.stack.push(Value::new_list(middle));
+                            self.stack.extend(tail);
                         }
                         Instruction::Slice => {
                             let step_val = self.stack.pop().ok_or("Stack underflow")?;
@@ -5672,6 +5891,9 @@ pub(crate) fn make_error_value(message: &str) -> Value {
         "AttributeError"
     } else if message.starts_with("Var ") || message.contains("not found") {
         "NameError"
+    } else if message.starts_with("invalid literal for ") {
+        // `int("abc")`, as in Python.
+        "ValueError"
     } else if message.contains("is not callable")
         || message.contains("is not iterable")
         || message.contains("unhashable type")
@@ -5848,6 +6070,36 @@ fn int_floor_div(x: i64, y: i64) -> Result<Option<i64>, String> {
 }
 
 /// Modulo matching Python: the result takes the sign of the divisor.
+/// `text` as an integer in `base` (2-36), or with `base` 0, in the base its
+/// `0x`/`0o`/`0b` prefix names -- Python's `int(text, base)`. A prefix that
+/// matches the base is allowed, as are surrounding spaces, a sign, and `_`
+/// between digits.
+fn parse_int_in_base(text: &str, base: u32) -> Option<BigInt> {
+    let text = text.trim();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let lower = digits.to_ascii_lowercase();
+    let prefixed = |p: &str| lower.starts_with(p);
+    let (base, digits) = match base {
+        0 if prefixed("0x") => (16, &digits[2..]),
+        0 if prefixed("0o") => (8, &digits[2..]),
+        0 if prefixed("0b") => (2, &digits[2..]),
+        0 => (10, digits),
+        16 if prefixed("0x") => (16, &digits[2..]),
+        8 if prefixed("0o") => (8, &digits[2..]),
+        2 if prefixed("0b") => (2, &digits[2..]),
+        b => (b, digits),
+    };
+    let digits = digits.strip_prefix('_').unwrap_or(digits);
+    if digits.is_empty() || digits.starts_with('_') || digits.ends_with('_') || digits.contains("__") {
+        return None;
+    }
+    let value = BigInt::parse_bytes(digits.replace('_', "").as_bytes(), base)?;
+    Some(if negative { -value } else { value })
+}
+
 /// An integer operand of `/`: an `Int`, a `BigInt`, or a `Bool` (a bool is a
 /// number). `None` for anything else, which takes the general path.
 fn exact_integer(v: &Value) -> Option<BigInt> {

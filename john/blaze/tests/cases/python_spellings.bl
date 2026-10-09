@@ -1,0 +1,10 @@
+# Python spellings that pasted code relies on: True/False/None, `;`,
+# unbound methods (`str.lower`), dict(**kw), int(s, base), and a tuple of
+# affixes for startswith/endswith. Checked against a CPython twin.
+flags = [True, False, None]; print(flags[0] and not flags[1], flags[2] is None)
+print(sorted(["banana", "Apple", "cherry"], key=str.lower))
+print(list(map(str.strip, [" a ", "b "])), str.upper("x"))
+xs = [3]; list.append(xs, 4); print(xs, dict.get({"k": 1}, "k"))
+print(dict(a=1, b=2), dict([("x", 1)], x=2, y=3))
+print(int("ff", 16), int("0b101", 0), int("-7f", 16), int("z", 36))
+print("report.csv".endswith((".csv", ".tsv")), "x.txt".endswith((".csv", ".tsv")))

@@ -703,6 +703,7 @@ fn run_repl() {
                     names: vec![REPL_VALUE.to_string()],
                     types: vec![None],
                     values: vec![value],
+                    star: None,
                 };
             }
         }

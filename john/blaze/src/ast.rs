@@ -466,7 +466,9 @@ pub enum StatementNode {
         names: Vec<String>,
         types: Vec<Option<BlazeType>>,
         values: Vec<Expr>,
-        
+        /// `first, *rest = xs`: the position of the starred name, which
+        /// collects whatever the others leave, as a list.
+        star: Option<usize>,
     },
     // obj.prop = 5
     SetProperty {

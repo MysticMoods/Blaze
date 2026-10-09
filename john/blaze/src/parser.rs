@@ -252,6 +252,7 @@ pub(crate) fn destructure(
             types: vec![None; names.len()],
             names,
             values: vec![Expr::Variable(source)],
+            star: None,
         },
         span: span.clone(),
     }];
@@ -561,10 +562,10 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                     .delimited_by(just(Token::LeftBracket), just(Token::RightBracket)),
                 arg_list.clone().map(|(args, kw)| Postfix::Call(args, kw)),
                 just(Token::Dot)
-                    .ignore_then(property_name.clone())
+                    .ignore_then(property_name)
                     .map(Postfix::Property),
                 just(Token::QuestionDot)
-                    .ignore_then(property_name.clone())
+                    .ignore_then(property_name)
                     .map(Postfix::OptionalProperty),
             )).repeated()
         ).map_with_span(|(atom, postfixes), span: std::ops::Range<usize>| {
@@ -922,7 +923,12 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .map(|(module, names)| StatementNode::ImportFrom { module, names });
 
         // x (int) = 10
-        let assignment = select! { Token::Identifier(s) => s }.separated_by(just(Token::Comma)).at_least(1)
+        // A target is a name, or -- once -- `*name`, which collects the rest.
+        let target = just(Token::Multiply)
+            .or_not()
+            .then(select! { Token::Identifier(s) => s })
+            .map(|(star, name)| (star.is_some(), name));
+        let assignment = target.separated_by(just(Token::Comma)).at_least(1)
             // Two annotation forms: the original `x (int)` and the Python-style
             // `x: int`. Both produce the same list of types.
             .then(
@@ -937,7 +943,27 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             )
             .then_ignore(just(Token::Assign))
             .then(expr.clone().separated_by(just(Token::Comma)).at_least(1))
-            .try_map(|((names, types_opt), values), span| {
+            .try_map(|((targets, types_opt), mut values): ((Vec<(bool, String)>, _), Vec<Expr>), span| {
+                let stars: Vec<usize> =
+                    targets.iter().enumerate().filter(|(_, (s, _))| *s).map(|(i, _)| i).collect();
+                let names: Vec<String> = targets.into_iter().map(|(_, n)| n).collect();
+                let star = match stars.as_slice() {
+                    [] => None,
+                    [at] if names.len() >= 2 => Some(*at),
+                    [_] => {
+                        return Err(Simple::custom(
+                            span,
+                            "a starred target must be beside other targets: `first, *rest = xs`",
+                        ))
+                    }
+                    _ => {
+                        return Err(Simple::custom(span, "only one target may be starred"))
+                    }
+                };
+                // `a, *b = 1, 2, 3` packs the right side first, as Python does.
+                if star.is_some() && values.len() > 1 {
+                    values = vec![Expr::Tuple(values)];
+                }
                 // One value for several targets is destructuring (`a, b = xs`);
                 // the sequence's length is only knowable at runtime. Any other
                 // mismatch is a real arity error.
@@ -959,7 +985,7 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                     }
                     None => vec![None; names.len()],
                 };
-                Ok(StatementNode::Assignment { names, types, values })
+                Ok(StatementNode::Assignment { names, types, values, star })
             });
 
         // x += 1, obj.prop *= 2, d["k"] -= 3.
@@ -1663,6 +1689,7 @@ pub fn decorator_rebind(f: &FunctionDef) -> Option<Statement> {
             names: vec![f.name.clone()],
             types: vec![None],
             values: vec![value],
+            star: None,
         },
         // The decorated definition, so a problem in a decorator is placed there.
         span: f.span.clone(),

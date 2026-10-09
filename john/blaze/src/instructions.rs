@@ -775,13 +775,30 @@ impl NativeVmDef {
         // Keyword arguments were pushed last, so they occupy the tail of `args`.
         let split = args.len() - names.len();
         let supplied: Vec<Value> = args.split_off(split);
+        // A trailing `**name` collects the keywords no parameter claims, as
+        // `def f(**kw)` does: `dict(a=1, b=2)`.
+        let kwarg_at = self
+            .params
+            .last()
+            .filter(|p| p.starts_with("**"))
+            .map(|_| self.params.len() - 1);
+        // A real parameter name: never `*rest` or `**options`.
+        let named = |p: &str| !p.starts_with('*');
+        let mut extra = FieldMap::default();
+        let unexpected = |name: &String| {
+            format!("{}() got an unexpected keyword argument '{}'", self.name, name)
+        };
 
         // The variadic marker need not be last. Anything declared after it is
         // **keyword-only**, exactly as in Python, because a positional argument
         // in that position would have been swallowed by the vararg instead.
         // `max(a, b, c)` needs that: without it the second and third operands
         // would silently bind to `key` and `default`.
-        if let Some(at) = self.params.iter().position(|p| p.starts_with('*')) {
+        if let Some(at) = self
+            .params
+            .iter()
+            .position(|p| p.starts_with('*') && !p.starts_with("**"))
+        {
             let rest = &self.params[at][1..];
             if let Some(name) = names.iter().find(|n| n.as_str() == rest) {
                 return Err(format!(
@@ -804,18 +821,22 @@ impl NativeVmDef {
             // ahead of the vararg, and the keyword-only ones behind it.
             args.resize(self.params.len(), Value::Nil);
             for (name, value) in names.iter().zip(supplied) {
-                let Some(i) = self.params.iter().position(|p| *p == name) else {
-                    return Err(format!(
-                        "{}() got an unexpected keyword argument '{}'",
-                        self.name, name
-                    ));
-                };
-                args[i] = value;
+                match self.params.iter().position(|p| *p == name && named(p)) {
+                    Some(i) => args[i] = value,
+                    None if kwarg_at.is_some() => {
+                        extra.insert(Key::from(name.as_str()), value);
+                    }
+                    None => return Err(unexpected(name)),
+                }
+            }
+            if let Some(at) = kwarg_at {
+                args[at] = Value::new_dict(extra);
             }
             return Ok(args);
         }
 
-        if args.len() > self.params.len() {
+        let fixed = self.params.len() - usize::from(kwarg_at.is_some());
+        if args.len() > fixed {
             return Err(format!(
                 "{}() takes at most {} arguments, got {}",
                 self.name,
@@ -827,11 +848,12 @@ impl NativeVmDef {
         args.resize(self.params.len(), Value::Nil);
 
         for (name, value) in names.iter().zip(supplied) {
-            let Some(i) = self.params.iter().position(|p| p == name) else {
-                return Err(format!(
-                    "{}() got an unexpected keyword argument '{}'",
-                    self.name, name
-                ));
+            let Some(i) = self.params.iter().position(|p| *p == name && named(p)) else {
+                if kwarg_at.is_some() {
+                    extra.insert(Key::from(name.as_str()), value);
+                    continue;
+                }
+                return Err(unexpected(name));
             };
             if i < positional {
                 return Err(format!(
@@ -840,6 +862,9 @@ impl NativeVmDef {
                 ));
             }
             args[i] = value;
+        }
+        if let Some(at) = kwarg_at {
+            args[at] = Value::new_dict(extra);
         }
         Ok(args)
     }
@@ -1626,6 +1651,10 @@ pub enum Instruction {
     /// Pop a sequence and push its elements, requiring exactly this many.
     /// Backs `a, b = xs`.
     Unpack(usize),
+    /// Pop a sequence and push its first `before` elements, a list of the
+    /// middle, and its last `after` -- requiring at least `before + after`.
+    /// Backs `first, *rest = xs`.
+    UnpackStar { before: usize, after: usize },
     /// Pop a value and a list, append, push nothing. The comprehension
     /// accumulator, kept off the stack so the loop body can use it freely.
     AppendTo,

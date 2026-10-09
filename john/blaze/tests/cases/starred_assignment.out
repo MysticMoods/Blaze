@@ -1,0 +1,8 @@
+1 [2, 3, 4]
+["a", "b", "c"] d
+0 [1, 2, 3] 4
+1 [2, 3]
+7 []
+1 [2, 3]
+["usr", ["local", "bin"]]
+ValueError: not enough values to unpack (expected at least 2, got 1)

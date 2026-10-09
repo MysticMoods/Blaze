@@ -1415,6 +1415,23 @@ because it takes any iterable, and draining an iterator needs the VM.
 The arithmetic of `//`, `%`, and `**` lives in `floor_div_values`, `mod_values`,
 and `pow_values`, so `divmod` and `pow` cannot drift from the operators.
 
+**Python spellings pasted code relies on**, each checked against CPython:
+
+- `True`, `False`, `None` lex to the very tokens `true`, `false`, `nil` do, so
+  they are literals everywhere (patterns, narrowing) and, as in Python, reserved.
+- `str.lower`, `list.append`, `dict.get`: attribute access on a type builtin
+  answers the method *unbound* — the free-function form every method already
+  has, receiver first — so `sorted(ws, key=str.lower)` works.
+- A builtin may declare a trailing `**name` parameter (`NativeVmDef::bind`),
+  which collects unclaimed keywords: `dict(a=1, b=2)`.
+- `"%s is %d" % (name, n)`: `VM::percent_format` translates each conversion into
+  the format-spec mini-language and renders it with the same engine as f-strings.
+- `first, *rest = xs`: `Assignment.star` and `Instruction::UnpackStar`, which
+  drains any iterable and pushes head, a list, and tail for the usual reverse
+  stores. **A line starting with `*` continues the expression before it** —
+  Blaze ignores newlines — so a leading-star target needs a `;` ending the
+  statement above it, the same trap as a line starting with `-`.
+
 ### `??`, `?.`, `|>`, and `..`
 
 Three operators taken from other languages, each because it fits Blaze's

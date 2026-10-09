@@ -530,7 +530,9 @@ pub static SET: NativeVmDef = NativeVmDef {
 /// Positional only: a plain `NativeVmDef` cannot collect arbitrary keywords.
 pub static DICT: NativeVmDef = NativeVmDef {
     name: "dict",
-    params: &["iterable"],
+    // `dict(pairs, a=1)`: the keywords are added after the pairs, so they
+    // win a clash, as in Python.
+    params: &["iterable", "**kwargs"],
     func: |vm, args| {
         let mut out = crate::instructions::FieldMap::default();
         match optional(&args[0]) {
@@ -569,6 +571,11 @@ pub static DICT: NativeVmDef = NativeVmDef {
                     };
                     out.insert(crate::instructions::Key::from_owned(key)?, value);
                 }
+            }
+        }
+        if let Value::Dict(keywords) = &args[1] {
+            for (k, v) in keywords.borrow().iter() {
+                out.insert(k.clone(), v.clone());
             }
         }
         Ok(Value::new_dict(out))

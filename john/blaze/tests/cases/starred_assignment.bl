@@ -1,0 +1,31 @@
+# `first, *rest = xs`: a starred target collects what the others leave, as a
+# list, from any iterable. Checked against a CPython twin.
+first, *rest = [1, 2, 3, 4]
+# A line starting with `*` would continue the expression before it -- Blaze
+# ignores newlines -- so the statement before ends with `;`.
+print(first, rest);
+*init, last = "abcd"
+print(init, last)
+head, *middle, tail = range(5)
+print(head, middle, tail)
+a, *b = 1, 2, 3
+print(a, b)
+x, *y = [7]
+print(x, y)
+def pairs() {
+    yield 1
+    yield 2
+    yield 3
+}
+p, *q = pairs()
+print(p, q)
+def split(path) {
+    root, *parts = path.split("/")
+    return [root, parts]
+}
+print(split("usr/local/bin"))
+try {
+    m, *n, o = [1]
+} catch e (ValueError) {
+    print("ValueError:", e.message)
+}

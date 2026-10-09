@@ -263,22 +263,41 @@ fn str_count(args: Vec<Value>) -> Result<Value, String> {
     Ok(Value::Int(window.matches(&sub).count() as i64))
 }
 
+/// The affix argument of `startswith`/`endswith`: one string, or a tuple of
+/// them, any of which may match -- as in Python.
+fn affixes(args: &[Value], name: &str) -> Result<Vec<String>, String> {
+    match args.get(1) {
+        Some(Value::Tuple(items)) => items
+            .iter()
+            .map(|v| match v {
+                Value::Str(s) => Ok(s.clone()),
+                other => Err(format!(
+                    "tuple for {}() must only contain str, not {}",
+                    name,
+                    crate::vm::type_name(other)
+                )),
+            })
+            .collect(),
+        _ => Ok(vec![want_str(args, 1, name)?]),
+    }
+}
+
 fn str_endswith(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "endswith")?;
-    let suffix = want_str(&args, 1, "endswith")?;
+    let suffixes = affixes(&args, "endswith")?;
     let (lo, hi) = char_span(&s, opt_int(&args, 2, "endswith")?, opt_int(&args, 3, "endswith")?);
-    bool_val(s[lo..hi].ends_with(&suffix))
+    bool_val(suffixes.iter().any(|x| s[lo..hi].ends_with(x.as_str())))
 }
 
 fn str_startswith(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "startswith")?;
-    let prefix = want_str(&args, 1, "startswith")?;
+    let prefixes = affixes(&args, "startswith")?;
     let (lo, hi) = char_span(
         &s,
         opt_int(&args, 2, "startswith")?,
         opt_int(&args, 3, "startswith")?,
     );
-    bool_val(s[lo..hi].starts_with(&prefix))
+    bool_val(prefixes.iter().any(|p| s[lo..hi].starts_with(p.as_str())))
 }
 
 fn str_expandtabs(args: Vec<Value>) -> Result<Value, String> {

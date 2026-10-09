@@ -231,6 +231,9 @@ name = user?.profile?.name ?? "anonymous"
 report = rows |> filter_valid |> summarize(by="month") |> render
 for day in 1..=31 { print(day) }
 
+# Pasted Python mostly just runs: True/False/None, `;`, "%d" % n,
+# str.lower as a key, dict(a=1), first, *rest = xs
+
 # Membership
 print(2 in [1, 2, 3], "ell" in "hello", "k" not in {"a": 1})
 

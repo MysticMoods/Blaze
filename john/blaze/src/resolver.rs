@@ -693,6 +693,7 @@ mod tests {
 
     fn assign(name: &str) -> Statement {
         stmt(StatementNode::Assignment {
+            star: None,
             names: vec![name.to_string()],
             types: vec![None],
             values: vec![Expr::Int(0)],
@@ -716,6 +717,7 @@ mod tests {
         // It is bound by an *expression*, so the statement walk alone misses it
         // and the name would leak to globals.
         let body = vec![stmt(StatementNode::Assignment {
+            star: None,
             names: vec!["out".to_string()],
             types: vec![None],
             values: vec![comprehension("item")],
