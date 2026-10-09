@@ -19,14 +19,13 @@
 //!
 //! # Where these differ from CPython
 //!
-//! - `encode` is absent: it returns `bytes`, and Blaze has no bytes type.
-//! - `format` takes positional fields only (`{}`, `{0}`); builtins cannot
-//!   receive keyword arguments. Use `format_map` with a dict for named fields.
+//! - `encode`/`decode` are UTF-8 only.
+//! - `format` takes positional fields only (`{}`, `{0}`); a plain builtin
+//!   cannot receive keyword arguments. Use `format_map` with a dict for named
+//!   fields.
 //! - `isidentifier` follows *Blaze's* lexer, not Python's Unicode rules.
 //! - `isdecimal`/`isdigit` recognise ASCII digits only; `isnumeric` is Unicode.
 //! - `casefold` is `to_lowercase`, which differs for a few characters (`ß`).
-//! - `popitem` removes the greatest key rather than the most recently inserted,
-//!   because `Value::Dict` is a `HashMap` and has no insertion order.
 
 use crate::instructions::{format_float, format_value, Key, Value};
 use crate::vm::{resolve_index, sequence_items, type_name};

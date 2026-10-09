@@ -2107,10 +2107,10 @@ impl VM {
                                     ));
                                 };
                                 let borrowed = map.borrow();
-                                let mut pairs: Vec<(&Key, &Value)> = borrowed.iter().collect();
-                                // Sorted, so a call's behaviour does not depend on
-                                // a HashMap's iteration order.
-                                pairs.sort_by(|a, b| a.0.cmp(b.0));
+                                // In the dict's own (insertion) order, as Python
+                                // passes them -- which is what `**kwargs` then
+                                // receives.
+                                let pairs: Vec<(&Key, &Value)> = borrowed.iter().collect();
                                 for (key, value) in pairs {
                                     let Key::Str(name) = key else {
                                         return Err(format!(

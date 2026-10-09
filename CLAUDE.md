@@ -688,9 +688,9 @@ SipHash — every `self.x` used to hash — so object-heavy code ran 13% faster,
 and a large dict still gets O(1) lookups and SipHash's flooding resistance.
 
 It offers the subset of `HashMap`'s API the interpreter uses, with the same
-meaning, so code cannot tell the forms apart. Two rules carry over exactly:
+meaning, so code cannot tell the forms apart. Two rules hold in both forms:
 `insert` on an equal key keeps the *first* key's spelling (`{1.0: "a", 1: "b"}`
-is `{1.0: "b"}`), and iteration order is unspecified — output sorts. A faster
+is `{1.0: "b"}`), and iteration is in insertion order (see "Dict keys"). A faster
 hasher (ahash) was tried first and measured slower overall; this was not.
 
 ### Sets
@@ -825,8 +825,8 @@ Four things about it:
 5. **`f(**d)` is `Args::SpreadMap`, and its keyword *names* come from the dict
    at run time** — so they cannot come from the instruction, which is where
    every other call's names live. The dict is popped above the literal keyword
-   values, its entries are appended in sorted key order (a `HashMap` has no
-   order, and a call's behaviour must not depend on one), and a name already
+   values, its entries are appended in the dict's insertion order, as Python
+   passes them, and a name already
    given literally is an error rather than a silent overwrite. A `**d` is
    required to be the **last** argument written, because it contributes to the
    keyword set whatever follows it.
@@ -1560,7 +1560,7 @@ Three notes on the native ones that were filled in:
 - `time` is UTC only and has no `strftime`. `time.utc(ts)` returns a dict of fields and `time.iso(ts)` gives ISO 8601; both use Hinnant's civil-date algorithm and are verified against CPython's `datetime` at 15 timestamps including pre-epoch, leap days, and year boundaries. Pre-epoch stamps are negative, so the time of day needs `div_euclid`/`rem_euclid` — plain `%` yields a negative hour.
 - `random` draws everything from one thread-local `StdRng`, so `random.seed(n)` makes a whole run reproducible. That is what lets `tests/cases/time_random.bl` be a golden case at all. Note rand 0.10 renamed the convenience trait to `RngExt`, and it must be imported at *module* scope — a `use` inside `load_random` does not reach the items `entry!` expands into.
 
-The **methods on the primitive types** are separate, in [builtins.rs](john/blaze/src/builtins.rs), and are likewise complete against CPython: all 47 of `str`'s, and all 11 each on `list` and `dict`. The module doc lists the handful of deliberate divergences (`maketrans` maps strings not ordinals, `format` is positional-only, `popitem` has no insertion order to honour).
+The **methods on the primitive types** are separate, in [builtins.rs](john/blaze/src/builtins.rs), and are likewise complete against CPython: all 47 of `str`'s, and all 11 each on `list` and `dict`. The module doc lists the handful of deliberate divergences (`maketrans` maps strings not ordinals, `format` is positional-only).
 
 The **cross-type builtins** are split by whether they need the VM. `len`, `sum`, `abs`,
 the conversions are plain `NativeFunction`s registered in `VM::new`; `sorted`, `min`,
