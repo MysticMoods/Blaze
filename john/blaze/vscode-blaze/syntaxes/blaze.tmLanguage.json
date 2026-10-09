@@ -28,7 +28,7 @@
       "patterns": [
         {
           "name": "keyword.control.blaze",
-          "match": "\\b(if|elif|else|while|for|in|return|try|catch|finally|throw|break|continue|match|case|with|as|yield|await|async|assert|del|global|nonlocal|from|and|or|not|is)\\b"
+          "match": "\\b(if|elif|else|while|for|in|return|try|catch|except|finally|throw|raise|break|continue|match|case|with|as|yield|await|async|assert|del|global|nonlocal|from|and|or|not|is)\\b"
         },
         {
           "name": "keyword.declaration.blaze",
@@ -36,7 +36,7 @@
         },
         {
           "name": "constant.language.blaze",
-          "match": "\\b(true|false|nil)\\b"
+          "match": "\\b(true|false|nil|True|False|None)\\b"
         },
         {
           "name": "keyword.operator.logical.blaze",

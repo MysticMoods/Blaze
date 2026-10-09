@@ -240,7 +240,11 @@ impl VM {
         }));
 
         globals.insert("float".to_string(), Value::NativeFunction(|args| {
-            match args.first().ok_or("float() requires 1 argument")? {
+            // `float()` is 0.0, as in Python.
+            let Some(first) = args.first() else {
+                return Ok(Value::Float(0.0));
+            };
+            match first {
                 Value::Float(f) => Ok(Value::Float(*f)),
                 Value::Int(n) => Ok(Value::Float(*n as f64)),
                 Value::BigInt(n) => {
@@ -263,8 +267,8 @@ impl VM {
         }));
 
         globals.insert("bool".to_string(), Value::NativeFunction(|args| {
-            let val = args.first().ok_or("bool() requires 1 argument")?;
-            Ok(Value::Bool(is_truthy(val)))
+            // `bool()` is false, as in Python.
+            Ok(Value::Bool(args.first().is_some_and(is_truthy)))
         }));
 
         // `type(x)` names the value's type. A *string* rather than a class object:
@@ -320,7 +324,12 @@ impl VM {
                     format!("invalid literal for int() with base {}: {:?}", base, text)
                 });
             }
-            match args.first().ok_or("int() requires 1 argument")? {
+            // `int()` is 0, as in Python -- which is what makes
+            // `defaultdict(int)` count from zero.
+            let Some(first) = args.first() else {
+                return Ok(Value::Int(0));
+            };
+            match first {
                 Value::Int(n) => Ok(Value::Int(*n)),
                 Value::BigInt(n) => Ok(Value::BigInt(n.clone())),
                 // Truncates towards zero, as in Python -- and exactly, however
@@ -2169,6 +2178,21 @@ impl VM {
                                 None => kw_names.as_ref().map(|n| n.as_slice()),
                             };
 
+                            // An object whose class defines `__call__` is called
+                            // through it, as in Python.
+                            let callee = match callee {
+                                Value::Object(ref class, ref fields) => {
+                                    match self.method_entry(class, "__call__") {
+                                        Some(entry) => Value::bound_method(
+                                            Rc::clone(fields),
+                                            Rc::clone(class),
+                                            entry,
+                                        ),
+                                        None => callee,
+                                    }
+                                }
+                                other => other,
+                            };
                             match callee {
                                 Value::NativeFunction(func) => {
                                     // Builtins are Rust fn pointers over a flat
@@ -4951,7 +4975,7 @@ impl VM {
     /// `dispatch_dunder` suits an operator, whose result *is* the whole answer of
     /// the instruction. Iteration needs the value mid-instruction — to decide
     /// whether to jump — so it goes through the re-entrant path instead.
-    fn call_dunder_value(
+    pub(crate) fn call_dunder_value(
         &mut self,
         receiver: &Value,
         method: &str,
@@ -5017,6 +5041,13 @@ impl VM {
     /// callees run directly; a Blaze function pushes a frame and is driven to
     /// completion by a nested `run_until`.
     pub fn call_value(&mut self, callee: &Value, args: Vec<Value>) -> Result<Value, String> {
+        // A callable object: `map(scaler, xs)` where `scaler` has `__call__`.
+        if let Value::Object(class, fields) = callee {
+            if let Some(entry) = self.method_entry(class, "__call__") {
+                let bound = Value::bound_method(Rc::clone(fields), Rc::clone(class), entry);
+                return self.call_value(&bound, args);
+            }
+        }
         match callee {
             Value::NativeFunction(f) => f(args),
             Value::BoundNative(receiver, _, f) => {

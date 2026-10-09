@@ -1,3 +1,10 @@
+// Every combinator closure here returns chumsky's `Simple<Token>` as its
+// error, which clippy measures as large. That is the library's error type, not
+// a choice made here, and boxing it would mean wrapping every closure in the
+// grammar -- so the lint is off for this file alone, where it only ever
+// repeated itself once per grammar rule and buried any warning that mattered.
+#![allow(clippy::result_large_err)]
+
 use chumsky::prelude::*;
 use crate::lexer::Token;
 use crate::ast::{BlazeType, Expr, Param, Pattern, Statement, StatementNode, FunctionDef, ClassDef, Program};
@@ -134,6 +141,18 @@ fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, 
                 // conversion, then an optional format spec, as in Python.
                 // Only the expression is lexed: `!` and a spec are not tokens.
                 let (expression, conversion, spec) = split_hole(&source);
+                // `{x=}`: Python's debugging form -- the expression's own text,
+                // then its value, by `repr` unless a conversion or spec is given.
+                let trimmed = expression.trim_end();
+                let self_documenting = trimmed.ends_with('=')
+                    && !["==", "!=", "<=", ">="].iter().any(|op| trimmed.ends_with(op));
+                let (expression, conversion) = if self_documenting {
+                    parts.push(Expr::String(expression.to_string()));
+                    let expression = &trimmed[..trimmed.len() - 1];
+                    (expression, conversion.or(if spec.is_none() { Some("r") } else { None }))
+                } else {
+                    (expression, conversion)
+                };
                 if expression.trim().is_empty() {
                     return Err(Simple::custom(span, "empty expression in interpolated string"));
                 }
@@ -509,7 +528,10 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                 }
             });
 
-        let super_expr = just(Token::KwSuper).to(Expr::Super);
+        // `super`, or Python's `super()` -- the same thing.
+        let super_expr = just(Token::KwSuper)
+            .then_ignore(just(Token::LeftParen).then(just(Token::RightParen)).or_not())
+            .to(Expr::Super);
 
         let fstring = select! { Token::FStringVal(raw) => raw }
             .try_map(|raw, span| build_interpolation(&raw, span));
@@ -549,6 +571,9 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         // named `from`, `match`, or `nil` reachable with `.`. Keywords stay
         // reserved everywhere else.
         let property_name = filter_map(|span, token: Token| match token {
+            // `super().__init__(x)` and `Base.__init__(self, x)`: Python's
+            // constructor name is Blaze's `init`.
+            Token::Identifier(s) if s == "__init__" => Ok("init".to_string()),
             Token::Identifier(s) => Ok(s),
             other => match other.keyword_name() {
                 Some(name) => Ok(name.to_string()),
@@ -1154,6 +1179,29 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                         name,
                         body,
                     })
+                    // Python's spelling: `except`, `except T`, `except (A, B)`,
+                    // each with an optional `as name`. With no name the error
+                    // is bound to a hidden one, as a clause always binds.
+                    .or(just(Token::KwExcept)
+                        .ignore_then(
+                            select! { Token::Identifier(s) => s }
+                                .map(|t| vec![t])
+                                .or(select! { Token::Identifier(s) => s }
+                                    .separated_by(just(Token::Comma))
+                                    .at_least(1)
+                                    .delimited_by(just(Token::LeftParen), just(Token::RightParen)))
+                                .or_not(),
+                        )
+                        .then(just(Token::KwAs).ignore_then(select! { Token::Identifier(s) => s }).or_not())
+                        .then_ignore(just(Token::Colon).or_not())
+                        .then(block_body.clone())
+                        .map_with_span(|((types, name), body), span: std::ops::Range<usize>| {
+                            crate::ast::CatchClause {
+                                types: types.unwrap_or_default(),
+                                name: name.unwrap_or_else(|| format!("except#{}", span.start)),
+                                body,
+                            }
+                        }))
                     .repeated(),
             )
             .then(
@@ -1588,22 +1636,33 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
                 }),
         );
 
+    // `Base`, or `module.Base` for a class an `import` brought in — the VM
+    // resolves either to the class it names.
+    let bases = select! { Token::Identifier(s) => s }
+        .separated_by(just(Token::Dot))
+        .at_least(1)
+        .map(|parts| parts.join("."))
+        .separated_by(just(Token::Comma))
+        .at_least(1);
     just(Token::KwClass)
         .ignore_then(select! { Token::Identifier(s) => s })
         .then(
             just(Token::KwExtends)
-                .ignore_then(
-                    // `Base`, or `module.Base` for a class an `import` brought
-                    // in — the VM resolves either to the class it names.
-                    select! { Token::Identifier(s) => s }
-                        .separated_by(just(Token::Dot))
-                        .at_least(1)
-                        .map(|parts| parts.join("."))
-                        .separated_by(just(Token::Comma))
-                        .at_least(1),
-                )
+                .ignore_then(bases.clone())
+                // Python's spelling, `class C(Base)`, means the same. `object`
+                // is every class's root already, so `class A(object)` names none.
+                .or(bases
+                    .or_not()
+                    .map(Option::unwrap_or_default)
+                    .delimited_by(just(Token::LeftParen), just(Token::RightParen)))
                 .or_not()
-                .map(|bases| bases.unwrap_or_default()),
+                .map(|bases| {
+                    bases
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|b: &String| b != "object")
+                        .collect()
+                }),
         )
         .then_ignore(just(Token::Colon).or_not())
         .then_ignore(just(Token::LeftBrace))
@@ -1615,7 +1674,13 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
             for m in members {
                 match m {
                     ClassMember::Field(f) => fields.push(f),
-                    ClassMember::Method(m) => methods.push(m),
+                    // Python's constructor name is Blaze's `init`.
+                    ClassMember::Method(mut m) => {
+                        if m.name == "__init__" {
+                            m.name = "init".to_string();
+                        }
+                        methods.push(m)
+                    }
                 }
             }
             ClassDef {

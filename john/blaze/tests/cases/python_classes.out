@@ -1,0 +1,10 @@
+rex makes a sound and can sit true
+12 [3, 6] true false
+[v1.5, v1.10, v2.0] v1.5 v2.0
+1
+caught negative
+bare except
+2 1 [0, 1]
+{"a": [1, 2], "b": {"c": "d"}} [1, 2]
+0 0.0 "" false
+x=7 x * 2 = 14

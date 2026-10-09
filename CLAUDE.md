@@ -33,8 +33,15 @@ cargo build                      # debug
 cargo build --release            # release (what the installer packages)
 cargo run -- run tests\test_math.bl
 cargo run                        # no args -> interactive REPL
-cargo clippy --all-targets
+cargo clippy --all-targets          # must report no *errors*: CI runs it
 ```
+
+`parser.rs` allows `clippy::result_large_err` file-wide: every combinator
+closure returns chumsky's `Simple<Token>`, and the lint repeated once per
+grammar rule. Watch for clippy **errors** as well as the warning count — a
+deny-level lint (such as `approx_constant` on a test value of 3.14159) stops
+clippy linting that target, so a warning count can look healthy while CI
+would fail.
 
 The `blaze` CLI (see `print_usage` in [main.rs](john/blaze/src/main.rs)):
 
@@ -1426,6 +1433,18 @@ and `pow_values`, so `divmod` and `pow` cannot drift from the operators.
   which collects unclaimed keywords: `dict(a=1, b=2)`.
 - `"%s is %d" % (name, n)`: `VM::percent_format` translates each conversion into
   the format-spec mini-language and renders it with the same engine as f-strings.
+- Classes: a method named `__init__` is `init`, any `.__init__` attribute reads
+  as `.init`, `super()` is `super`, and `class C(Base)` is `class C extends
+  Base` (`object` is dropped). An object whose class defines `__call__` is
+  callable, both in `CallDynamic` and in `call_value`, so builtins that take a
+  function accept one; `sorted`/`min`/`max` order objects by `__lt__`
+  (`compare_for_sort`), as Python's do.
+- `except T as e`, `except (A, B) as e`, and a bare `except` parse as `catch`
+  clauses (an unnamed one binds a hidden name); `raise` lexes to `throw`. Both
+  are spellings, not new semantics, and `every_keyword_has_its_spelling`
+  checks an alias round-trips through its canonical keyword.
+- `json.dumps`/`loads`, `collections.defaultdict`/`deque`; `int()`, `float()`,
+  `str()`, `bool()` with no argument; `f"{x=}"`.
 - `first, *rest = xs`: `Assignment.star` and `Instruction::UnpackStar`, which
   drains any iterable and pushes head, a list, and tail for the usual reverse
   stores. **A line starting with `*` continues the expression before it** —

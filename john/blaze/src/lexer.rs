@@ -190,13 +190,17 @@ pub enum Token {
     #[token("not")] KwNot,
     #[token("try")] KwTry,
     #[token("catch")] KwCatch,
+    /// Python's spelling of `catch`: `except ValueError as e { }`.
+    #[token("except")] KwExcept,
     #[token("new")] KwNew,
     #[token("extends")] KwExtends,
     #[token("break")] KwBreak,
     #[token("continue")] KwContinue,
     #[token("global")] KwGlobal,
     #[token("nonlocal")] KwNonlocal,
-    #[token("throw")] KwThrow,
+    // `raise` is Python's spelling of `throw`, and lexes to the same token.
+    #[token("throw")]
+    #[token("raise")] KwThrow,
     #[token("finally")] KwFinally,
     #[token("super")] KwSuper,
     #[token("assert")] KwAssert,
@@ -434,6 +438,7 @@ impl Token {
             Token::KwAsync => Some("async"),
             Token::KwAwait => Some("await"),
             Token::KwLambda => Some("lambda"),
+            Token::KwExcept => Some("except"),
             _ => None,
         }
     }
@@ -493,15 +498,15 @@ mod tests {
             .filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase()))
             .collect();
         assert!(words.len() >= 37, "found only {:?}", words);
+        // An alias (`raise` for `throw`) names its canonical keyword, and the
+        // canonical name lexes back to the same token -- which is the property
+        // a `.` relies on.
         for word in words {
             let token = Token::lexer(word).next().and_then(|t| t.ok());
-            assert_eq!(
-                token.as_ref().and_then(|t| t.keyword_name()),
-                Some(word),
-                "keyword {:?} lexed as {:?}",
-                word,
-                token
-            );
+            let name = token.as_ref().and_then(|t| t.keyword_name());
+            assert!(name.is_some(), "keyword {:?} lexed as {:?}", word, token);
+            let again = Token::lexer(name.unwrap()).next().and_then(|t| t.ok());
+            assert_eq!(again, token, "{:?} does not round-trip through {:?}", word, name);
         }
     }
 

@@ -105,6 +105,32 @@ fn key_all(vm: &mut VM, items: &[Value], key: Option<&Value>) -> Result<Vec<Valu
     }
 }
 
+/// `compare_values`, plus a user class's `__lt__` -- the one comparison
+/// Python's `sorted`, `min`, and `max` use. `a < b` decides Less, then
+/// `b < a` decides Greater, and otherwise the two are equal.
+fn compare_for_sort(vm: &mut VM, a: &Value, b: &Value, who: &str) -> Result<std::cmp::Ordering, String> {
+    let defines_lt = |vm: &VM, v: &Value| match v {
+        Value::Object(class, _) => vm.method_entry(class, "__lt__").is_some(),
+        _ => false,
+    };
+    if defines_lt(vm, a) || defines_lt(vm, b) {
+        let less = |vm: &mut VM, x: &Value, y: &Value| -> Result<bool, String> {
+            Ok(is_truthy(&vm.call_dunder_value(x, "__lt__", vec![y.clone()])?))
+        };
+        let (first, second) = if defines_lt(vm, a) { (a, b) } else { (b, a) };
+        let flipped = !std::ptr::eq(first, a);
+        let ord = if less(vm, first, second)? {
+            std::cmp::Ordering::Less
+        } else if defines_lt(vm, second) && less(vm, second, first)? {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        return Ok(if flipped { ord.reverse() } else { ord });
+    }
+    compare_values(a, b, who)
+}
+
 /// Sort by key, stably, bailing on the first incomparable pair.
 ///
 /// Sorting a permutation of indices rather than the pairs keeps CPython's
@@ -120,7 +146,7 @@ fn sort_by_key(
     let keys = key_all(vm, items, key)?;
     let mut order: Vec<usize> = (0..items.len()).collect();
     let mut failure = None;
-    order.sort_by(|&a, &b| match compare_values(&keys[a], &keys[b], who) {
+    order.sort_by(|&a, &b| match compare_for_sort(vm, &keys[a], &keys[b], who) {
         Ok(ord) => {
             if reverse {
                 ord.reverse()
@@ -228,7 +254,7 @@ fn extremum(vm: &mut VM, args: Vec<Value>, want_max: bool, who: &str) -> Result<
     let keys = key_all(vm, &items, optional(&args[2]))?;
     let mut best = 0;
     for i in 1..items.len() {
-        let ord = compare_values(&keys[i], &keys[best], who)?;
+        let ord = compare_for_sort(vm, &keys[i], &keys[best], who)?;
         // Strictly better only, so the *first* of several equal extremes wins —
         // CPython's rule.
         if (want_max && ord.is_gt()) || (!want_max && ord.is_lt()) {
@@ -840,7 +866,10 @@ pub static ISSUBCLASS: NativeVmDef = NativeVmDef {
 pub static CALLABLE: NativeVmDef = NativeVmDef {
     name: "callable",
     params: &["object"],
-    func: |_, args| {
+    func: |vm, args| {
+        if let Value::Object(class, _) = &args[0] {
+            return Ok(Value::Bool(vm.method_entry(class, "__call__").is_some()));
+        }
         Ok(Value::Bool(matches!(
             args[0],
             Value::Function(_)
@@ -1075,8 +1104,14 @@ pub static REPR: NativeVmDef = NativeVmDef {
 
 pub static STR: NativeVmDef = NativeVmDef {
     name: "str",
-    params: &["value"],
-    func: |vm, args| Ok(Value::Str(vm.render(&args[0], false)?)),
+    // Variadic, so `str()` -- the empty string, as in Python -- is told apart
+    // from `str(nil)`.
+    params: &["*value"],
+    func: |vm, args| match &args[0] {
+        Value::Tuple(items) if items.is_empty() => Ok(Value::Str(String::new())),
+        Value::Tuple(items) if items.len() == 1 => Ok(Value::Str(vm.render(&items[0], false)?)),
+        _ => Err("str() takes at most 1 argument".to_string()),
+    },
 };
 
 /// `gen.throw(e)` — raise `e` at the suspension point, so the generator's own

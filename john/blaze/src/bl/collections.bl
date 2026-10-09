@@ -342,3 +342,7 @@ def group_by(items, key) {
     }
     return groups
 }
+
+# Python's names for the same classes: `from collections import defaultdict`.
+defaultdict = DefaultDict
+deque = Deque

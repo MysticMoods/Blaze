@@ -1794,6 +1794,37 @@ fn value_to_json(v: &Value) -> serde_json::Value {
     }
 }
 
+/// JSON as Python's `json.dumps` writes it by default: `", "` between items
+/// and `": "` after a key, on one line. Strings and numbers are serde's own
+/// rendering, so escaping and exact integers are unchanged.
+fn write_python_json(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_python_json(item, out);
+            }
+            out.push(']');
+        }
+        serde_json::Value::Object(entries) => {
+            out.push('{');
+            for (i, (key, item)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&serde_json::Value::String(key.clone()).to_string());
+                out.push_str(": ");
+                write_python_json(item, out);
+            }
+            out.push('}');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
 fn json_to_value(jv: &serde_json::Value) -> Value {
     match jv {
         // JSON's null is Blaze's nil. It was `0`, which made a missing value
@@ -1848,6 +1879,16 @@ fn load_json() -> Value {
         } else {
             Err("json.stringify expects an argument".to_string())
         }
+    }));
+    // Python's names. `loads` is `parse`; `dumps` writes Python's default
+    // separators, `{"a": [1, 2]}`, where `stringify` is compact.
+    let parse = dict.get("parse").cloned().expect("defined above");
+    dict.insert("loads".to_string(), parse);
+    dict.insert("dumps".to_string(), Value::NativeFunction(|args| {
+        let value = args.first().ok_or("json.dumps expects an argument")?;
+        let mut out = String::new();
+        write_python_json(&value_to_json(value), &mut out);
+        Ok(Value::Str(out))
     }));
     crate::instructions::dict_from_strings(dict)
 }

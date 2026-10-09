@@ -1,0 +1,81 @@
+# Python's class and error spellings: __init__, class C(Base), super(),
+# __call__, ordering by __lt__, except/raise, plus a few library names.
+# Checked line for line against a CPython twin.
+import json
+from collections import defaultdict, deque
+
+class Animal(object) {
+    def __init__(self, name) {
+        self.name = name
+    }
+    def speak(self) {
+        return self.name + " makes a sound"
+    }
+}
+class Dog(Animal) {
+    def __init__(self, name, trick) {
+        super().__init__(name)
+        self.trick = trick
+    }
+    def speak(self) {
+        return super().speak() + " and can " + self.trick
+    }
+}
+print(Dog("rex", "sit").speak(), isinstance(Dog("a", "b"), Animal))
+
+class Multiplier {
+    def __init__(self, factor) {
+        self.factor = factor
+    }
+    def __call__(self, x) {
+        return x * self.factor
+    }
+}
+triple = Multiplier(3)
+print(triple(4), list(map(triple, [1, 2])), callable(triple), callable(Dog("a", "b")))
+
+class Version {
+    def __init__(self, major, minor) {
+        self.major = major
+        self.minor = minor
+    }
+    def __lt__(self, other) {
+        return [self.major, self.minor] < [other.major, other.minor]
+    }
+    def __repr__(self) {
+        return f"v{self.major}.{self.minor}"
+    }
+}
+versions = [Version(2, 0), Version(1, 5), Version(1, 10)]
+print(sorted(versions), min(versions), max(versions))
+
+def risky(n) {
+    if n < 0 {
+        raise ValueError("negative")
+    }
+    return n
+}
+for n in [1, -1] {
+    try {
+        print(risky(n))
+    } except (TypeError, ValueError) as e {
+        print("caught", e)
+    }
+}
+try {
+    risky(-2)
+} except {
+    print("bare except")
+}
+
+counts = defaultdict(int)
+for w in "a b a".split() {
+    counts[w] += 1
+}
+q = deque([1])
+q.appendleft(0)
+print(counts["a"], counts["b"], list(q))
+print(json.dumps({"a": [1, 2], "b": {"c": "d"}}), json.loads("[1, 2]"))
+print(int(), float(), repr(str()), bool())
+x = 7
+print(f"{x=}", f"{x * 2 = }")
