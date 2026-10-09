@@ -36,7 +36,7 @@
 //! `reduce` is a global here rather than living in `functools`, because Blaze has
 //! no `functools` module to put it in.
 
-use crate::instructions::{IterState, NativeVmDef, Value};
+use crate::instructions::{IterState, NativeVmDef, StrKey, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 use crate::vm::{compare_values, is_truthy, type_name, VM};
@@ -794,6 +794,7 @@ pub static JOIN: NativeVmDef = NativeVmDef {
 fn type_name_of_classinfo(vm: &VM, info: &Value) -> Option<String> {
     match info {
         Value::Class(class) => Some(class.name.clone()),
+        Value::Type(name) => Some(name.to_string()),
         Value::Str(name) => Some(name.clone()),
         Value::NativeVm(def, None) => Some(def.name.to_string()),
         Value::NativeFunction(f) => vm.globals.iter().find_map(|(name, v)| match v {
@@ -840,6 +841,30 @@ fn classinfo_names(vm: &VM, info: &Value, who: &str) -> Result<Vec<String>, Stri
         })
         .collect()
 }
+
+/// `type(x)`: an instance's class, or a built-in type object. Either compares
+/// equal to the type's name, so `type(x) == "int"` -- the spelling that
+/// predates type objects -- still works alongside `type(x) == int`.
+pub static TYPE: NativeVmDef = NativeVmDef {
+    name: "type",
+    params: &["object"],
+    func: |vm, args| {
+        Ok(match &args[0] {
+            Value::Object(class, fields) => match vm.globals.get(&**class) {
+                Some(found @ Value::Class(_)) => found.clone(),
+                // A built-in error is one shape for every kind, so its type is
+                // its kind -- `type(e).__name__` is "ValueError", as in Python.
+                _ if &**class == "Error" => match fields.borrow().get(StrKey("kind").view()) {
+                    Some(Value::Str(kind)) => Value::Type(Rc::from(kind.as_str())),
+                    _ => Value::Type(Rc::clone(class)),
+                },
+                // A file: no class value to hand back.
+                _ => Value::Type(Rc::clone(class)),
+            },
+            other => Value::Type(Rc::from(crate::vm::python_type_name(other))),
+        })
+    },
+};
 
 pub static ISINSTANCE: NativeVmDef = NativeVmDef {
     name: "isinstance",
@@ -1181,7 +1206,7 @@ pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
         &SORTED, &MIN, &MAX, &MAP, &FILTER, &REDUCE, &ANY, &ALL, &ENUMERATE, &ZIP, &SORT,
         &ITER, &NEXT, &LIST, &TUPLE, &SET, &SUM, &SEND, &PRINT, &STR, &APPLY, &GETATTR,
         &HASATTR, &SETATTR, &REPR, &DICT, &FORMAT, &JOIN, &ISINSTANCE, &ISSUBCLASS, &CALLABLE,
-        &REVERSED, &DIVMOD, &POW, &HASH, &ID, &DIR, &VARS, &GLOBALS,
+        &REVERSED, &DIVMOD, &POW, &HASH, &ID, &DIR, &VARS, &GLOBALS, &TYPE,
     ] {
         globals.insert(def.name.to_string(), Value::NativeVm(def, None));
     }

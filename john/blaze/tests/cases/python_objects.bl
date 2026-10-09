@@ -113,3 +113,15 @@ try { open(path) } except IOError as e { print("an IOError too") }
 # --- repr escapes control characters ----------------------------------------
 print(repr("tab\there"), ["a\nb", "q\"uote", "back\\slash", "\x01"])
 print("\x41\u00e9\U0001F600", len("\u00e9"), "\xZZ", "\a\b\f\v" == chr(7) + chr(8) + chr(12) + chr(11))
+
+# --- type objects -----------------------------------------------------------
+print(int, str, type(3), type(nil), type([]))
+print(type(3) == int, type(3) is int, type("s") == str, type(3) == "int", type("s") == "string")
+print(type(3).__name__, type(nil).__name__, str.__name__, Counter.__name__)
+c = Counter()
+print(type(c) == Counter, type(c) is Counter, type(c), type(c).__name__)
+print(type(type(c)()) is Counter, isinstance(c, type(c)), isinstance(3, (int, str)))
+print(list(map(int, ["1", "2"])), sorted(["b", "A"], key=str.lower))
+handlers = {int: "an int", str: "a string"}
+print(handlers[type(3)], handlers[type("x")])
+try { raise KeyError("k") } except KeyError as e { print(type(e).__name__) }

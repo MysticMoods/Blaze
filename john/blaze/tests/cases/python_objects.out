@@ -30,3 +30,11 @@ FileNotFoundError
 an IOError too
 "tab\there" ["a\nb", "q\"uote", "back\\slash", "\x01"]
 Aé😀 1 \xZZ true
+<class 'int'> <class 'str'> <class 'int'> <class 'NoneType'> <class 'list'>
+true true true true true
+int NoneType str Counter
+true true <class '__main__.Counter'> Counter
+true true true
+[1, 2] ["A", "b"]
+an int a string
+KeyError

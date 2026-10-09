@@ -1,5 +1,5 @@
-1 int true
-int int int
+1 <class 'int'> true
+<class 'int'> <class 'int'> <class 'int'>
 1 via literal
 1
 1

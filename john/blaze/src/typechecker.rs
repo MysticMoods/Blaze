@@ -1323,7 +1323,13 @@ fn compare_narrowing(subject: &Expr, probe: &Expr, env: &Env) -> Option<Narrowin
     }
 
     // `type(x) == "int"`.
-    let Expr::String(wanted) = probe else { return None };
+    // The type as its name, or as the type object itself (`type(x) == int`),
+    // unless a local has taken the name.
+    let wanted = match probe {
+        Expr::String(wanted) => wanted.as_str(),
+        Expr::Variable(name) if !env.vars.contains_key(name) => name.as_str(),
+        _ => return None,
+    };
     let Expr::Call { callee, arguments, .. } = subject else { return None };
     if !matches!(&**callee, Expr::Variable(f) if f == "type") || arguments.len() != 1 {
         return None;

@@ -480,7 +480,7 @@ Consequences worth knowing:
 - **A `Big` key can equal an integral `Float`**, and then must hash alike. The
   comparison is exact (`float_eq_bigint`), because rounding the integer to `f64`
   first would call `2^64` and `2^64 + 1` the same number.
-- **`type()` says `"int"` for both.** The promotion is an implementation detail.
+- **`type()` is `int` for both.** The promotion is an implementation detail.
 - The **lexer keeps a literal's text** and the parser decides its precision;
   it used to reject an over-large literal outright.
 
@@ -936,7 +936,8 @@ go.
 Narrowing (`narrowings` in typechecker.rs) reads a condition for what it proves,
 and applies it to the `if` body, the `else` arm, and both operands of a
 short-circuit. Recognised: `x != nil` and `x == nil` in either operand order,
-`type(x) == "int"`, a bare `if x`, `not`, and `and`/`or`. Five rules:
+`type(x) == "int"` (or `== int`, unless a local has taken the name), a bare
+`if x`, `not`, and `and`/`or`. Five rules:
 
 1. **An unrecognised condition narrows nothing.** No guessing — an unfamiliar
    guard leaves the checker exactly as imprecise as it was before narrowing
@@ -1023,6 +1024,26 @@ instance missing a name falls back to the class — which is what makes
 `C.added_later = 1; old_instance.added_later` work. The one divergence: an
 instance made *before* `C.x` changed keeps the value it was seeded with, where
 Python's would read the class's current one.
+
+### Type objects
+
+`type(x)` returns a **type object**: an instance's class, or a `Value::Type`
+holding Python's name for a built-in type (`int`, `str`, `NoneType`,
+`function`, ...; `python_type_name`). The globals `int`, `float`, `bool`, `str`,
+`list`, `tuple`, `set`, `dict`, `bytes`, and `range` *are* those type objects —
+`VM::new` moves each constructor into `VM::type_ctors`, and calling a `Type`
+calls it (`CallDynamic` and `call_value` both redirect). So `type(3) == int`,
+`type(3) is int`, `type(x).__name__`, `type(self)(...)`, `{int: ..}`, and
+`str.lower` as an unbound method all work, and a type prints as Python's does:
+`<class 'int'>`, `<class '__main__.P'>`.
+
+**A type still equals its name**, Python's or the one Blaze's `type()` used to
+return (`blaze_type_alias`: `"string"`, `"nil"`, `"class"`, `"builtin"`), and a
+class equals its name — so `type(x) == "int"` and `type(x) == "string"`, which
+predate type objects and fill the standard library, keep working. That equality
+is deliberately *not* carried into `Key`: `Key::Type` is its own key, as a type
+is in Python, so `{int: 1}` and `{"int": 1}` are different dicts. A built-in
+error's type is its `kind`, so `type(e).__name__` is `"ValueError"`.
 
 ### Exceptions, parameters, and files, the Python way
 

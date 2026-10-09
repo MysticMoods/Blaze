@@ -1,21 +1,21 @@
-function string <function greet>
+<class 'function'> <class 'str'> <function greet>
 hi bob hi ann
 TypeError: 'string' object is not callable
 false false
 true true false
-nil int float bool string
-list tuple set dict range
-function builtin generator iterator
-Tool class method
+<class 'NoneType'> <class 'int'> <class 'float'> <class 'bool'> <class 'str'>
+<class 'list'> <class 'tuple'> <class 'set'> <class 'dict'> <class 'range'>
+<class 'function'> <class 'builtin_function_or_method'> <class 'generator'> <class 'iterator'>
+<class '__main__.Tool'> <class 'type'> <class 'method'>
 plain hi sam
 loud HI SAM
 2 the greeter just a word
 2
 hi x HI X
 ["hi a", "hi b"]
-function <function Tool.sharpen>
+<class 'function'> <function Tool.sharpen>
 42
 Missing argument x to Tool.sharpen
-method 42
-function true false
+<class 'method'> 42
+<class 'function'> true false
 11 12

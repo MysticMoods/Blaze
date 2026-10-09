@@ -10,4 +10,4 @@
 0x400000000000000000
 5 1|2|3 
 9
-string list tuple list
+<class 'str'> <class 'list'> <class 'tuple'> <class 'list'>

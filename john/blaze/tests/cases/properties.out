@@ -4,13 +4,13 @@ setter raised: width must be positive
 Cannot set 'area': property of 'Rect' has no setter
 40
 a rectangle a rectangle
-function function
-25 Rect
+<class 'function'> <class 'function'>
+25 <class '__main__.Rect'>
 4
-classmethod classmethod
+<class 'method'> <class 'method'>
 10 10
 12
 9 6 3
 7 a rectangle
-Square 16 8
+<class '__main__.Square'> 16 8
 decorator errors are compile-time; see the comment above

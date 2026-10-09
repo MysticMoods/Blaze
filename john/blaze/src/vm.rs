@@ -136,6 +136,9 @@ pub struct VM {
     /// cost a fifth of the time of a loop that constructs objects. Cleared
     /// with the other class caches.
     instance_templates: RefCell<FastMap<String, Rc<InstanceTemplate>>>,
+    /// What calling each built-in type does: `int` is bound to a
+    /// `Value::Type`, and its constructor lives here.
+    type_ctors: FastMap<String, Value>,
 }
 
 /// Never collect below this many live dicts; below it a collection cannot pay
@@ -262,20 +265,6 @@ impl VM {
         globals.insert("bool".to_string(), Value::NativeFunction(|args| {
             // `bool()` is false, as in Python.
             Ok(Value::Bool(args.first().is_some_and(is_truthy)))
-        }));
-
-        // `type(x)` names the value's type. A *string* rather than a class object:
-        // Blaze has no metaclass, and `type(x) == "int"` is what a script actually
-        // wants to write.
-        globals.insert("type".to_string(), Value::NativeFunction(|args| {
-            let val = args.first().ok_or("type() requires 1 argument")?;
-            Ok(Value::Str(match val {
-                // An instance reports its own class, not the generic "object" that
-                // `type_name` uses for error messages -- `type(p) == "Point"` is
-                // the useful answer and the one Python gives.
-                Value::Object(class_name, _) => class_name.to_string(),
-                other => type_name(other).to_string(),
-            }))
         }));
 
         // `len(x)` compiles straight to Instruction::Len, but `x.len()` goes
@@ -611,6 +600,17 @@ impl VM {
             }
         }
 
+        // `int`, `str`, `list`, ... are types, not functions: `type(3) == int`
+        // and `print(int)` say so. Each keeps its constructor for calls. One a
+        // user `def` replaced (removed just above) stays replaced.
+        let mut type_ctors = FastMap::default();
+        for name in TYPE_CONSTRUCTORS {
+            if let Some(ctor) = globals.remove(*name) {
+                type_ctors.insert(name.to_string(), ctor);
+                globals.insert(name.to_string(), Value::Type(Rc::from(*name)));
+            }
+        }
+
         let vm = Self {
             stack: Vec::new(),
             // The module-level frame holds no slots; its bindings are globals.
@@ -638,6 +638,7 @@ impl VM {
             method_cache: RefCell::new(FastMap::default()),
             mro_cache: RefCell::new(FastMap::default()),
             instance_templates: RefCell::new(FastMap::default()),
+            type_ctors,
             pending_error: None,
             native_depth: 0,
             method_kinds: program.method_kinds.clone(),
@@ -915,7 +916,11 @@ impl VM {
             }
             // The generic helpers are still ordinary globals.
             if let Some(method) = builtin_method_for(&obj, prop) {
-                match self.globals.get(method).cloned() {
+                let found = match self.globals.get(method) {
+                    Some(Value::Type(name)) => self.type_ctors.get(&**name),
+                    other => other,
+                };
+                match found.cloned() {
                     Some(Value::NativeFunction(f)) => {
                         self.stack.push(Value::BoundNative(
                             Rc::new(obj),
@@ -944,6 +949,11 @@ impl VM {
         // that does not take `self` acts as a static method.
         if let Value::Class(class) = &obj {
             let class_name = &class.name;
+            if prop == "__name__" {
+                let short = class_name.rsplit('.').next().unwrap_or(class_name);
+                self.stack.push(Value::Str(short.to_string()));
+                return Ok(());
+            }
             if let Some(value) = self.class_attribute(class_name, prop) {
                 self.stack.push(value);
                 return Ok(());
@@ -1053,10 +1063,12 @@ impl VM {
             // unbound -- the implementation every method already has as a
             // free function taking its receiver first. So
             // `sorted(words, key=str.lower)` works, as in Python.
-            Value::NativeVm(def, None)
-                if matches!(def.name, "str" | "list" | "tuple" | "set" | "dict") =>
-            {
-                let sample = match def.name {
+            Value::Type(name) if prop == "__name__" => {
+                self.stack.push(Value::Str(name.to_string()));
+            }
+            Value::Type(name) if matches!(&**name, "str" | "list" | "tuple" | "set" | "dict") => {
+                let kind: &str = name;
+                let sample = match kind {
                     "str" => Value::Str(String::new()),
                     "list" => Value::new_list(Vec::new()),
                     "tuple" => Value::Tuple(Vec::new()),
@@ -1070,7 +1082,7 @@ impl VM {
                 } else {
                     return Err(format!(
                         "No property '{}': type object '{}' has no attribute '{}'",
-                        prop, def.name, prop
+                        prop, kind, prop
                     ));
                 }
             }
@@ -2153,6 +2165,7 @@ impl VM {
                             // An object whose class defines `__call__` is called
                             // through it, as in Python.
                             let callee = match callee {
+                                Value::Type(ref name) => self.type_constructor(name)?,
                                 Value::Object(ref class, ref fields) => {
                                     match self.method_entry(class, "__call__") {
                                         Some(entry) => Value::bound_method(
@@ -3836,6 +3849,14 @@ impl VM {
         crate::instructions::ANY_DUNDER_HASH.with(|a| a.set(any));
     }
 
+    /// The constructor a built-in type calls, or why it has none.
+    fn type_constructor(&self, name: &str) -> Result<Value, String> {
+        self.type_ctors
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("TypeError: cannot create '{}' instances", name))
+    }
+
     /// Call a native function, first running `__hash__` for any argument that
     /// needs it -- see `PREHASHED`. Free when no class defines `__hash__`.
     fn call_native(
@@ -5145,6 +5166,10 @@ impl VM {
                 return self.call_value(&bound, args);
             }
         }
+        if let Value::Type(name) = callee {
+            let ctor = self.type_constructor(name)?;
+            return self.call_value(&ctor, args);
+        }
         match callee {
             Value::NativeFunction(f) => self.call_native(*f, args),
             Value::BoundNative(receiver, _, f) => {
@@ -5383,6 +5408,53 @@ fn repeat_sequence(sequence: &Value, count: &Value) -> Option<Result<Value, Stri
     }))
 }
 
+/// The built-in types that are also constructors: each global of these names
+/// becomes a `Value::Type`, and its constructor moves to `VM::type_ctors`.
+const TYPE_CONSTRUCTORS: &[&str] =
+    &["int", "float", "bool", "str", "list", "tuple", "set", "dict", "bytes", "range"];
+
+/// Python's name for a value's type: what `type(v)` is, and what it prints.
+/// An instance's type is its class, so it never reaches here.
+pub(crate) fn python_type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Nil => "NoneType",
+        Value::Int(_) | Value::BigInt(_) => "int",
+        Value::Float(_) => "float",
+        Value::Str(_) => "str",
+        Value::Bool(_) => "bool",
+        Value::List(_) => "list",
+        Value::Tuple(_) => "tuple",
+        Value::Set(_) => "set",
+        Value::Range(..) => "range",
+        Value::Dict(_) => "dict",
+        Value::Bytes(_) => "bytes",
+        Value::Object(..) => "object",
+        Value::Class(..) | Value::Type(_) => "type",
+        Value::Closure(_) | Value::Function(_) => "function",
+        Value::NativeFunction(_) | Value::NativeVm(_, None) => "builtin_function_or_method",
+        Value::BoundMethod(..)
+        | Value::BoundNative(..)
+        | Value::BoundClassMethod(..)
+        | Value::NativeVm(_, Some(_)) => "method",
+        Value::Iterator(_) => "iterator",
+        Value::Generator(_) => "generator",
+        Value::Coroutine(_) => "coroutine",
+    }
+}
+
+/// The names Blaze's `type()` gave a type before it returned type objects,
+/// which a type still compares equal to, so `type(x) == "string"` keeps
+/// working.
+pub(crate) fn blaze_type_alias(python: &str) -> &'static [&'static str] {
+    match python {
+        "str" => &["string"],
+        "NoneType" => &["nil"],
+        "type" => &["class"],
+        "builtin_function_or_method" => &["builtin", "builtin_function"],
+        _ => &[],
+    }
+}
+
 pub(crate) fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Nil => "nil",
@@ -5399,6 +5471,7 @@ pub(crate) fn type_name(v: &Value) -> &'static str {
         Value::Dict(_) => "dict",
         Value::Object(..) => "object",
         Value::Class(..) => "class",
+        Value::Type(_) => "type",
         Value::Closure(_) => "function",
         Value::NativeFunction(_) => "builtin",
         Value::Bytes(_) => "bytes",

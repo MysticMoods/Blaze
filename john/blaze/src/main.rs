@@ -421,7 +421,22 @@ fn run_native(path: &Path) -> bool {
         }
     };
     let args: Vec<String> = stdlib::SCRIPT_ARGS.get().cloned().unwrap_or_default();
-    match std::process::Command::new(&program).args(args.iter().skip(1)).status() {
+    // `ETXTBSY` (26 on Linux and macOS) means some process still holds the file
+    // open for writing -- typically a just-finished build, or a child forked
+    // elsewhere in the writer between its `fork` and `exec`, which briefly
+    // inherits the descriptor. It clears within milliseconds, so it is retried
+    // rather than reported; the test suite's parallel threads hit it often.
+    let mut status = std::process::Command::new(&program).args(args.iter().skip(1)).status();
+    for attempt in 1..=20 {
+        match &status {
+            Err(e) if cfg!(unix) && e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(5 * attempt));
+                status = std::process::Command::new(&program).args(args.iter().skip(1)).status();
+            }
+            _ => break,
+        }
+    }
+    match status {
         Ok(status) if status.success() => true,
         Ok(status) => {
             // The program's own failure code, not a generic 1, so `blaze run tool`

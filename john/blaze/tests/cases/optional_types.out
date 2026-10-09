@@ -9,6 +9,6 @@ g
 int:7
 str:x
 6
-int
-string
-bool
+<class 'int'>
+<class 'str'>
+<class 'bool'>

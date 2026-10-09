@@ -1,7 +1,7 @@
 awaited a coroutine: 3
 run returned: 30
-coroutine
-coroutine no awaits here
+<class 'coroutine'>
+<class 'coroutine'> no awaits here
 start slow
 start quick
 start mid

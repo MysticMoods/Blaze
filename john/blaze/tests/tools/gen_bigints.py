@@ -172,9 +172,9 @@ def main():
     for src in EXPRS:
         bl.append("print(%s)" % to_blaze(src))
         value = eval(src, dict(scope))  # noqa: S307
-        # `type(x)` is a string in Blaze and a class object in Python.
+        # A type prints as Python's does, `<class 'int'>`, in both languages.
         if isinstance(value, type):
-            expected.append(value.__name__)
+            expected.append(str(value))
         else:
             expected.append(fmt(value))
 

@@ -1,4 +1,4 @@
-b"hello" bytes 5
+b"hello" <class 'bytes'> 5
 b"" 0
 b"tab\there" b"\x00\xff" b"quote\"done" b"back\\slash"
 b"\n\r\t"

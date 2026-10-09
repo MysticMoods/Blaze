@@ -45,6 +45,10 @@ pub enum Key {
     Big(num_bigint::BigInt),
     /// An instance: by identity, or by its `__hash__` -- see [`ObjectKey`].
     Object(Rc<ObjectKey>),
+    /// A built-in type, `{int: .., str: ..}`. Kept apart from `Str`: a type
+    /// compares equal to its name for compatibility, but as a key it is its
+    /// own thing, as it is in Python.
+    Type(Rc<str>),
 }
 
 /// An instance used as a dict key or set member.
@@ -144,6 +148,7 @@ impl Key {
             Value::Function(name) => Key::Func(name.clone()),
             Value::BigInt(n) => Key::Big((**n).clone()),
             Value::Object(class, fields) => return Key::of_object(v, class, fields),
+            Value::Type(name) => Key::Type(Rc::clone(name)),
             // A tuple is immutable, so it is hashable exactly when every
             // element is — again matching Python.
             Value::Tuple(items) => {
@@ -170,6 +175,7 @@ impl Key {
             Value::Function(name) => Key::Func(name),
             Value::BigInt(n) => Key::Big(Rc::try_unwrap(n).unwrap_or_else(|rc| (*rc).clone())),
             Value::Object(ref class, ref fields) => return Key::of_object(&v, class, fields),
+            Value::Type(name) => Key::Type(name),
             Value::Tuple(items) => Key::Tuple(
                 items
                     .into_iter()
@@ -231,6 +237,7 @@ impl Key {
             Key::Func(name) => Value::Function(name.clone()),
             Key::Big(n) => Value::integer(n.clone()),
             Key::Object(o) => o.value.clone(),
+            Key::Type(name) => Value::Type(Rc::clone(name)),
         }
     }
 
@@ -259,6 +266,8 @@ impl PartialEq for Key {
             (Key::Big(a), Key::Big(b)) => a == b,
             (Key::Object(a), Key::Object(b)) => a.identity == b.identity,
             (Key::Object(_), _) | (_, Key::Object(_)) => false,
+            (Key::Type(a), Key::Type(b)) => a == b,
+            (Key::Type(_), _) | (_, Key::Type(_)) => false,
             // A huge integer and a float can still be the same number, and the
             // comparison has to be exact: going through `as_number` would round
             // the integer to 53 bits and call two different numbers equal.
@@ -334,6 +343,10 @@ impl std::hash::Hash for Key {
                 6u8.hash(state);
                 o.identity.hash(state);
             }
+            Key::Type(name) => {
+                7u8.hash(state);
+                name.hash(state);
+            }
             // The numeric tag, because a `Big` can equal an integral `Float` and
             // equal keys must hash equally. A float that large is integral by
             // construction, so both sides reach the same `Big` here.
@@ -390,6 +403,7 @@ impl Ord for Key {
                 Key::Func(_) => 4,
                 Key::Bytes(_) => 5,
                 Key::Object(_) => 6,
+                Key::Type(_) => 7,
             }
         }
         fn as_f64(k: &Key) -> f64 {
@@ -412,6 +426,7 @@ impl Ord for Key {
             // By address or by hash: stable within a run, which is all a set of
             // objects can promise -- Python's order for one is arbitrary too.
             (Key::Object(a), Key::Object(b)) => a.identity.cmp(&b.identity),
+            (Key::Type(a), Key::Type(b)) => a.cmp(b),
             // A `Big` against anything else numeric: `as_f64` is enough, because
             // a `Big` is by construction outside the `i64` range and so is never
             // close enough to an `Int` for rounding to matter. Only a float can
@@ -618,6 +633,10 @@ pub enum Value {
     /// Behind an `Rc` to keep `Value` small: every stack slot is as large as
     /// the largest variant, and inline this one made `Value` 104 bytes.
     Class(Rc<ClassValue>),
+    /// A built-in type as a value: what `type(3)` returns and what `int`,
+    /// `str`, and `list` are bound to. Holds Python's name for the type.
+    /// Calling one calls the type's constructor; see `VM::type_ctors`.
+    Type(Rc<str>),
     NativeFunction(fn(Vec<Value>) -> Result<Value, String>),
     /// A `@classmethod` with its class bound: the class value becomes the first
     /// argument, the way a `BoundMethod` supplies the instance. Carries the class
@@ -1031,6 +1050,17 @@ pub struct ClosureData {
     pub captured: Vec<Rc<RefCell<Value>>>,
 }
 
+/// A class as Python shows it, qualified by its module: `<class '__main__.P'>`
+/// for one the script declared, `<class 'shapes.Shape'>` for an imported one,
+/// whose name already carries its module.
+fn class_repr(name: &str) -> String {
+    if name.contains('.') {
+        format!("<class '{}'>", name)
+    } else {
+        format!("<class '__main__.{}'>", name)
+    }
+}
+
 /// A string as `repr` shows it: quoted, with the backslash, the quote, and
 /// every control character escaped -- `"a\nb"`, never a raw line break, so a
 /// nested string always reads back as one value. Python's escapes for the
@@ -1376,7 +1406,8 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
         Value::BoundMethod(b) => format!("<method {}.{}>", b.class, b.method()),
         Value::BoundNative(_, n, _) => format!("<method {}>", n),
         Value::Closure(c) => format!("<closure {}>", c.function),
-        Value::Class(c) => format!("<class {}>", c.name),
+        Value::Class(c) => class_repr(&c.name),
+        Value::Type(name) => format!("<class '{}'>", name),
         Value::NativeFunction(_) => "<native fn>".to_string(),
         Value::NativeVm(d, recv) => match recv {
             Some(_) => format!("<method {}>", d.name),
@@ -1542,6 +1573,14 @@ impl PartialEq for Value {
             (Value::Int(a), Value::Float(b)) => (*a as f64) == *b,
             (Value::Float(a), Value::Int(b)) => *a == (*b as f64),
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Type(a), Value::Type(b)) => a == b,
+            // `type(x) == "int"` predates type objects and is how Blaze code
+            // tests a type, so a type still equals its name -- Python's or
+            // Blaze's own (`"str"` or `"string"`) -- and a class its name.
+            (Value::Type(t), Value::Str(s)) | (Value::Str(s), Value::Type(t)) => {
+                **t == **s || crate::vm::blaze_type_alias(t).contains(&s.as_str())
+            }
+            (Value::Class(c), Value::Str(s)) | (Value::Str(s), Value::Class(c)) => c.name == *s,
             (Value::Bytes(a), Value::Bytes(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::BigInt(a), Value::BigInt(b)) => a == b,
@@ -1654,7 +1693,8 @@ impl std::fmt::Debug for Value {
             Value::BoundMethod(b) => write!(f, "<method {}.{}>", b.class, b.method()),
             Value::BoundNative(_, n, _) => write!(f, "<method {}>", n),
             Value::Closure(c) => write!(f, "<closure {}>", c.function),
-            Value::Class(c) => write!(f, "<class {}>", c.name),
+            Value::Class(c) => write!(f, "{}", class_repr(&c.name)),
+            Value::Type(name) => write!(f, "<class '{}'>", name),
             Value::NativeFunction(_) => write!(f, "<native fn>"),
             Value::NativeVm(d, _) => write!(f, "<native fn {}>", d.name),
             Value::Function(name) => write!(f, "<function {}>", name),

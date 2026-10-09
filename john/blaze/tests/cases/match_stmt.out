@@ -14,5 +14,5 @@ keyword class pattern 1 2
 sequence 1 2
 sequence 1 2
 not a sequence: ab
-1 [2, 3] list
+1 [2, 3] <class 'list'>
 pattern errors are compile-time; see the comment above
