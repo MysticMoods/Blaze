@@ -33,15 +33,14 @@ cargo build                      # debug
 cargo build --release            # release (what the installer packages)
 cargo run -- run tests\test_math.bl
 cargo run                        # no args -> interactive REPL
-cargo clippy --all-targets          # must report no *errors*: CI runs it
+cargo clippy --all-targets -- -D warnings   # CI runs exactly this
 ```
 
 `parser.rs` allows `clippy::result_large_err` file-wide: every combinator
 closure returns chumsky's `Simple<Token>`, and the lint repeated once per
-grammar rule. Watch for clippy **errors** as well as the warning count — a
-deny-level lint (such as `approx_constant` on a test value of 3.14159) stops
-clippy linting that target, so a warning count can look healthy while CI
-would fail.
+grammar rule. The backlog is otherwise at zero and CI denies warnings, so a new
+lint fails the build; where a lint is wrong for one site, allow it there with a
+comment saying why (`LANCZOS_C` keeps its published digits that way).
 
 The `blaze` CLI (see `print_usage` in [main.rs](john/blaze/src/main.rs)):
 

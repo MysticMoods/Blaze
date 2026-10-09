@@ -76,9 +76,9 @@ jobs:
         with:
           workspaces: john/blaze
 
-      # Not yet `-D warnings`: there is a pre-existing backlog (mostly
-      # `result_large_err` from chumsky's `select!` macro). Tighten once cleared.
+      # The backlog is cleared, so any new lint fails the job. A lint that is
+      # wrong for a particular site gets a targeted `#[allow]` with a reason.
       - name: Clippy
-        run: cargo clippy --all-targets
+        run: cargo clippy --all-targets -- -D warnings
         env:
           RUSTFLAGS: ""

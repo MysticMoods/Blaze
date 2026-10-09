@@ -648,7 +648,7 @@ fn run_repl() {
 
     let empty_prog = crate::compiler::CompiledProgram {
         instructions: vec![Instruction::Halt],
-        instruction_spans: vec![0..0],
+        instruction_spans: vec![std::ops::Range { start: 0, end: 0 }],
         functions: std::collections::HashMap::new(),
         function_params: std::collections::HashMap::new(),
         classes: std::collections::HashMap::new(),

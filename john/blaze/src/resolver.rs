@@ -364,7 +364,7 @@ fn collect_comp_vars_inner(expr: &Expr, out: &mut Vec<String>) {
 /// Apply `f` to every expression directly held by a statement.
 pub fn walk_statement_exprs(stmt: &Statement, f: &mut impl FnMut(&Expr)) {
     match &stmt.node {
-        StatementNode::Assignment { values, .. } => values.iter().for_each(|e| f(e)),
+        StatementNode::Assignment { values, .. } => values.iter().for_each(f),
         StatementNode::SetProperty { obj, value, .. } => {
             f(obj);
             f(value);

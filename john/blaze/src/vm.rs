@@ -5683,9 +5683,9 @@ fn bind_arguments(
                 // Without keywords, everything left takes its default here and
                 // the second pass below has nothing to do.
                 if kw_names.is_empty() {
-                    for j in i..sig.params.len() {
+                    for (j, slot) in slots.iter_mut().enumerate().take(sig.params.len()).skip(i) {
                         match sig.defaults.get(j).and_then(|d| d.as_ref()) {
-                            Some(default) => slots[j] = deep_copy(default),
+                            Some(default) => *slot = deep_copy(default),
                             None => {
                                 return Err(format!(
                                     "Missing argument {} to {}",

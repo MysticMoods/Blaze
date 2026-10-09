@@ -586,15 +586,15 @@ pub fn optimize_bytecode(
         }
     }
 
-    for (_, start_pc) in functions.iter_mut() {
+    for start_pc in functions.values_mut() {
         if let Some(&new_pc) = index_map.get(start_pc) {
             *start_pc = new_pc + offset;
         }
     }
     
-    for (_, class_val) in classes.iter_mut() {
+    for class_val in classes.values_mut() {
         if let Value::Class(class) = class_val {
-            for (_, start_pc) in std::rc::Rc::make_mut(class).methods.iter_mut() {
+            for start_pc in std::rc::Rc::make_mut(class).methods.values_mut() {
                 if let Some(&new_pc) = index_map.get(start_pc) {
                     *start_pc = new_pc + offset;
                 }

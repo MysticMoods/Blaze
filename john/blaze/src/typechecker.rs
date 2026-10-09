@@ -924,12 +924,10 @@ fn check_one_method_decorators(class: &ClassDef, method: &FunctionDef) -> Result
                 crate::compiler::DecoratorRole::Setter => is_setter = true,
             }
         }
-        if is_setter && seen_kind.is_some() {
+        if let (true, Some(kind)) = (is_setter, &seen_kind) {
             return Err(format!(
                 "In class '{}': '{}' cannot be both a setter and {:?}",
-                class.name,
-                method.name,
-                seen_kind.unwrap()
+                class.name, method.name, kind
             ));
         }
         // A setter needs a getter: without one, reading the attribute would find no

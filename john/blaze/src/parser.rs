@@ -291,6 +291,9 @@ fn comprehension_targets(targets: Vec<crate::ast::Target>) -> (String, Vec<crate
     }
 }
 
+/// An assignment's targets as parsed: each name, and whether it was starred.
+type StarTargets = Vec<(bool, String)>;
+
 /// The name `a..b` calls `range` by. It holds a `#`, which starts a comment,
 /// so no program can rebind it; `VM::new` registers it beside `range`.
 pub const RANGE_BUILTIN: &str = "range#builtin";
@@ -968,7 +971,7 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             )
             .then_ignore(just(Token::Assign))
             .then(expr.clone().separated_by(just(Token::Comma)).at_least(1))
-            .try_map(|((targets, types_opt), mut values): ((Vec<(bool, String)>, _), Vec<Expr>), span| {
+            .try_map(|((targets, types_opt), mut values): ((StarTargets, _), Vec<Expr>), span| {
                 let stars: Vec<usize> =
                     targets.iter().enumerate().filter(|(_, (s, _))| *s).map(|(i, _)| i).collect();
                 let names: Vec<String> = targets.into_iter().map(|(_, n)| n).collect();

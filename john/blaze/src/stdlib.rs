@@ -471,6 +471,9 @@ fn numbers(args: &[Value], i: usize, who: &str) -> Result<Vec<f64>, String> {
 /// Lanczos approximation, g=7 n=9 — accurate to roughly 1e-15 relative, which
 /// is what CPython's own implementation targets.
 const LANCZOS_G: f64 = 7.0;
+// Kept digit for digit as published, so they can be checked against the
+// reference; the extra digits round to the same `f64`.
+#[allow(clippy::excessive_precision)]
 const LANCZOS_C: [f64; 9] = [
     0.99999999999980993,
     676.5203681218851,
@@ -582,18 +585,16 @@ fn erfc_fn(x: f64) -> f64 {
     if x > 30.0 {
         return 0.0;
     }
-    // Lentz's algorithm on the continued fraction for erfc.
+    // Lentz's algorithm on the continued fraction
+    //   erfc(x) = exp(-x²)/√π · 1/(x + (1/2)/(x + 1/(x + (3/2)/(x + ...))))
+    // -- every partial denominator is x, the numerators run 1, 1/2, 1, 3/2, ...
     let tiny = 1e-300;
     let mut f = tiny;
     let mut c = f;
     let mut d = 0.0f64;
     for i in 0..300 {
-        let (a, b) = if i == 0 {
-            (1.0, x)
-        } else {
-            (i as f64 / 2.0, if i % 2 == 1 { x } else { x })
-        };
-        let (a, b) = if i == 0 { (a, b) } else { (a, b) };
+        let a = if i == 0 { 1.0 } else { i as f64 / 2.0 };
+        let b = x;
         d = b + a * d;
         if d.abs() < tiny {
             d = tiny;
