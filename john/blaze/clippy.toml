@@ -1,0 +1,5 @@
+# `Key::Object` carries the instance it stands for, and an instance has
+# interior mutability -- but a key's `Hash` and `Eq` read only its identity
+# (an address, or what `__hash__` returned when the key was made), which no
+# mutation can change. See `ObjectKey` in src/instructions.rs.
+ignore-interior-mutability = ["blaze::instructions::Key", "blaze::instructions::ObjectKey"]

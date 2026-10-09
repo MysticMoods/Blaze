@@ -547,7 +547,10 @@ pub static SET: NativeVmDef = NativeVmDef {
     func: |vm, args| match optional(&args[0]) {
         // `{}` is the empty dict, so `set()` is how the empty set is spelled.
         None => Value::new_set(Vec::new()),
-        Some(v) => Value::new_set(items_of(vm, v, "set")?),
+        Some(v) => {
+            let items = items_of(vm, v, "set")?;
+            vm.set_of(items)
+        }
     },
 };
 
@@ -595,7 +598,7 @@ pub static DICT: NativeVmDef = NativeVmDef {
                         );
                         return fail(vm, "ValueError", message);
                     };
-                    out.insert(crate::instructions::Key::from_owned(key)?, value);
+                    out.insert(vm.key_of(key)?, value);
                 }
             }
         }
@@ -976,9 +979,9 @@ fn mod_inverse(a: &num_bigint::BigInt, m: &num_bigint::BigInt) -> Option<num_big
 pub static HASH: NativeVmDef = NativeVmDef {
     name: "hash",
     params: &["object"],
-    func: |_, args| {
+    func: |vm, args| {
         use std::hash::{Hash, Hasher};
-        let key = crate::instructions::Key::of(&args[0])?;
+        let key = vm.key_of(args[0].clone())?;
         let mut hasher = crate::fxhash::FxHasher::default();
         key.hash(&mut hasher);
         Ok(Value::Int(hasher.finish() as i64))
@@ -1165,6 +1168,7 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<&'static NativeVmDef> 
         (Value::Generator(_), "send") => Some(&SEND),
         (Value::Generator(_), "throw") => Some(&GEN_THROW),
         (Value::Generator(_), "close") => Some(&GEN_CLOSE),
+        (Value::Object(..), name) if crate::files::is_file(receiver) => crate::files::method_for(name),
         _ => None,
     }
 }

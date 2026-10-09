@@ -757,7 +757,17 @@ fn collect_assigned_fields(
     for stmt in body {
         match &stmt.node {
             StatementNode::SetProperty { obj, property, value } => {
-                if let BlazeType::Custom(class) = infer(obj, scope, &mut Vec::new()) {
+                // `C.x = v` on the class itself introduces a class attribute,
+                // which every instance then reads.
+                let receiver = match obj {
+                    Expr::Variable(name)
+                        if !scope.vars.contains_key(name) && scope.classes.contains_key(name) =>
+                    {
+                        BlazeType::Custom(name.clone())
+                    }
+                    _ => infer(obj, scope, &mut Vec::new()),
+                };
+                if let BlazeType::Custom(class) = receiver {
                     let ty = infer(value, scope, &mut Vec::new());
                     let fields = found.entry(class).or_default();
                     // Two assignments of different types widen to their join,
@@ -825,10 +835,13 @@ fn bound_arity(method: &FunctionDef) -> (usize, Option<usize>) {
 /// no maximum; a default makes a parameter optional.
 fn arity_of(func: &FunctionDef) -> (usize, Option<usize>) {
     let required = func.params.iter().filter(|p| p.default.is_none()).count();
+    // Keyword-only parameters count towards what is required (the arity check
+    // runs only on calls with no keywords) but never towards what a position
+    // can fill.
     let max = if func.vararg.is_some() {
         None
     } else {
-        Some(func.params.len())
+        Some(func.params.len() - func.kwonly)
     };
     (required, max)
 }
@@ -1185,9 +1198,10 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
             infer(target, env, out);
             infer(value, env, out);
         }
-        StatementNode::ExprStatement(e) | StatementNode::Throw(e) | StatementNode::Delete(e) => {
+        StatementNode::ExprStatement(e) | StatementNode::Throw(Some(e)) | StatementNode::Delete(e) => {
             infer(e, env, out);
         }
+        StatementNode::Throw(None) => {}
         StatementNode::Assert(cond, message) => {
             infer(cond, env, out);
             if let Some(m) = message {

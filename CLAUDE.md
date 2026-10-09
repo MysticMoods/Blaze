@@ -642,8 +642,29 @@ against the old return type.
 be a key itself — it holds an `f64` (neither `Eq` nor `Hash`) and `Rc<RefCell<..>>`
 containers, whose contents can change after insertion and would strand an entry under
 a hash that no longer matches. `Key` is the closed set of immutable hashable shapes:
-`Nil`, `Int`, `Bool`, `Float(u64 bits)`, `Str`, and `Tuple(Vec<Key>)`. Anything else
-is rejected, as Python rejects it — `Key::of` returns `unhashable type: list`.
+`Nil`, `Int`, `Bool`, `Float(u64 bits)`, `Str`, `Bytes`, `Func`, `Big`,
+`Tuple(Vec<Key>)`, and `Object`. Anything else is rejected, as Python rejects it —
+`Key::of` returns `unhashable type: list`.
+
+**An instance is a key by Python's rule**, decided per class through the MRO:
+`__hash__` if it has one; otherwise `__eq__` alone makes it unhashable; otherwise
+identity. `Key::Object` carries the instance (so `keys()` gives it back) plus an
+`ObjectIdentity` — its address, or its class and what `__hash__` returned — and
+`Hash`/`Eq` read only the identity. Three consequences:
+
+- **`__eq__` is never consulted.** A map cannot call back into Blaze, so two keys
+  whose `__hash__` agree *are* the same key. Right for every `__hash__` written as
+  `hash((self.x, self.y))`; wrong only for a deliberate collision.
+- **Only the VM can run `__hash__`**, so `VM::key_of` is how every instruction
+  builds a key, and `Key::of` (no VM) reads `HASH_RULES`, a thread-local table
+  `refresh_hash_rules` rebuilds whenever classes change. For the plain-function
+  builtins (`d.get(p)`, `s.add(p)`), `VM::call_native` runs `__hash__` for their
+  arguments first and parks the keys in `PREHASHED` for the call's duration —
+  costing one `Cell` read per native call while no class defines `__hash__`.
+  Anything still out of reach says so rather than hashing by identity.
+- **A key can now reach a container**, so `gc_collect`'s `mark` walks dict keys
+  and sets (`mark_key`). `clippy.toml` tells `mutable_key_type` that `Key`'s
+  interior mutability is not part of its hash.
 
 **Object fields are `Key::Str`.** Objects and dicts share one representation, so they
 also share one GC registry (`ALLOCATED_DICTS`). Splitting them would mean a second
@@ -705,12 +726,12 @@ hasher (ahash) was tried first and measured slower overall; this was not.
 mutation like Python's, and membership is a hash lookup rather than the linear scan
 over a `Vec<Value>` it used to be.
 
-Storing `Key` rather than `Value` has a second consequence worth knowing: a `Key`
-can only contain other `Key`s, so **a set can never hold a reference back to a
-container.** Sets therefore cannot form a cycle, need no entry in
-`ALLOCATED_DICTS`/`ALLOCATED_LISTS`, and are deliberately absent from
-`gc_collect`'s `mark`. They are also the one container `format_value` needs no
-cycle guard for.
+Storing `Key` rather than `Value` means a set reaches a container only through an
+instance key (`Key::Object`). Sets therefore need no entry in
+`ALLOCATED_DICTS`/`ALLOCATED_LISTS` — nothing is ever cleared *from* one — but
+`gc_collect`'s `mark` walks them, since the instance a key holds is reachable
+through nothing else. `format_value` still needs no cycle guard for them: an
+instance prints as `<object C>`, without descending.
 
 Three places commit to an order Python leaves unspecified — display, iteration
 (`sequence_items`), and `pop`, which takes the smallest element. All sorted: a
@@ -734,8 +755,10 @@ unclosed literal is reported as "unterminated string literal"
 
 `Value::Str` holds the **cooked** string — no surrounding quotes. `cook_string` in
 [lexer.rs](john/blaze/src/lexer.rs) is the single place delimiters are stripped and
-escapes (`\n`, `\t`, `\r`, `\0`, `\\`, `\"`) are resolved; an unrecognized escape keeps
-its backslash, as in Python. Do not re-add `trim_matches('"')` anywhere — an earlier
+escapes (`\n`, `\t`, `\r`, `\0`, `\a`, `\b`, `\f`, `\v`, `\\`, `\"`, `\'`, and the
+numeric `\xNN`, `\uNNNN`, `\UNNNNNNNN`) are resolved; an unrecognized escape keeps
+its backslash, as in Python. `repr` escapes the other way: a nested string shows its
+control characters as `\n`, `\t`, `\xNN`, so it always reads back as one value. Do not re-add `trim_matches('"')` anywhere — an earlier
 design stored the quotes inline and required ~44 such calls.
 
 `Value::List` is `Rc<RefCell<Vec<Value>>>`, giving lists **reference semantics** like
@@ -985,6 +1008,44 @@ Mechanics:
   default.
 
 Absent: a decorator that wraps a method, and `@property` on anything but a method.
+
+### Class attributes
+
+`count = 0` in a class body is a **class attribute**, stored in the class's
+`fields` — an `Rc<RefCell<..>>` shared by every copy of the class value, so
+`C.count += 1` from anywhere is seen everywhere. `C.x` reads it through the MRO;
+`C.x = v` writes the class's *own* table, never a base's, as Python does, and
+clears the instance templates so later instances start from the new value.
+
+Instances still get **their own copy** of each attribute when constructed (the
+deliberate guarantee that no two instances share a mutable default), and an
+instance missing a name falls back to the class — which is what makes
+`C.added_later = 1; old_instance.added_later` work. The one divergence: an
+instance made *before* `C.x` changed keeps the value it was seeded with, where
+Python's would read the class's current one.
+
+### Exceptions, parameters, and files, the Python way
+
+- **Bare `raise`** re-throws what the innermost `catch`/`except` caught, read from
+  that clause's hidden temporary (`Loops::handling`) — so rebinding `e` inside the
+  clause changes nothing, as in Python. Outside any clause it is
+  `RuntimeError: No active exception to reraise`. Like `return`, it takes the next
+  expression as its operand if one follows on any line.
+- **Keyword-only parameters**: anything after `*args` or a bare `*`.
+  `FunctionDef::kwonly` and `FunctionSignature::kwonly` count them from the end of
+  `params`; they occupy ordinary slots, and `bind_arguments` simply stops the
+  positional fill before them. A required one may follow a defaulted positional.
+  `order_params` in the parser checks the list's order with specific errors.
+- **`open()` returns a file object** ([files.rs](john/blaze/src/files.rs)): an
+  instance of `_io.TextIOWrapper`, a class name no source can declare (it contains
+  a `.`), with `name`/`mode`/`closed` fields and `read`, `readline`, `readlines`,
+  `write`, `writelines`, `seek`, `tell`, `flush`, `close`. It iterates over its
+  lines, closes at the end of a `with`, reads `bytes` in a `b` mode, and accepts
+  `encoding=` (text is always UTF-8). Failures are typed — `FileNotFoundError`,
+  `PermissionError`, `FileExistsError`, `IsADirectoryError` under `OSError`, which
+  sits under `IOError` so `catch e (IOError)` takes them all — and a closed file
+  raises `ValueError`. The free `read(f)`, `write(f, s)`, `close(f)` are the same
+  defs.
 
 ### Attributes by name: `getattr`, `setattr`, `hasattr`
 
@@ -1597,7 +1658,7 @@ Rust's process-wide handles, so mixing a line read and a byte read is consistent
 
 `sys.argv` comes from `stdlib::SCRIPT_ARGS`, a `OnceLock` that `main` fills with everything from the script path onward — so `blaze run x.bl --flag` gives the script `["x.bl", "--flag"]`. It must be set before the VM starts, and both the `run` subcommand and the bare `blaze x.bl` shorthand set it.
 
-Resources that can't be represented as a `Value` (files, sockets, sqlite connections, loaded libraries, GUI widgets) are kept in **thread-local `RefCell<HashMap<i64, T>>` tables with an incrementing counter, and Blaze code holds an opaque `Value::Int` handle**. This pattern recurs in `vm.rs` (`FILES`), `stdlib.rs` (`SOCKETS`, `SQLITE_DBS`, `WINDOWS`/`BUTTONS`/`LABELS`/`TEXT_INPUTS`), and `ffi.rs` (`LIBRARIES`).
+Resources that can't be represented as a `Value` (files, sockets, sqlite connections, loaded libraries, GUI widgets) are kept in **thread-local `RefCell<HashMap<i64, T>>` tables with an incrementing counter, and Blaze code holds an opaque `Value::Int` handle**. This pattern recurs in `files.rs` (`OPEN`, behind a file object's hidden `#handle` field), `stdlib.rs` (`SOCKETS`, `SQLITE_DBS`, `WINDOWS`/`BUTTONS`/`LABELS`/`TEXT_INPUTS`), and `ffi.rs` (`LIBRARIES`).
 
 Because the tables are thread-*local*, `thread.spawn` cannot share them: it
 re-lexes and re-compiles `GLOBAL_CODE` from scratch in the new thread and runs the
@@ -1678,7 +1739,7 @@ Treat these as pre-existing, not as things you broke:
   `sum(map(f, range(300k)))`, which is the price of laziness working at all.
   Two consequences: `print(map(...))` shows `<iterator>`, and a lazy iterator
   raises when *consumed*, not when built.
-- `with expr as name { }` runs `__enter__`/`__exit__`, and closes a file handle (an opaque `Value::Int`) when the value has no protocol. It compiles to the same `SetupTry`/`EndFinally` shape as `try`/`finally`, with `NO_CATCH`.
+- `with expr as name { }` runs `__enter__`/`__exit__`, and closes a file object, whose class has no Blaze methods to dispatch to. It compiles to the same `SetupTry`/`EndFinally` shape as `try`/`finally`, with `NO_CATCH`.
 - `Instruction::Call` is an `unreachable!()` variant — `CallDynamic` does all the work. (`MakeTuple` and `MakeSet` are *not* dead any more; tuple and set literals emit them.)
 - `blaze compile` writes C but never invokes a C compiler. It covers only a subset of the language — but that subset is now enforced, and verified against the interpreter by a differential test, rather than silently miscompiled. Every construct added since (`match`, `await`, a bignum literal) is named in its rejection list; the C runtime's `Value` holds an `int64_t`, so an arbitrary-precision literal has nowhere to go.
 - Sets and dicts have no positional access, so `make_iterator` flattens them to a

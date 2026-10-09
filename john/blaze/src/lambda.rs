@@ -92,6 +92,7 @@ fn lift(
                     .iter()
                     .map(|p| Param { name: p.clone(), ty: BlazeType::Any, default: None })
                     .collect(),
+                kwonly: 0,
                 vararg: None,
                 kwarg: None,
                 return_type: None,
@@ -175,6 +176,7 @@ fn lift_generator(
         name: name.clone(),
         decorators: Vec::new(),
         params: vec![Param { name: source, ty: BlazeType::Any, default: None }],
+        kwonly: 0,
         vararg: None,
         kwarg: None,
         return_type: None,
@@ -269,9 +271,10 @@ fn own_exprs_mut(node: &mut StatementNode) -> Vec<&mut Expr> {
         }
         StatementNode::ForBlock { iterable, .. } => vec![iterable],
         StatementNode::Return(value) => value.iter_mut().collect(),
-        StatementNode::ExprStatement(e) | StatementNode::Throw(e) | StatementNode::Delete(e) => {
+        StatementNode::ExprStatement(e) | StatementNode::Throw(Some(e)) | StatementNode::Delete(e) => {
             vec![e]
         }
+        StatementNode::Throw(None) => vec![],
         StatementNode::Assert(condition, message) => {
             let mut out = vec![condition];
             out.extend(message.iter_mut());

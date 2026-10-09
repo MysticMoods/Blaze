@@ -544,7 +544,9 @@ pub enum StatementNode {
     Nonlocal(Vec<String>),
 
     // `throw <expr>` — raise any value as an error.
-    Throw(Expr),
+    /// `throw e`; `None` is a bare `raise`, which re-throws the error the
+    /// innermost enclosing `catch`/`except` is handling.
+    Throw(Option<Expr>),
 
     // `assert <cond>` — raise if the condition is falsy. The optional second
     // expression becomes the error message.
@@ -618,6 +620,10 @@ pub struct FunctionDef {
     /// `@a @b def f` binds `f = a(b(f))`, as in Python.
     pub decorators: Vec<Expr>,
     pub params: Vec<Param>,
+    /// How many of `params`, counted from the end, are keyword-only -- those
+    /// written after `*args` or a bare `*`. They still occupy ordinary slots;
+    /// only a positional argument cannot reach them.
+    pub kwonly: usize,
     pub vararg: Option<(String, BlazeType)>,
     /// `**options`: keywords no named parameter claims, collected in a dict.
     pub kwarg: Option<String>,

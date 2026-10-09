@@ -15,6 +15,7 @@ mod names;
 mod resolver;
 mod fxhash;
 mod fieldmap;
+mod files;
 mod format_spec;
 mod lambda;
 mod instructions;

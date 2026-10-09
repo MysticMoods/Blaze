@@ -239,9 +239,10 @@ impl Checker<'_> {
                     self.expr(value, span);
                 }
             }
-            StatementNode::ExprStatement(e) | StatementNode::Throw(e) | StatementNode::Delete(e) => {
+            StatementNode::ExprStatement(e) | StatementNode::Throw(Some(e)) | StatementNode::Delete(e) => {
                 self.expr(e, span)
             }
+            StatementNode::Throw(None) => {}
             StatementNode::Assert(condition, message) => {
                 self.expr(condition, span);
                 if let Some(message) = message {
@@ -428,7 +429,8 @@ fn statement_exprs(stmt: &Statement) -> Vec<&Expr> {
         }
         StatementNode::ForBlock { iterable, .. } => vec![iterable],
         StatementNode::Return(value) => value.iter().collect(),
-        StatementNode::ExprStatement(e) | StatementNode::Throw(e) | StatementNode::Delete(e) => vec![e],
+        StatementNode::ExprStatement(e) | StatementNode::Throw(Some(e)) | StatementNode::Delete(e) => vec![e],
+        StatementNode::Throw(None) => vec![],
         StatementNode::Assert(condition, message) => {
             std::iter::once(condition).chain(message.iter()).collect()
         }

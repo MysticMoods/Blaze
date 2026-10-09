@@ -25,8 +25,7 @@ a,b
 plain "has,comma"
 a,b
 1,2
-[["a", "line1
-line2"]]
+[["a", "line1\nline2"]]
 a%20b/c%3F a%20b%2Fc%3F
 a+b a b!
 héllo

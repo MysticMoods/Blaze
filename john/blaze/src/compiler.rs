@@ -114,6 +114,8 @@ impl Temp {
 #[derive(Clone, Debug, Default)]
 pub struct FunctionSignature {
     pub params: Vec<String>,
+    /// How many of `params`, from the end, only a keyword can fill.
+    pub kwonly: usize,
     /// Parallel to `params`; `None` means the argument is required.
     pub defaults: Vec<Option<Value>>,
     pub vararg: Option<String>,
@@ -259,12 +261,14 @@ pub fn const_value(expr: &Expr) -> Option<Value> {
 
 fn signature_of(
     params: &[crate::ast::Param],
+    kwonly: usize,
     vararg: Option<String>,
     kwarg: Option<String>,
     scope: &FnScope,
 ) -> FunctionSignature {
     FunctionSignature {
         params: params.iter().map(|p| p.name.clone()).collect(),
+        kwonly,
         defaults: params
             .iter()
             .map(|p| p.default.as_ref().and_then(const_value))
@@ -318,7 +322,7 @@ fn compile_function_body(
     instructions.push(Instruction::Return);
     spans.push(0..0);
 
-    let mut sig = signature_of(&func.params, vararg_name, kwarg_name, &fn_scope);
+    let mut sig = signature_of(&func.params, func.kwonly, vararg_name, kwarg_name, &fn_scope);
     // Read off the emitted code rather than re-walking the AST. A nested `def` is
     // compiled out-of-line through `pending`, so its `yield` lands outside this
     // range and cannot make the *enclosing* function a generator by mistake —
@@ -456,7 +460,7 @@ pub fn compile_to_bytecode(program: Program, offset: usize) -> CompiledProgram {
                 name: c.name.clone(),
                 extends: c.extends.clone(),
                 methods,
-                fields: std::rc::Rc::new(fields),
+                fields: std::rc::Rc::new(std::cell::RefCell::new(fields)),
             })),
         );
     }
@@ -628,6 +632,9 @@ pub struct Loops {
     stack: Vec<LoopCtx>,
     /// Handlers the VM will have on its stack when control reaches here.
     try_depth: usize,
+    /// The error each enclosing `catch` clause is handling, innermost last:
+    /// what a bare `raise` re-throws.
+    handling: Vec<Temp>,
 }
 
 impl Loops {
@@ -1309,8 +1316,30 @@ pub fn compile_statement_in(
             program.push(Instruction::EndFinally);
             spans.push(span.clone());
         }
-        StatementNode::Throw(value) => {
+        StatementNode::Throw(Some(value)) => {
             compile_expr(&value, program, spans, &span, scope, pending);
+            program.push(Instruction::Throw);
+            spans.push(span.clone());
+        }
+        StatementNode::Throw(None) => {
+            // A bare `raise` re-throws the error the innermost clause caught,
+            // read from that clause's own temporary -- so rebinding `e` inside
+            // the clause does not change what is re-thrown, as in Python.
+            // Outside any clause there is nothing to re-throw.
+            match loops.handling.last() {
+                Some(caught) => {
+                    program.push(caught.load());
+                    spans.push(span.clone());
+                }
+                None => {
+                    let error = Expr::Call {
+                        callee: Box::new(Expr::Variable("RuntimeError".into())),
+                        arguments: vec![Expr::String("No active exception to reraise".into())],
+                        keywords: vec![],
+                    };
+                    compile_expr(&error, program, spans, &span, scope, pending);
+                }
+            }
             program.push(Instruction::Throw);
             spans.push(span.clone());
         }
@@ -1383,9 +1412,11 @@ pub fn compile_statement_in(
                     if catch_owes_finally {
                         loops.enter_try();
                     }
+                    loops.handling.push(error_slot.clone());
                     for s in clause.body.iter() {
                         compile_statement_in(s.clone(), program, spans, loops, scope, pending);
                     }
+                    loops.handling.pop();
                     if catch_owes_finally {
                         loops.leave_try();
                         program.push(Instruction::ClearTry);

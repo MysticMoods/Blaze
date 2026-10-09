@@ -43,9 +43,95 @@ pub enum Key {
     /// can never be equal to an `Int` key and the two need no unification. A
     /// `Big` *can* equal a `Float`, though, when the float is integral and huge.
     Big(num_bigint::BigInt),
+    /// An instance: by identity, or by its `__hash__` -- see [`ObjectKey`].
+    Object(Rc<ObjectKey>),
+}
+
+/// An instance used as a dict key or set member.
+///
+/// It carries the instance, so `keys()` and iteration give back the object
+/// itself, and so the key keeps it alive -- which also makes it something the
+/// collector has to look inside, unlike every other key.
+#[derive(Debug)]
+pub struct ObjectKey {
+    pub identity: ObjectIdentity,
+    pub value: Value,
+}
+
+/// By identity alone; the instance is carried, not compared.
+impl PartialEq for ObjectKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+}
+impl Eq for ObjectKey {}
+
+/// What makes two instance keys the same key.
+#[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ObjectIdentity {
+    /// A class with neither `__eq__` nor `__hash__`: the same allocation, as
+    /// Python's default.
+    Address(usize),
+    /// A class with `__hash__`: its class and what `__hash__` returned. Two such
+    /// keys are taken to be equal when those agree -- `__eq__` is not consulted,
+    /// because a map cannot call back into Blaze.
+    Hashed(Rc<str>, Key),
+}
+
+/// How a class's instances hash, by Python's rule: `__hash__` if there is one;
+/// otherwise `__eq__` with no `__hash__` makes them unhashable; otherwise
+/// identity. Only the first two are recorded -- identity is the default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HashRule {
+    Dunder,
+    Unhashable,
+}
+
+thread_local! {
+    /// Filled by the VM whenever its classes change, because `Key::of` has no
+    /// VM to ask. Thread-local like the containers it describes.
+    pub static HASH_RULES: RefCell<HashMap<String, HashRule>> = RefCell::new(HashMap::new());
+    /// Whether any class hashes by `__hash__`, so a native call can skip
+    /// looking at its arguments in the overwhelmingly common case.
+    pub static ANY_DUNDER_HASH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Keys the VM computed by running `__hash__` for the arguments of the
+    /// native call in progress, by instance address: how `d.get(p)` and
+    /// `s.add(p)` -- plain functions with no VM -- find a key they could not
+    /// compute. Cleared when the call returns.
+    pub static PREHASHED: RefCell<Vec<(usize, Key)>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Key {
+    /// The key for an instance that hashes by identity, or why it cannot be one.
+    fn of_object(v: &Value, class: &str, fields: &Rc<RefCell<FieldMap>>) -> Result<Key, String> {
+        match HASH_RULES.with(|rules| rules.borrow().get(class).copied()) {
+            None => Ok(Key::Object(Rc::new(ObjectKey {
+                identity: ObjectIdentity::Address(Rc::as_ptr(fields) as *const () as usize),
+                value: v.clone(),
+            }))),
+            Some(HashRule::Unhashable) => Err(format!(
+                "unhashable type: '{}' (it defines __eq__ but not __hash__)",
+                class
+            )),
+            // Only the VM can run `__hash__`. A native call's arguments were
+            // hashed before it began; anything else says so rather than
+            // quietly hashing by identity.
+            Some(HashRule::Dunder) => {
+                let address = Rc::as_ptr(fields) as *const () as usize;
+                if let Some(key) = PREHASHED.with(|p| {
+                    p.borrow().iter().find(|(a, _)| *a == address).map(|(_, k)| k.clone())
+                }) {
+                    return Ok(key);
+                }
+                Err(format!(
+                "'{}' is hashed by its __hash__, which this operation cannot call; \
+                 use d[k], k in d, or a set literal",
+                class
+            ))
+            }
+        }
+    }
+
     /// Project a value into a key, or explain why it cannot be one.
     pub fn of(v: &Value) -> Result<Key, String> {
         Ok(match v {
@@ -57,6 +143,7 @@ impl Key {
             Value::Bytes(b) => Key::Bytes((**b).clone()),
             Value::Function(name) => Key::Func(name.clone()),
             Value::BigInt(n) => Key::Big((**n).clone()),
+            Value::Object(class, fields) => return Key::of_object(v, class, fields),
             // A tuple is immutable, so it is hashable exactly when every
             // element is — again matching Python.
             Value::Tuple(items) => {
@@ -82,6 +169,7 @@ impl Key {
             Value::Bytes(b) => Key::Bytes(std::rc::Rc::try_unwrap(b).unwrap_or_else(|rc| (*rc).clone())),
             Value::Function(name) => Key::Func(name),
             Value::BigInt(n) => Key::Big(Rc::try_unwrap(n).unwrap_or_else(|rc| (*rc).clone())),
+            Value::Object(ref class, ref fields) => return Key::of_object(&v, class, fields),
             Value::Tuple(items) => Key::Tuple(
                 items
                     .into_iter()
@@ -142,6 +230,7 @@ impl Key {
             Key::Tuple(items) => Value::Tuple(items.iter().map(Key::to_value).collect()),
             Key::Func(name) => Value::Function(name.clone()),
             Key::Big(n) => Value::integer(n.clone()),
+            Key::Object(o) => o.value.clone(),
         }
     }
 
@@ -168,6 +257,8 @@ impl PartialEq for Key {
             (Key::Tuple(a), Key::Tuple(b)) => a == b,
             (Key::Func(a), Key::Func(b)) => a == b,
             (Key::Big(a), Key::Big(b)) => a == b,
+            (Key::Object(a), Key::Object(b)) => a.identity == b.identity,
+            (Key::Object(_), _) | (_, Key::Object(_)) => false,
             // A huge integer and a float can still be the same number, and the
             // comparison has to be exact: going through `as_number` would round
             // the integer to 53 bits and call two different numbers equal.
@@ -239,6 +330,10 @@ impl std::hash::Hash for Key {
                 5u8.hash(state);
                 b.hash(state);
             }
+            Key::Object(o) => {
+                6u8.hash(state);
+                o.identity.hash(state);
+            }
             // The numeric tag, because a `Big` can equal an integral `Float` and
             // equal keys must hash equally. A float that large is integral by
             // construction, so both sides reach the same `Big` here.
@@ -294,6 +389,7 @@ impl Ord for Key {
                 Key::Tuple(_) => 3,
                 Key::Func(_) => 4,
                 Key::Bytes(_) => 5,
+                Key::Object(_) => 6,
             }
         }
         fn as_f64(k: &Key) -> f64 {
@@ -313,6 +409,9 @@ impl Ord for Key {
             // Two huge integers compare exactly; `as_f64` would round both to
             // 53 bits and call distinct keys equal, which `Ord` must never do.
             (Key::Big(a), Key::Big(b)) => a.cmp(b),
+            // By address or by hash: stable within a run, which is all a set of
+            // objects can promise -- Python's order for one is arbitrary too.
+            (Key::Object(a), Key::Object(b)) => a.identity.cmp(&b.identity),
             // A `Big` against anything else numeric: `as_f64` is enough, because
             // a `Big` is by construction outside the `i64` range and so is never
             // close enough to an `Int` for rounding to matter. Only a float can
@@ -615,7 +714,11 @@ pub struct ClassValue {
     pub name: String,
     pub extends: Vec<String>,
     pub methods: HashMap<String, usize>,
-    pub fields: Rc<Vec<(String, Value)>>,
+    /// The class attributes, `count = 0` in the class body. Mutable, because
+    /// `C.count += 1` writes here; every copy of this class value shares the
+    /// one table, so the write is seen wherever the class is reached. New
+    /// instances are seeded from the current values.
+    pub fields: Rc<RefCell<Vec<(String, Value)>>>,
 }
 
 pub struct GenState {
@@ -928,6 +1031,30 @@ pub struct ClosureData {
     pub captured: Vec<Rc<RefCell<Value>>>,
 }
 
+/// A string as `repr` shows it: quoted, with the backslash, the quote, and
+/// every control character escaped -- `"a\nb"`, never a raw line break, so a
+/// nested string always reads back as one value. Python's escapes for the
+/// common three, `\xNN` for the rest.
+fn quote_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Render a float so it stays visibly a float: `3.0`, not `3`. Without this an
 /// integral float is indistinguishable from an int in output.
 pub fn format_float(f: f64) -> String {
@@ -1143,7 +1270,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
         Value::Bytes(b) => format_bytes(b),
         Value::Str(s) => {
             if nested {
-                format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+                quote_str(s)
             } else {
                 s.clone()
             }

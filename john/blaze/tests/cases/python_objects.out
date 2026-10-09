@@ -1,0 +1,32 @@
+reraised: inner
+RuntimeError No active exception to reraise
+6 30
+1-2-3! 1.
+(1, 3)
+TypeError
+required_after_default missing required keyword-only argument 'b'
+3
+base [0, 1] [0, 1]
+changed changed
+9
+true false 2
+2 a b [1, 1]
+origin true none
+1 2
+1 true
+1
+TypeError
+4 false
+true w
+"one\ntwo\nthree\n"
+one
+two
+three
+"one\n" ["two\n", "three\n"]
+I/O operation on closed file
+4
+b"\x00\xff"
+FileNotFoundError
+an IOError too
+"tab\there" ["a\nb", "q\"uote", "back\\slash", "\x01"]
+Aé😀 1 \xZZ true

@@ -5,14 +5,7 @@ use crate::instructions::{format_value, Args, Instruction, IterState, Key, Match
 use num_bigint::BigInt;
 use crate::compiler::CompiledProgram;
 use std::cell::RefCell;
-use std::fs::{File, OpenOptions};
-use std::io::{Write, Read};
 use std::rc::Rc;
-
-thread_local! {
-    static FILES: RefCell<HashMap<i64, File>> = RefCell::new(HashMap::new());
-    static FILE_ID_COUNTER: RefCell<i64> = const { RefCell::new(0) };
-}
 
 use std::sync::OnceLock;
 pub static GLOBAL_CODE: OnceLock<String> = OnceLock::new();
@@ -560,6 +553,11 @@ impl VM {
         error_ctor!("AttributeError");
         error_ctor!("AssertionError");
         error_ctor!("IOError");
+        error_ctor!("OSError");
+        error_ctor!("FileNotFoundError");
+        error_ctor!("FileExistsError");
+        error_ctor!("PermissionError");
+        error_ctor!("IsADirectoryError");
         error_ctor!("RuntimeError");
         error_ctor!("LookupError");
         error_ctor!("IndexError");
@@ -585,68 +583,14 @@ impl VM {
             make_error_value("GeneratorExit"),
         );
 
-        globals.insert("open".to_string(), Value::NativeFunction(|args| {
-            if let (Some(Value::Str(path)), Some(Value::Str(mode))) = (args.first(), args.get(1)) {
-                let p = path.as_str();
-                let m = mode.as_str();
-                let file = if m == "w" {
-                    OpenOptions::new().write(true).create(true).truncate(true).open(p).map_err(|e| e.to_string())?
-                } else if m == "a" {
-                    OpenOptions::new().append(true).create(true).open(p).map_err(|e| e.to_string())?
-                } else {
-                    OpenOptions::new().read(true).open(p).map_err(|e| e.to_string())?
-                };
-                let id = FILE_ID_COUNTER.with(|c| { let mut counter = c.borrow_mut(); *counter += 1; *counter });
-                FILES.with(|f| f.borrow_mut().insert(id, file));
-                Ok(Value::Int(id))
-            } else {
-                Err("open() requires path and mode".to_string())
+        // `open` returns a file object; see files.rs. The free `read`,
+        // `write`, and `close` are its methods, taking the file first.
+        globals.insert("open".to_string(), Value::NativeVm(&crate::files::OPEN_DEF, None));
+        for name in ["read", "write", "close"] {
+            if let Some(def) = crate::files::method_for(name) {
+                globals.insert(name.to_string(), Value::NativeVm(def, None));
             }
-        }));
-
-        globals.insert("write".to_string(), Value::NativeFunction(|args| {
-            if let (Some(Value::Int(id)), Some(Value::Str(content))) = (args.first(), args.get(1)) {
-                FILES.with(|f| -> Result<(), String> {
-                    if let Some(file) = f.borrow_mut().get_mut(id) {
-                        file.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
-                        Ok(())
-                    } else {
-                        Err("File not open".to_string())
-                    }
-                })?;
-                Ok(Value::Int(0))
-            } else {
-                Err("write() requires file id and content".to_string())
-            }
-        }));
-
-        globals.insert("close".to_string(), Value::NativeFunction(|args| {
-            if let Some(Value::Int(id)) = args.first() {
-                FILES.with(|f| {
-                    f.borrow_mut().remove(id);
-                });
-                Ok(Value::Int(0))
-            } else {
-                Err("close() requires file id".to_string())
-            }
-        }));
-
-        globals.insert("read".to_string(), Value::NativeFunction(|args| {
-            if let Some(Value::Int(id)) = args.first() {
-                let content = FILES.with(|f| -> Result<String, String> {
-                    if let Some(file) = f.borrow_mut().get_mut(id) {
-                        let mut buf = String::new();
-                        file.read_to_string(&mut buf).map_err(|e| e.to_string())?;
-                        Ok(buf)
-                    } else {
-                        Err("File not open".to_string())
-                    }
-                })?;
-                Ok(Value::Str(content))
-            } else {
-                Err("read() requires file id".to_string())
-            }
-        }));
+        }
 
 
 
@@ -667,7 +611,7 @@ impl VM {
             }
         }
 
-        Self {
+        let vm = Self {
             stack: Vec::new(),
             // The module-level frame holds no slots; its bindings are globals.
             frames: vec![Frame {
@@ -705,7 +649,9 @@ impl VM {
             module_cache: HashMap::new(),
             next_gc: GC_MIN_THRESHOLD,
             loading_modules: Vec::new(),
-        }
+        };
+        vm.refresh_hash_rules();
+        vm
     }
 
     pub fn run(&mut self) -> Result<(), String> {
@@ -902,6 +848,19 @@ impl VM {
                     }
                 }
             }
+            // `C.count = 1` writes the class's own attribute -- never a base's,
+            // as in Python -- and changes what later instances are seeded with,
+            // so the cached templates go.
+            Value::Class(ref class) => {
+                {
+                    let mut fields = class.fields.borrow_mut();
+                    match fields.iter_mut().find(|(name, _)| name == prop) {
+                        Some(slot) => slot.1 = value,
+                        None => fields.push((prop.clone(), value)),
+                    }
+                }
+                self.instance_templates.borrow_mut().clear();
+            }
             // `module.name = value`, as Python allows. Only
             // for a module's namespace: on an ordinary dict
             // it stays an error, as `d.x = 1` is in Python.
@@ -985,6 +944,10 @@ impl VM {
         // that does not take `self` acts as a static method.
         if let Value::Class(class) = &obj {
             let class_name = &class.name;
+            if let Some(value) = self.class_attribute(class_name, prop) {
+                self.stack.push(value);
+                return Ok(());
+            }
             if let Some((mangled, _)) = self.find_method(class_name, prop) {
                 // A classmethod reached through the class binds
                 // that class. Everything else — including a
@@ -1060,9 +1023,18 @@ impl VM {
                                 )),
                             }
                         }
-                        None => {
-                            return Err(format!("Property {} not found on object {}", prop, class_name));
-                        }
+                        // An attribute set on the class after this instance
+                        // was made: the instance has no copy, so it reads
+                        // the class's, as Python's lookup falls through.
+                        None => match self.class_attribute(class_name, prop) {
+                            Some(value) => self.stack.push(value),
+                            None => {
+                                return Err(format!(
+                                    "Property {} not found on object {}",
+                                    prop, class_name
+                                ));
+                            }
+                        },
                     }
                 }
             }
@@ -1643,7 +1615,7 @@ impl VM {
                                 // O(1), and an unhashable needle cannot be in a
                                 // set by construction, so it is `false` rather
                                 // than an error -- matching Python.
-                                (_, Value::Set(set)) => match Key::of(&needle) {
+                                (_, Value::Set(set)) => match self.key_of(needle.clone()) {
                                     Ok(key) => set.borrow().contains(&key),
                                     Err(_) => false,
                                 },
@@ -1662,7 +1634,7 @@ impl VM {
                                 // For dicts `in` tests keys, as in Python. An
                                 // unhashable needle is an error, not `false`.
                                 (needle, Value::Dict(d)) => {
-                                    let key = Key::of(needle)?;
+                                    let key = self.key_of(needle.clone())?;
                                     d.borrow().contains_key(&key)
                                 }
                                 _ => {
@@ -1776,7 +1748,7 @@ impl VM {
                             let container = self.stack.pop().ok_or("Stack underflow")?;
                             match (&container, &index) {
                                 (Value::Dict(d), index) => {
-                                    let key = Key::of(index)?;
+                                    let key = self.key_of(index.clone())?;
                                     if d.borrow_mut().remove(&key).is_none() {
                                         return Err(format!("Key not found: {}", format_value(index, true)));
                                     }
@@ -2203,7 +2175,7 @@ impl VM {
                                             names[0]
                                         ));
                                     }
-                                    let result = func(args)?;
+                                    let result = self.call_native(func, args)?;
                                     self.stack.push(result);
                                 }
                                 Value::Closure(closure) => {
@@ -2268,7 +2240,7 @@ impl VM {
                                     let mut full = Vec::with_capacity(args.len() + 1);
                                     full.push((*receiver).clone());
                                     full.extend(args);
-                                    let result = func(full)?;
+                                    let result = self.call_native(func, full)?;
                                     self.stack.push(result);
                                 }
                                 Value::BoundMethod(ref bound) => {
@@ -2422,7 +2394,8 @@ impl VM {
                                 popped.push(self.stack.pop().ok_or("Stack underflow")?);
                             }
                             popped.reverse();
-                            self.stack.push(Value::new_set(popped)?);
+                            let set = self.set_of(popped)?;
+                            self.stack.push(set);
                         }
                         Instruction::MatchTest(ref op) => {
                             let op = op.clone();
@@ -2536,7 +2509,7 @@ impl VM {
                             for _ in 0..count {
                                 let v = self.stack.pop().ok_or("Stack underflow")?;
                                 let k = self.stack.pop().ok_or("Stack underflow")?;
-                                pairs.push((Key::from_owned(k)?, v));
+                                pairs.push((self.key_of(k)?, v));
                             }
                             let mut dict = crate::instructions::FieldMap::with_capacity(pairs.len());
                             for (k, v) in pairs.into_iter().rev() {
@@ -2607,7 +2580,7 @@ impl VM {
                                     }
                                 }
                                 Value::Dict(d) => {
-                                    let key = Key::from_owned(index_val)?;
+                                    let key = self.key_of(index_val)?;
                                     let found = d.borrow().get(&key).cloned();
                                     match found {
                                         Some(val) => self.stack.push(val),
@@ -2642,10 +2615,9 @@ impl VM {
                                 pc = start;
                                 return Ok(());
                             }
-                            // A file handle is an opaque Int, so it cannot carry
-                            // `__exit__`; releasing it is the same as `close`.
-                            if let Value::Int(id) = value {
-                                FILES.with(|f| f.borrow_mut().remove(&id));
+                            // A file object's `__exit__` is its `close`.
+                            if crate::files::is_file(&value) {
+                                crate::files::close(&value);
                             }
                             // Keep the stack shape identical to the dispatching
                             // path, which leaves the method's return value.
@@ -2770,7 +2742,8 @@ impl VM {
                             let target = self.stack.pop().ok_or("Stack underflow")?;
                             match (target, key) {
                                 (Value::Dict(d), k) => {
-                                    d.borrow_mut().insert(Key::from_owned(k)?, value);
+                                    let key = self.key_of(k)?;
+                                    d.borrow_mut().insert(key, value);
                                 }
                                 (other, _) => {
                                     return Err(format!("Cannot insert into {}", type_name(&other)))
@@ -2796,7 +2769,8 @@ impl VM {
                             for item in items {
                                 unique.push(item);
                             }
-                            self.stack.push(Value::new_set(unique)?);
+                            let set = self.set_of(unique)?;
+                            self.stack.push(set);
                         }
                         Instruction::Unpack(count) => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
@@ -2953,7 +2927,8 @@ impl VM {
 
                             match array_val {
                                 Value::Dict(d) => {
-                                    d.borrow_mut().insert(Key::from_owned(index_val)?, value);
+                                    let key = self.key_of(index_val)?;
+                                    d.borrow_mut().insert(key, value);
                                 }
                                 Value::List(l) => {
                                     let Value::Int(idx) = index_val else {
@@ -3598,6 +3573,17 @@ impl VM {
         outcome
     }
 
+    /// `prop` as a class attribute of `class_name` or the nearest class in its
+    /// MRO that has one.
+    fn class_attribute(&self, class_name: &str, prop: &str) -> Option<Value> {
+        self.mro(class_name).iter().find_map(|name| match self.globals.get(name) {
+            Some(Value::Class(class)) => {
+                class.fields.borrow().iter().find(|(f, _)| f == prop).map(|(_, v)| v.clone())
+            }
+            _ => None,
+        })
+    }
+
     /// Field initializers declared by a class's ancestors, nearest parent first.
     /// The caller applies them in reverse so the most distant base is written
     /// first and closer classes override it.
@@ -3607,8 +3593,7 @@ impl VM {
         let mut collected = Vec::new();
         for base in self.mro(class_name).into_iter().skip(1) {
             if let Some(Value::Class(class)) = self.globals.get(&base) {
-                let fields = &class.fields;
-                collected.extend(fields.iter().cloned());
+                collected.extend(class.fields.borrow().iter().cloned());
             }
         }
         collected
@@ -3827,6 +3812,97 @@ impl VM {
         self.method_cache.borrow_mut().clear();
         self.mro_cache.borrow_mut().clear();
         self.instance_templates.borrow_mut().clear();
+        self.refresh_hash_rules();
+    }
+
+    /// Record which classes do not hash by identity, for `Key::of`, which has
+    /// no VM to ask. Python's rule, read through the MRO so an inherited
+    /// `__hash__` or `__eq__` counts.
+    fn refresh_hash_rules(&self) {
+        use crate::instructions::{HashRule, HASH_RULES};
+        let mut rules = HashMap::new();
+        for (name, value) in self.globals.iter() {
+            if !matches!(value, Value::Class(..)) {
+                continue;
+            }
+            if self.find_method(name, "__hash__").is_some() {
+                rules.insert(name.clone(), HashRule::Dunder);
+            } else if self.find_method(name, "__eq__").is_some() {
+                rules.insert(name.clone(), HashRule::Unhashable);
+            }
+        }
+        let any = rules.values().any(|r| *r == HashRule::Dunder);
+        HASH_RULES.with(|r| *r.borrow_mut() = rules);
+        crate::instructions::ANY_DUNDER_HASH.with(|a| a.set(any));
+    }
+
+    /// Call a native function, first running `__hash__` for any argument that
+    /// needs it -- see `PREHASHED`. Free when no class defines `__hash__`.
+    fn call_native(
+        &mut self,
+        f: fn(Vec<Value>) -> Result<Value, String>,
+        args: Vec<Value>,
+    ) -> Result<Value, String> {
+        use crate::instructions::{ANY_DUNDER_HASH, PREHASHED};
+        if !ANY_DUNDER_HASH.with(|a| a.get()) {
+            return f(args);
+        }
+        let mut keys = Vec::new();
+        for arg in &args {
+            if let Value::Object(_, fields) = arg {
+                if Key::of(arg).is_err() {
+                    let address = Rc::as_ptr(fields) as *const () as usize;
+                    keys.push((address, self.key_of(arg.clone())?));
+                }
+            }
+        }
+        if keys.is_empty() {
+            return f(args);
+        }
+        let saved = PREHASHED.with(|p| std::mem::replace(&mut *p.borrow_mut(), keys));
+        let result = f(args);
+        PREHASHED.with(|p| *p.borrow_mut() = saved);
+        result
+    }
+
+    /// The key for `v`, running `__hash__` for an instance whose class defines
+    /// one. Every path that can reach the VM builds keys here; `Key::of` is
+    /// the fallback for those that cannot, and says so for such an instance.
+    pub(crate) fn key_of(&mut self, v: Value) -> Result<Key, String> {
+        use crate::instructions::{HashRule, ObjectIdentity, ObjectKey, HASH_RULES};
+        match v {
+            Value::Object(ref class, _)
+                if HASH_RULES.with(|r| r.borrow().get(&**class).copied()) == Some(HashRule::Dunder) =>
+            {
+                let hashed = self.call_dunder_value(&v, "__hash__", Vec::new())?;
+                let hashed = match hashed {
+                    Value::Int(_) | Value::BigInt(_) | Value::Bool(_) => Key::from_owned(hashed)?,
+                    other => {
+                        return Err(format!(
+                            "TypeError: __hash__ method should return an integer, not {}",
+                            type_name(&other)
+                        ))
+                    }
+                };
+                Ok(Key::Object(Rc::new(ObjectKey {
+                    identity: ObjectIdentity::Hashed(Rc::clone(class), hashed),
+                    value: v,
+                })))
+            }
+            Value::Tuple(items) if items.iter().any(|i| matches!(i, Value::Object(..) | Value::Tuple(_))) => {
+                Ok(Key::Tuple(items.into_iter().map(|i| self.key_of(i)).collect::<Result<_, _>>()?))
+            }
+            other => Key::from_owned(other),
+        }
+    }
+
+    /// A set of `items`, keyed by `key_of`.
+    pub(crate) fn set_of(&mut self, items: Vec<Value>) -> Result<Value, String> {
+        let mut set = std::collections::HashSet::with_capacity(items.len());
+        for v in items {
+            set.insert(self.key_of(v)?);
+        }
+        Ok(Value::set_of_keys(set))
     }
 
     /// Mark and clear unreachable dicts to break reference cycles.
@@ -3838,6 +3914,14 @@ impl VM {
     pub fn gc_collect(&self) {
         use crate::instructions::ALLOCATED_DICTS;
         use std::collections::HashSet;
+
+        fn mark_key(key: &Key, seen: &mut HashSet<usize>) {
+            match key {
+                Key::Object(o) => mark(&o.value, seen),
+                Key::Tuple(items) => items.iter().for_each(|k| mark_key(k, seen)),
+                _ => {}
+            }
+        }
 
         fn mark(value: &Value, seen: &mut HashSet<usize>) {
             match value {
@@ -3852,8 +3936,18 @@ impl VM {
                 Value::Dict(d) | Value::Object(_, d) => {
                     // Insert before descending, so a cycle terminates.
                     if seen.insert(d.as_ptr() as usize) {
-                        for child in d.borrow().values() {
+                        for (key, child) in d.borrow().iter() {
+                            mark_key(key, seen);
                             mark(child, seen);
+                        }
+                    }
+                }
+                // A set holds keys, and only an instance key can reach a
+                // container -- but that one keeps its instance alive.
+                Value::Set(s) => {
+                    if seen.insert(s.as_ptr() as usize) {
+                        for key in s.borrow().iter() {
+                            mark_key(key, seen);
                         }
                     }
                 }
@@ -3869,9 +3963,6 @@ impl VM {
                         mark(child, seen);
                     }
                 }
-                // `Value::Set` is deliberately absent: it stores `Key`, and a
-                // `Key` cannot contain a `Value`, so no set can be part of a
-                // cycle or keep anything else alive.
 
                 Value::BoundNative(receiver, _, _) => mark(receiver, seen),
                 // A bound receiver is a root: `xs.sort` holds the list alive.
@@ -3919,7 +4010,7 @@ impl VM {
                 // A class's constant field defaults are copied into each new
                 // instance, so the class holds the only reference to them.
                 Value::Class(class) if seen.insert(Rc::as_ptr(&class.fields) as usize) => {
-                    for (_, val) in class.fields.iter() {
+                    for (_, val) in class.fields.borrow().iter() {
                         mark(val, seen);
                     }
                 }
@@ -4186,6 +4277,11 @@ impl VM {
             }
             // Already a cursor with its own position; no method lookup needed.
             Value::Generator(state) => IterState::Gen(state.clone()),
+            // A file iterates over its lines, newlines kept.
+            Value::Object(..) if crate::files::is_file(&value) => {
+                let lines = crate::files::remaining_lines(self, &value)?;
+                return self.make_iterator(Value::new_list(lines));
+            }
             Value::Object(class_name, _) => {
                 let class_name = class_name.clone();
                 if self.find_method(&class_name, "__iter__").is_some() {
@@ -4267,7 +4363,8 @@ impl VM {
         };
         self.check_bases(&class.name)?;
         let mut merged: Vec<(Key, Value)> = Vec::new();
-        let own = class.fields.iter().map(|(f, v)| (f, v));
+        let own_fields = class.fields.borrow();
+        let own = own_fields.iter().map(|(f, v)| (f, v));
         for (field, value) in self
             .inherited_fields(&class.name)
             .iter()
@@ -5049,12 +5146,12 @@ impl VM {
             }
         }
         match callee {
-            Value::NativeFunction(f) => f(args),
+            Value::NativeFunction(f) => self.call_native(*f, args),
             Value::BoundNative(receiver, _, f) => {
                 let mut full = Vec::with_capacity(args.len() + 1);
                 full.push((**receiver).clone());
                 full.extend(args);
-                f(full)
+                self.call_native(*f, full)
             }
             Value::NativeVm(def, receiver) => {
                 let mut full = Vec::with_capacity(args.len() + 1);
@@ -5618,8 +5715,10 @@ fn bind_arguments(
     // The usual call passes exactly its parameters, positionally: then the
     // arguments already *are* the first slots, in order, and the only work is
     // to append the locals.
-    let positional_only =
-        kw_names.is_none_or(|k| k.is_empty()) && sig.vararg.is_none() && sig.kwarg.is_none();
+    let positional_only = kw_names.is_none_or(|k| k.is_empty())
+        && sig.vararg.is_none()
+        && sig.kwarg.is_none()
+        && sig.kwonly == 0;
     // `checked_sub`: a method declaring no `self` falls to the general path,
     // which reports it.
     let wanted = sig.params.len().checked_sub(usize::from(receiver.is_some()));
@@ -5673,29 +5772,34 @@ fn bind_arguments(
     };
 
     // Positional first, so a name can only land in a slot nothing has claimed.
-    for i in skip..sig.params.len() {
+    // Keyword-only parameters are past `positional`, out of a position's reach.
+    let positional = sig.params.len() - sig.kwonly;
+    let mut unfilled = positional;
+    for (i, slot) in slots.iter_mut().enumerate().take(positional).skip(skip) {
         match supplied.next() {
             Some(v) => {
-                slots[i] = v;
+                *slot = v;
                 mark(i, &mut filled);
             }
             None => {
-                // Without keywords, everything left takes its default here and
-                // the second pass below has nothing to do.
-                if kw_names.is_empty() {
-                    for (j, slot) in slots.iter_mut().enumerate().take(sig.params.len()).skip(i) {
-                        match sig.defaults.get(j).and_then(|d| d.as_ref()) {
-                            Some(default) => *slot = deep_copy(default),
-                            None => {
-                                return Err(format!(
-                                    "Missing argument {} to {}",
-                                    sig.params[j], what
-                                ))
-                            }
-                        }
-                    }
-                }
+                unfilled = i;
                 break;
+            }
+        }
+    }
+    // Without keywords, everything left takes its default here and the second
+    // pass below has nothing to do.
+    if kw_names.is_empty() {
+        for (j, slot) in slots.iter_mut().enumerate().take(sig.params.len()).skip(unfilled) {
+            match sig.defaults.get(j).and_then(|d| d.as_ref()) {
+                Some(default) => *slot = deep_copy(default),
+                None if j >= positional => {
+                    return Err(format!(
+                        "{} missing required keyword-only argument '{}'",
+                        what, sig.params[j]
+                    ))
+                }
+                None => return Err(format!("Missing argument {} to {}", sig.params[j], what)),
             }
         }
     }
@@ -5825,6 +5929,13 @@ const ERROR_PARENTS: &[(&str, &str)] = &[
     ("AttributeError", "Error"),
     ("AssertionError", "Error"),
     ("IOError", "Error"),
+    // Python's `IOError` is an alias of `OSError`; a chain is the nearest a
+    // table can come, and puts every OS failure under `catch e (IOError)`.
+    ("OSError", "IOError"),
+    ("FileNotFoundError", "OSError"),
+    ("FileExistsError", "OSError"),
+    ("PermissionError", "OSError"),
+    ("IsADirectoryError", "OSError"),
     ("RuntimeError", "Error"),
     ("StopIteration", "Error"),
     ("GeneratorExit", "Error"),
@@ -6317,6 +6428,7 @@ mod tests {
     fn sig(params: &[&str], defaults: &[Option<Value>], vararg: Option<&str>) -> crate::compiler::FunctionSignature {
         crate::compiler::FunctionSignature {
             params: params.iter().map(|p| p.to_string()).collect(),
+            kwonly: 0,
             defaults: defaults.to_vec(),
             vararg: vararg.map(|v| v.to_string()),
             kwarg: None,
@@ -7188,6 +7300,7 @@ try {
 
         let sig = crate::compiler::FunctionSignature {
             params: vec!["tags".into(), "opts".into()],
+            kwonly: 0,
             defaults: vec![Some(default_list.clone()), Some(default_dict.clone())],
             vararg: None,
             kwarg: None,
@@ -7228,7 +7341,7 @@ try {
         let mut vm = VM::new(&program);
 
         let field_list = Value::new_list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
-        let fields = Rc::new(vec![("items".to_string(), field_list.clone())]);
+        let fields = Rc::new(RefCell::new(vec![("items".to_string(), field_list.clone())]));
         let class_val = Value::Class(Rc::new(crate::instructions::ClassValue {
             name: "Config".into(),
             extends: vec![],

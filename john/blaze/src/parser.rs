@@ -1243,8 +1243,10 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                 _ => Err(Simple::custom(span, "del expects an indexed target, e.g. del d[\"k\"]")),
             });
 
+        // The operand is optional, as `return`'s is: a bare `raise` inside an
+        // `except` re-throws what it caught.
         let throw_stmt = just(Token::KwThrow)
-            .ignore_then(expr.clone())
+            .ignore_then(expr.clone().or_not())
             .map(StatementNode::Throw);
 
         let return_stmt = just(Token::KwReturn)
@@ -1510,6 +1512,54 @@ fn const_expr_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + Clon
 
 /// Parse a `def`, taking the statement parser to use for its body.
 ///
+/// One entry of a parameter list, before its order is checked.
+#[derive(Clone)]
+enum ParamItem {
+    Param(Param),
+    /// `*args`, or a bare `*` that only marks the rest keyword-only.
+    Star(Option<(String, BlazeType)>),
+    Kwargs(String),
+}
+
+/// A parameter list's items in Python's order -- positional, then `*args` or
+/// `*`, then keyword-only, then `**kwargs` -- as the parameters, the number of
+/// them that are keyword-only, the vararg, and the kwarg.
+#[allow(clippy::type_complexity)]
+fn order_params(
+    items: Vec<ParamItem>,
+) -> Result<(Vec<Param>, usize, Option<(String, BlazeType)>, Option<String>), String> {
+    let mut params = Vec::new();
+    let mut star: Option<Option<(String, BlazeType)>> = None;
+    let mut kwonly = 0;
+    let mut kwarg = None;
+    for item in items {
+        if kwarg.is_some() {
+            return Err("**kwargs must be the last parameter".into());
+        }
+        match item {
+            ParamItem::Param(p) => {
+                if star.is_some() {
+                    kwonly += 1;
+                }
+                params.push(p);
+            }
+            ParamItem::Star(v) => {
+                if star.is_some() {
+                    return Err("only one * is allowed in a parameter list".into());
+                }
+                star = Some(v);
+            }
+            ParamItem::Kwargs(k) => kwarg = Some(k),
+        }
+    }
+    if let Some(None) = star {
+        if kwonly == 0 {
+            return Err("a bare * must be followed by a keyword-only parameter".into());
+        }
+    }
+    Ok((params, kwonly, star.flatten(), kwarg))
+}
+
 /// Parameterised so that a nested `def` can reuse the *enclosing* recursive
 /// statement parser. Calling `statement_parser()` here instead would recurse
 /// forever while the parser is being constructed.
@@ -1548,27 +1598,20 @@ where
     // `**options`, which must come last, as in Python.
     let kwarg = just(Token::Power).ignore_then(select! { Token::Identifier(s) => s });
 
-    let positional = param
-        .clone()
+    // The list is read as a flat run of items and its order checked after,
+    // which is what lets the errors say what is wrong rather than "unexpected
+    // comma".
+    let item = kwarg
+        .map(ParamItem::Kwargs)
+        .or(vararg.map(|v| ParamItem::Star(Some(v))))
+        .or(just(Token::Multiply).to(ParamItem::Star(None)))
+        .or(param.map(ParamItem::Param));
+
+    let args_list_delimited = item
         .separated_by(just(Token::Comma))
-        .at_least(1)
-        .then(just(Token::Comma).ignore_then(vararg.clone()).or_not())
-        .or(vararg.map(|v| (Vec::new(), Some(v))));
-
-    let args_list = positional
-        .then(just(Token::Comma).ignore_then(kwarg.clone()).or_not())
-        .map(|((params, vararg), kwarg)| (params, vararg, kwarg))
-        .or(kwarg.map(|k| (Vec::new(), None, Some(k))))
-        // A trailing comma, allowed after the last parameter of any kind. It
-        // cannot go on the `separated_by` above: `allow_trailing` there would
-        // eat the comma that introduces `*rest`, and the vararg would then
-        // fail to match.
-        .then_ignore(just(Token::Comma).or_not());
-
-    let args_list_delimited = args_list
-        .or_not()
-        .map(|opt| opt.unwrap_or((Vec::new(), None, None)))
-        .delimited_by(just(Token::LeftParen), just(Token::RightParen));
+        .allow_trailing()
+        .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+        .try_map(|items, span| order_params(items).map_err(|m| Simple::custom(span, m)));
 
     let def = just(Token::KwAsync)
         .or_not()
@@ -1580,11 +1623,13 @@ where
         .then_ignore(just(Token::LeftBrace))
         .then(body_parser.repeated()) // Get the body
         .then_ignore(just(Token::RightBrace))
-        .try_map(|((((is_async, name), (params, vararg, kwarg)), return_type), body), span| {
-            // A required parameter after a defaulted one could never be supplied.
-            let first_default = params.iter().position(|p| p.default.is_some());
+        .try_map(|((((is_async, name), (params, kwonly, vararg, kwarg)), return_type), body), span| {
+            // A required positional parameter after a defaulted one could never
+            // be supplied. Keyword-only ones can, so they are exempt.
+            let positional = &params[..params.len() - kwonly];
+            let first_default = positional.iter().position(|p| p.default.is_some());
             if let Some(idx) = first_default {
-                if let Some(bad) = params.iter().skip(idx).find(|p| p.default.is_none()) {
+                if let Some(bad) = positional.iter().skip(idx).find(|p| p.default.is_none()) {
                     return Err(Simple::custom(
                         span,
                         format!(
@@ -1598,6 +1643,7 @@ where
                 name,
                 decorators: Vec::new(),
                 params,
+                kwonly,
                 vararg,
                 kwarg,
                 return_type,

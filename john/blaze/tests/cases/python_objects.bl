@@ -1,0 +1,115 @@
+# Bare `raise`, keyword-only parameters, class attributes, instances as keys,
+# file objects, and string repr escaping. Each mirrors a Python program; the
+# expected answers are CPython's.
+import fs
+
+# --- bare raise -------------------------------------------------------------
+try {
+    try {
+        raise ValueError("inner")
+    } except ValueError as e {
+        e = "rebinding the name does not change what is re-raised"
+        raise
+    }
+} except ValueError as e {
+    print("reraised:", e.message)
+}
+
+def no_active() {
+    raise
+}
+try { no_active() } except RuntimeError as e { print(e.kind, e.message) }
+
+# --- keyword-only parameters ------------------------------------------------
+def scale(x, *, by=2) { return x * by }
+print(scale(3), scale(3, by=10))
+
+def joined(first, *rest, sep="-", end) {
+    return sep.join([str(first)] + [str(r) for r in rest]) + end
+}
+print(joined(1, 2, 3, end="!"), joined(1, sep="+", end="."))
+
+def required_after_default(a=1, *, b) { return (a, b) }
+print(required_after_default(b=3))
+# Called through `apply`, so the checker does not flag the deliberate mistakes.
+try { apply(scale, [1, 2]) } catch e { print(e.kind) }
+try { apply(required_after_default, []) } catch e { print(e.message) }
+
+# --- class attributes -------------------------------------------------------
+class Counter {
+    count = 0
+    def __init__(self) { Counter.count += 1 }
+}
+Counter(); Counter(); Counter()
+print(Counter.count)
+
+class Base {
+    kind = "base"
+    registry = []
+}
+class Sub(Base) {
+    def __init__(self) { Sub.registry.append(len(Sub.registry)) }
+}
+Sub(); Sub()
+print(Sub.kind, Base.registry, Sub.registry)
+Base.kind = "changed"
+print(Sub.kind, Sub().kind)
+s = Sub()
+Sub.added_later = 9
+print(s.added_later)
+
+# --- instances as keys ------------------------------------------------------
+class Node { def __init__(self, n) { self.n = n } }
+a = Node(1)
+b = Node(1)
+seen = {a}
+print(a in seen, b in seen, len({a, b, a}))
+names = {a: "a"}
+names[b] = "b"
+print(len(names), names[a], names[b], [k.n for k in names])
+
+class Point {
+    def __init__(self, x, y) { self.x = x; self.y = y }
+    def __eq__(self, other) { return self.x == other.x and self.y == other.y }
+    def __hash__(self) { return hash((self.x, self.y)) }
+}
+grid = {Point(0, 0): "origin"}
+print(grid[Point(0, 0)], Point(0, 0) in grid, grid.get(Point(5, 5), "none"))
+print(len({Point(1, 2), Point(1, 2)}), len(set([Point(1, 2), Point(2, 1)])))
+cells = set()
+cells.add(Point(3, 3))
+cells.add(Point(3, 3))
+print(len(cells), Point(3, 3) in cells)
+print({(Point(1, 1), "t"): 1}[(Point(1, 1), "t")])
+
+class EqualOnly { def __eq__(self, other) { return true } }
+try { {EqualOnly(): 1} } catch e { print(e.kind) }
+
+# --- file objects -----------------------------------------------------------
+path = fs.temp_path("python_objects.txt")
+with open(path, "w", encoding="utf-8") as f {
+    print(f.write("one\n"), f.closed)
+    f.writelines(["two\n", "three\n"])
+}
+print(f.closed, f.mode)
+with open(path) as f { print(repr(f.read())) }
+for line in open(path) { print(line.strip()) }
+f = open(path)
+print(repr(f.readline()), f.readlines())
+f.close()
+try { f.read() } except ValueError as e { print(e.message) }
+f = open(path, "r+")
+f.seek(0, 2)
+f.write("four\n")
+f.seek(0)
+print(len(f.readlines()))
+f.close()
+with open(path, "wb") as f { f.write(b"\x00\xff") }
+print(open(path, "rb").read())
+fs.remove(path)
+try { open(path) } except FileNotFoundError as e { print(e.kind) }
+try { open(path) } except IOError as e { print("an IOError too") }
+
+# --- repr escapes control characters ----------------------------------------
+print(repr("tab\there"), ["a\nb", "q\"uote", "back\\slash", "\x01"])
+print("\x41\u00e9\U0001F600", len("\u00e9"), "\xZZ", "\a\b\f\v" == chr(7) + chr(8) + chr(12) + chr(11))

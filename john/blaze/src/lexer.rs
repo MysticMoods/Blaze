@@ -126,7 +126,7 @@ fn cook_inner(inner: &str) -> String {
     }
 
     let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
+    let mut chars = inner.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\\' {
             out.push(c);
@@ -137,6 +137,41 @@ fn cook_inner(inner: &str) -> String {
             Some('t') => out.push('\t'),
             Some('r') => out.push('\r'),
             Some('0') => out.push('\0'),
+            Some('a') => out.push('\x07'),
+            Some('b') => out.push('\x08'),
+            Some('f') => out.push('\x0c'),
+            Some('v') => out.push('\x0b'),
+            // A code point by number: `\xNN`, `\uNNNN`, `\UNNNNNNNN`, each with
+            // exactly that many hex digits, as in Python. Anything short or
+            // not a character keeps its backslash, like an unknown escape.
+            Some(e @ ('x' | 'u' | 'U')) => {
+                let want = match e {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                let mut digits = String::new();
+                while digits.len() < want {
+                    match chars.peek() {
+                        Some(d) if d.is_ascii_hexdigit() => {
+                            digits.push(*d);
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                let decoded = (digits.len() == want)
+                    .then(|| u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32))
+                    .flatten();
+                match decoded {
+                    Some(ch) => out.push(ch),
+                    None => {
+                        out.push('\\');
+                        out.push(e);
+                        out.push_str(&digits);
+                    }
+                }
+            }
             Some('\\') => out.push('\\'),
             Some('"') => out.push('"'),
             Some('\'') => out.push('\''),
