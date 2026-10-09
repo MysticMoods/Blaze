@@ -227,7 +227,7 @@ fn loop_targets() -> impl Parser<Token, Vec<crate::ast::Target>, Error = Simple<
 /// The statements that destructure `source` into `targets`, for a desugared
 /// `for` loop: one assignment per level, a nested group going through a
 /// hidden name of its own (`for#<offset>#<n>`) and then its own assignment.
-fn destructure(
+pub(crate) fn destructure(
     targets: Vec<crate::ast::Target>,
     source: String,
     span: &std::ops::Range<usize>,
@@ -386,6 +386,22 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             Kw(String, Expr),
         }
 
+        // A generator expression: `x * x for x in xs if x`. Written inside
+        // parentheses, or bare as a call's argument (`sum(x for x in xs)`).
+        let genexp = expr
+            .clone()
+            .then(comp_clause.clone())
+            .map(|(element, ((targets, iterable), condition))| Expr::Comprehension {
+                kind: crate::ast::CompKind::Generator,
+                element: Box::new(element),
+                value: None,
+                variable: comprehension_targets(targets.clone()).0,
+                unpack: comprehension_targets(targets).1,
+                iterable: Box::new(iterable),
+                condition: condition.map(Box::new),
+            })
+            .boxed();
+
         let arg_list = select! { Token::Identifier(s) => s }
             .then_ignore(just(Token::Assign))
             .then(expr.clone())
@@ -400,6 +416,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .or(just(Token::Multiply).ignore_then(expr.clone()).map(|e| {
                 Arg::Pos(Expr::Spread { value: Box::new(e), map: false })
             }))
+            .or(genexp.clone().map(Arg::Pos))
             .or(expr.clone().map(Arg::Pos))
             .separated_by(just(Token::Comma))
             .allow_trailing()
@@ -469,6 +486,9 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         // `(a)` is grouping; `(a,)` and `(a, b)` are tuples, and `()` is the
         // empty tuple. The trailing comma is what disambiguates the 1-element
         // case, so it has to be tracked rather than merely allowed.
+        let paren_genexp = genexp
+            .clone()
+            .delimited_by(just(Token::LeftParen), just(Token::RightParen));
         let paren_expr = expr
             .clone()
             .then(just(Token::Comma).ignore_then(expr.clone()).repeated())
@@ -499,6 +519,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .or(list_expr)
             .or(fstring)
             .or(value)
+            .or(paren_genexp)
             .or(paren_expr);
 
         enum Postfix {
@@ -1375,6 +1396,8 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .or(return_stmt)
             .or(expr_stmt)
             .map_with_span(|node, span: std::ops::Range<usize>| Statement { node, span })
+            // `a = 1; b = 2`, as Python allows. Purely optional.
+            .then_ignore(just(Token::Semicolon).repeated())
     })
 }
 

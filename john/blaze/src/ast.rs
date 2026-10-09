@@ -428,6 +428,10 @@ pub enum CompKind {
     List,
     Set,
     Dict,
+    /// `(x * x for x in xs)`: lazy. Exists only inside the parser --
+    /// `lambda::hoist` turns it into a hidden generator function and a call,
+    /// so no later pass sees one.
+    Generator,
 }
 
 #[derive(Debug, Clone, PartialEq)]

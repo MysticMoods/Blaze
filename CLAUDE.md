@@ -1346,6 +1346,18 @@ defaults, class fields, decorators) are refused. Hidden names — anything with
 a `#` — are filtered out of completions; the formatter spaces a lambda's
 colon as `lambda x: x` even inside brackets.
 
+**Generator expressions ride the same pass.** `(e for x in xs if c)` — or bare
+as a call's argument, `sum(e for x in xs)` — parses as a comprehension of
+`CompKind::Generator`, and `lift_generator` replaces it with a hidden
+generator function (`genexp#N`, one parameter for the source) and a call to
+it with the iterable. That *is* Python's semantics: lazy, the first iterable
+evaluated where it is written (it is the argument), every other name bound
+late through the closure, and the loop variable local to the generator. Like
+a lambda, it is refused where no statement surrounds it at run time.
+
+`;` is an optional statement separator (`a = 1; b = 2`), accepted after any
+statement and never required; the formatter hugs it left, like a comma.
+
 ### Performance work
 
 `bench/` holds `.bl`/`.py` pairs and `bench/run.py`, which checks the two

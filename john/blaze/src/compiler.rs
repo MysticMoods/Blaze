@@ -1878,6 +1878,9 @@ pub fn compile_expr(
 
             match kind {
                 crate::ast::CompKind::Dict => emit!(Instruction::MakeDict(0)),
+                crate::ast::CompKind::Generator => {
+                    unreachable!("the parser hoists every generator expression (lambda.rs)")
+                }
                 _ => emit!(Instruction::MakeList(0)),
             }
             let acc = scope.temp("comp_acc", program.len());

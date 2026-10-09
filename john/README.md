@@ -217,6 +217,7 @@ for name, price in sorted(prices.items()) {
     print(f"{name:<8}{price:>6.2f}")     # format specs, as in Python
 }
 print([f"{i}:{c!r}" for i, c in enumerate("ab")])   # ["0:\"a\"", "1:\"b\""]
+print(sum(x * x for x in range(10)))   # generator expressions are lazy
 
 # `lambda` for a one-expression function; it closes over its surroundings
 by_price = sorted(prices.items(), key=lambda kv: kv[1])

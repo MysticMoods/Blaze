@@ -1596,6 +1596,8 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             match kind {
                 crate::ast::CompKind::List => T::List(Box::new(elem)),
                 crate::ast::CompKind::Set => T::Set(Box::new(elem)),
+                // Hoisted into a generator function by the parser.
+                crate::ast::CompKind::Generator => T::Any,
                 crate::ast::CompKind::Dict => {
                     let v = value
                         .as_ref()

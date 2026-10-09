@@ -387,8 +387,8 @@ impl<'a> Emitter<'a> {
         if matches!(prev, Ellipsis | At) {
             return false;
         }
-        // A comma hugs what precedes it.
-        if matches!(cur, Comma) {
+        // A comma, or a `;` between statements, hugs what precedes it.
+        if matches!(cur, Comma | Semicolon) {
             return false;
         }
         // A colon hugs what precedes it everywhere.

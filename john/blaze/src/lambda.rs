@@ -21,7 +21,7 @@
 //! it at run time -- a parameter default, a class field, a decorator -- and
 //! those are refused with a location rather than half-supported.
 
-use crate::ast::{BlazeType, Expr, FunctionDef, Param, Program, Statement, StatementNode};
+use crate::ast::{BlazeType, CompKind, Expr, FunctionDef, Param, Program, Statement, StatementNode};
 use std::ops::Range;
 
 type Failure = (String, Option<Range<usize>>);
@@ -71,6 +71,9 @@ fn lift(
     next: &mut usize,
     out: &mut Vec<Statement>,
 ) -> Result<(), Failure> {
+    if matches!(expr, Expr::Comprehension { kind: CompKind::Generator, .. }) {
+        return lift_generator(expr, span, next, out);
+    }
     if let Expr::Lambda { params, body } = expr {
         let name = format!("lambda#{}", next);
         *next += 1;
@@ -107,12 +110,92 @@ fn lift(
     Ok(())
 }
 
+/// `(element for targets in iterable if condition)` becomes a hidden
+/// generator function, called with the iterable:
+///
+/// ```text
+/// def genexp#0(genexp#0#source) {
+///     for targets in genexp#0#source { if condition { yield element } }
+/// }
+/// ... genexp#0(iterable) ...
+/// ```
+///
+/// That is Python's own semantics exactly: lazy, the first iterable evaluated
+/// at once (it is the call's argument, so it stays in the enclosing
+/// statement), every other name bound late through the closure, and the loop
+/// variable local to the generator rather than leaking.
+fn lift_generator(
+    expr: &mut Expr,
+    span: &Range<usize>,
+    next: &mut usize,
+    out: &mut Vec<Statement>,
+) -> Result<(), Failure> {
+    let Expr::Comprehension { element, variable, unpack, iterable, condition, .. } =
+        std::mem::replace(expr, Expr::Nil)
+    else {
+        unreachable!("checked by the caller");
+    };
+    // Evaluated where it was written, so anything in it that needs hoisting
+    // belongs before *this* statement.
+    let mut iterable = *iterable;
+    lift(&mut iterable, span, next, out)?;
+
+    let name = format!("genexp#{}", next);
+    *next += 1;
+    let source = format!("{}#source", name);
+    let statement = |node| Statement { node, span: span.clone() };
+
+    let produce = statement(StatementNode::ExprStatement(Expr::Yield(element)));
+    let mut body = match condition {
+        Some(condition) => vec![statement(StatementNode::IfBlock {
+            condition: *condition,
+            body: vec![produce],
+            else_body: None,
+        })],
+        None => vec![produce],
+    };
+    let loop_variable = if unpack.is_empty() {
+        variable
+    } else {
+        let item = format!("{}#item", name);
+        let mut unpacked = crate::parser::destructure(unpack, item.clone(), span, &mut 0);
+        unpacked.extend(body);
+        body = unpacked;
+        item
+    };
+    let mut function_body = vec![statement(StatementNode::ForBlock {
+        loop_variable,
+        iterable: Expr::Variable(source.clone()),
+        body,
+    })];
+    // A lambda or another generator expression in the element or condition
+    // belongs inside this generator.
+    hoist_body(&mut function_body, next)?;
+    out.push(statement(StatementNode::NestedFunction(Box::new(FunctionDef {
+        name: name.clone(),
+        decorators: Vec::new(),
+        params: vec![Param { name: source, ty: BlazeType::Any, default: None }],
+        vararg: None,
+        kwarg: None,
+        return_type: None,
+        body: function_body,
+        is_async: false,
+        span: span.clone(),
+    }))));
+    *expr = Expr::Call {
+        callee: Box::new(Expr::Variable(name)),
+        arguments: vec![iterable],
+        keywords: Vec::new(),
+    };
+    Ok(())
+}
+
 fn refuse_in_signature(function: &FunctionDef) -> Result<(), Failure> {
     for param in &function.params {
         if let Some(default) = &param.default {
             if contains_lambda(default) {
                 return Err((
-                    "a lambda cannot be a parameter default (defaults are constants)".to_string(),
+                    "a lambda or generator expression cannot be a parameter default (defaults are constants)".to_string(),
                     Some(function.span.clone()),
                 ));
             }
@@ -130,15 +213,18 @@ fn refuse_in_signature(function: &FunctionDef) -> Result<(), Failure> {
 fn refuse(node: &StatementNode, span: &Range<usize>, what: &str) -> Result<(), Failure> {
     let mut node = node.clone();
     if own_exprs_mut(&mut node).into_iter().any(|e| contains_lambda(e)) {
-        return Err((format!("a lambda cannot be {} (it must be a constant)", what), Some(span.clone())));
+        return Err((format!("a lambda or generator expression cannot be {} (it must be a constant)", what), Some(span.clone())));
     }
     Ok(())
 }
 
 fn contains_lambda(expr: &Expr) -> bool {
     let mut expr = expr.clone();
+    // A generator expression is hoisted the same way, so it is refused in
+    // the same places.
     fn walk(e: &mut Expr) -> bool {
-        matches!(e, Expr::Lambda { .. }) || children_mut(e).into_iter().any(walk)
+        matches!(e, Expr::Lambda { .. } | Expr::Comprehension { kind: CompKind::Generator, .. })
+            || children_mut(e).into_iter().any(walk)
     }
     walk(&mut expr)
 }

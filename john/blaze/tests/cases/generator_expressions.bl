@@ -1,0 +1,34 @@
+# Generator expressions: lazy, the first iterable evaluated at once, other
+# names bound late, the loop variable not leaking. Checked against a CPython
+# twin.
+print(sum(x * x for x in range(5)))
+print(any(n > 3 for n in [1, 5]), all(n > 3 for n in [1, 5]))
+print(list((c.upper() for c in "abc")))
+print(max(len(w) for w in "the quick brown fox".split()))
+print(sorted((v, k) for k, v in {"a": 3, "b": 1}.items()))
+print(",".join(str(i) for i in range(4) if i % 2 == 0))
+print(dict((k, len(k)) for k in ["aa", "b"]))
+
+pulled = []
+def numbers() {
+    for i in range(1000000) {
+        pulled.append(i)
+        yield i
+    }
+}
+evens = (n for n in numbers() if n % 2 == 0)
+print(next(evens), next(evens), len(pulled))
+
+scale = 10
+scaled = (x * scale for x in [1, 2])
+scale = 100
+print(list(scaled))
+
+def inside(rows) {
+    return sum(a * b for a, (b, _) in rows)
+}
+print(inside([(2, (3, "x")), (4, (5, "y"))]))
+nested = list(list(y for y in range(x)) for x in range(3))
+print(nested)
+gen = (i for i in [1, 2])
+print(list(gen), list(gen))
