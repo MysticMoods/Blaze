@@ -180,9 +180,20 @@ fn drive(vm: &mut VM, root: usize) -> Result<Value, String> {
         let now = Instant::now();
         let ready: Vec<usize> = {
             let scheduler = vm.scheduler.as_ref().expect("set by aio.run");
-            (0..scheduler.tasks.len())
+            let mut ready: Vec<usize> = (0..scheduler.tasks.len())
                 .filter(|i| scheduler.runnable(*i, now))
-                .collect()
+                .collect();
+            // Sleepers whose deadlines have all passed by the time the loop
+            // looks -- a slow machine, or a long-running task -- wake in
+            // deadline order, as asyncio's do, not in the order they were
+            // spawned. An expired deadline is never later than `now`, so every
+            // other runnable task keeps its place after them. Without this, a
+            // busy runner finished a 0.06s sleep before a 0.01s one.
+            ready.sort_by_key(|i| match scheduler.tasks[*i].blocked {
+                Blocked::Until(deadline) => deadline,
+                _ => now,
+            });
+            ready
         };
 
         if ready.is_empty() {

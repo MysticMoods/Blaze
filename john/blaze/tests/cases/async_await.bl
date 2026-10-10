@@ -130,3 +130,18 @@ try { aio.run(awaits_a_generator()) } catch e { print(e.message) }
 # so without the check the enclosing function would quietly become a *generator*
 # and calling it would hand one back instead of running it.
 print("async misuse is compile-time; see the comment above")
+
+# Sleepers that have all expired by the time the loop looks wake in deadline
+# order, as asyncio's do. `hog` never awaits, so by the time it finishes both
+# earlier sleeps are long over; `mid` only starts sleeping after it. This
+# failed on a slow CI runner, where "slow" finished before "quick".
+import time
+async def hog() {
+    start = time.time()
+    while time.time() - start < 0.2 {}
+    print("hog done")
+}
+async def crowded() {
+    await aio.gather(work("slow", 0.06), work("quick", 0.01), hog(), work("mid", 0.03))
+}
+aio.run(crowded())

@@ -32,3 +32,10 @@ aio.run() cannot be called while a loop is already running; use `await` or aio.s
 iterating a coroutine: 'coroutine' object is not iterable
 cannot await generator — await a coroutine, aio.sleep(), aio.spawn(), or aio.gather()
 async misuse is compile-time; see the comment above
+start slow
+start quick
+hog done
+start mid
+finish quick
+finish slow
+finish mid
