@@ -1,4 +1,4 @@
-//! The C interface: `libblaze` and `include/blaze.h`.
+//! The C interface: the `blaze_embed` library and `include/blaze.h`.
 //!
 //! A thin layer over `blaze::embed`. Every entry point is wrapped in
 //! `guard`, which turns a Rust panic into an error return: unwinding into C

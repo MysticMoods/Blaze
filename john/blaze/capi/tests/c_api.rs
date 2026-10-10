@@ -71,7 +71,7 @@ fn run_api_c(cc: &str, crate_dir: &std::path::Path, lib_dir: &std::path::Path, p
         .arg(crate_dir.join("include"))
         .arg("-L")
         .arg(lib_dir)
-        .arg("-lblaze")
+        .arg("-lblaze_embed")
         .arg("-lpthread")
         // usleep, under a strict standard.
         .arg("-D_DEFAULT_SOURCE")

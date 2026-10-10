@@ -219,8 +219,9 @@ carry a traceback and a line too.
 ### The C interface: `capi/`
 
 `john/blaze` is a **workspace**: the interpreter, and `capi/` — the
-`blaze-capi` crate, whose library is named `blaze` and builds `libblaze.so` /
-`.dylib` / `blaze.dll` and `libblaze.a`, with the contract in
+`blaze-capi` crate, whose library is named `blaze_embed` and builds
+`libblaze_embed.so` / `.dylib` / `blaze_embed.dll` and `libblaze_embed.a`, with the
+contract in
 [capi/include/blaze.h](john/blaze/capi/include/blaze.h). A plain `cargo build`
 builds only the interpreter; CI and `tools/check-windows.sh` use `--workspace`.
 The one version number is `[workspace.package]` in the root Cargo.toml.
@@ -238,6 +239,9 @@ host functions as C function pointers with a `void *userdata`, and
   every string — nested ones included — carries a trailing NUL and a pointer
   into one is a C string. Returned values are owned; pointers from
   `blaze_item` and friends are borrowed from their container.
+- **The library is not called plain `blaze`.** On Windows a cdylib writes a
+  `.pdb` named after itself, and `blaze.pdb` collided with the interpreter's own
+  `blaze.exe`'s in the same directory (`LNK1201`), so CI's Windows build failed.
 - **A C type and a C function cannot share a name**, which is why the handle
   type is `blaze_interrupter` and the verb is `blaze_interrupt()`. The C
   compiler found that clash in the first version; `rustc` cannot.

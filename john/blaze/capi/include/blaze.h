@@ -1,6 +1,7 @@
 /*
  * blaze.h -- embedding the Blaze interpreter in C, C++, or anything that can
- * call C.
+ * call C. Link with the blaze_embed library: -lblaze_embed, or
+ * blaze_embed.dll.lib on Windows.
  *
  *     blaze_engine *engine = blaze_engine_new(0);   // sandboxed
  *     if (blaze_run(engine, "def add(a, b) { return a + b }") != BLAZE_OK)

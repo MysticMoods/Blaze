@@ -5,11 +5,13 @@ edition = "2021"
 description = "The C interface to the Blaze interpreter: libblaze and blaze.h"
 
 [lib]
-# `libblaze.so` / `.dylib` / `blaze.dll`, and `libblaze.a` for static linking.
-name = "blaze"
+# `libblaze_embed.so` / `.dylib` / `blaze_embed.dll`, and `libblaze_embed.a`
+# for static linking. Not plain `blaze`: on Windows that writes `blaze.pdb`
+# beside the interpreter's own `blaze.exe` and its `blaze.pdb`, and the two
+# links collide.
+name = "blaze_embed"
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
-# Renamed, because this crate's own library is called `blaze` too.
 blaze_core = { package = "blaze", path = ".." }
 num-bigint = "0.4"
