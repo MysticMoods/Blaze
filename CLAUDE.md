@@ -72,7 +72,7 @@ Two layers, and they are not interchangeable:
   `.out` and fails on any stderr output, so an example that stops working — or
   draws a checker warning — fails the build. `BLESS=1` rewrites those too.
 - `tests/cases/*.bl` each have a committed `.out`; [tests/golden.rs](john/blaze/tests/golden.rs) runs the script and diffs stdout byte-for-byte, so a wrong *answer* fails, not just a crash. Cases must be deterministic — no clock, network, or host OS.
-- Unit tests live beside the code in `src/lexer.rs` and `src/vm.rs` (bin crates support inline `#[cfg(test)]`; there is no lib target, which is why `golden.rs` drives the built binary via `env!("CARGO_BIN_EXE_blaze")` instead of importing).
+- Unit tests live beside the code (`src/lexer.rs`, `src/vm.rs`, and most other modules). The crate is a **library** ([lib.rs](john/blaze/src/lib.rs)) with the `blaze` program as a thin layer over it ([main.rs](john/blaze/src/main.rs): argument handling and the subcommands). Every module is `#[doc(hidden)] pub` so the program can reach it; none of that is a supported interface. `golden.rs` and the other integration tests drive the built binary via `env!("CARGO_BIN_EXE_blaze")`, deliberately: they test what a user runs.
 - After an intentional behaviour change: `BLESS=1 cargo test --test golden` rewrites every `.out`. **Read the diff** — blessing blindly enshrines bugs.
 - Nine cases carry `# golden: cpython-derived` on the first line. Their `.out` files hold **CPython's** output, not Blaze's, so `BLESS=1` deliberately refuses to touch them and prints why; they are still compared, so a divergence fails the run instead of quietly updating a file. Regenerate them with the scripts in [tests/tools/](john/blaze/tests/tools/) — never by blessing.
 
