@@ -101,8 +101,9 @@ passes `cargo build` on Linux and fails this, which is the point of it.
 ### Checking portability from Windows
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds and tests on all
-three OSes and is the authoritative check — **and it has never run**, because the repo
-has no remote. Until it does, the checks below are what stands in for it.
+three OSes and is the authoritative check. It runs on every push to `origin`
+(`github.com/MysticMoods/Blaze`); between pushes, the checks below are what stands
+in for it.
 
 **A real Linux build and test run, from Windows, with no root.** This works and has
 been done; it found two bugs a Windows-only workflow cannot see. WSL Ubuntu is present
