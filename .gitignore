@@ -6,6 +6,8 @@ target/
 
 # `blaze compile` artifacts, which sit beside the script they came from
 *.c
+# ...except the C interface's test program, which is source, not output.
+!john/blaze/capi/tests/api.c
 *.s
 *.asm
 
