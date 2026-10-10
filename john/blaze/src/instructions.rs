@@ -571,6 +571,8 @@ pub struct Isolate {
     /// tracebacks quote. Set per script, so a REPL entry or a second embedded
     /// script replaces it rather than being ignored.
     pub main_source: RefCell<Option<(Rc<str>, Rc<str>)>>,
+    /// What this interpreter may touch outside itself, and its limits.
+    pub sandbox: crate::sandbox::Sandbox,
 }
 
 impl Isolate {
@@ -584,6 +586,7 @@ impl Isolate {
             prehashed: RefCell::new(Vec::new()),
             rng: RefCell::new(rand::rngs::StdRng::from_rng(&mut rand::rng())),
             main_source: RefCell::new(None),
+            sandbox: crate::sandbox::Sandbox::unrestricted(),
         }
     }
 }

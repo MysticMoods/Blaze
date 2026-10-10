@@ -21,10 +21,36 @@
 //! and would be cleared by its collector if they were held anywhere else.
 //!
 //! An `Engine` is not `Send`: it lives on the thread that made it.
+//!
+//! **An engine is sandboxed by default.** It can compute, use the pure parts
+//! of the standard library, and print, but it cannot touch files, the
+//! network, subprocesses, native libraries, threads, the GUI, the
+//! environment, or standard input until the host grants the [`Capability`].
+//! [`Limits`] bound how long and how deep a run may go, and how much it may
+//! hold; a run that breaks one is stopped and reported to the host, past any
+//! `catch` in the script. `sys.exit` never exits the host: it comes back as
+//! an error of kind `SystemExit`.
+//!
+//! ```
+//! use blaze::embed::{Capability, Engine, Limits};
+//! use std::time::Duration;
+//!
+//! let mut engine = Engine::new();
+//! assert_eq!(engine.run("import fs").unwrap_err().kind, "PermissionError");
+//!
+//! engine.set_limits(Limits { time: Some(Duration::from_millis(50)), ..Limits::default() });
+//! let err = engine.run("while true { try { x = 1 } catch e { } }").unwrap_err();
+//! assert_eq!(err.kind, "TimeoutError");
+//!
+//! let mut trusted = Engine::with_capabilities(&Capability::ALL);
+//! assert!(trusted.run("import fs").is_ok());
+//! ```
 
 use crate::instructions::{Key, NativeVmDef, Value as Inner};
 use crate::vm::VM;
 use std::rc::Rc;
+
+pub use crate::sandbox::{Capability, Interrupt, Limits};
 
 /// A value passed into or out of an [`Engine`].
 #[derive(Debug, Clone, PartialEq)]
@@ -198,9 +224,24 @@ impl Default for Engine {
 }
 
 impl Engine {
-    /// A fresh interpreter, with the builtins and the standard library and
-    /// nothing else defined.
+    /// A fresh, sandboxed interpreter: the builtins and the standard library,
+    /// no capabilities, and no limits.
     pub fn new() -> Engine {
+        Engine::with_capabilities(&[])
+    }
+
+    /// A fresh interpreter granted exactly `capabilities`.
+    /// `Engine::with_capabilities(&Capability::ALL)` trusts the code fully,
+    /// as the command line does.
+    pub fn with_capabilities(capabilities: &[Capability]) -> Engine {
+        let engine = Engine::unrestricted();
+        let sandbox = &engine.vm.isolate.sandbox;
+        sandbox.set_granted(capabilities);
+        sandbox.exit_process.set(false);
+        engine
+    }
+
+    fn unrestricted() -> Engine {
         let empty = crate::compiler::CompiledProgram {
             instructions: vec![crate::instructions::Instruction::Halt],
             instruction_spans: [std::ops::Range { start: 0, end: 0 }].to_vec(),
@@ -210,6 +251,33 @@ impl Engine {
             method_kinds: Default::default(),
         };
         Engine { vm: VM::new_isolated(&empty), file: "<embed>".to_string(), warnings: Vec::new() }
+    }
+
+    /// Grant one more capability.
+    pub fn grant(&mut self, capability: Capability) {
+        self.vm.isolate.sandbox.grant(capability);
+    }
+
+    /// Whether code in this engine may use `capability`.
+    pub fn allows(&self, capability: Capability) -> bool {
+        self.vm.isolate.sandbox.allows(capability)
+    }
+
+    /// Bound every later `run`, `eval`, and `call`: each starts its own clock
+    /// and step count.
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.vm.isolate.sandbox.limits.set(limits);
+    }
+
+    /// Send `print` and `sys.write` to `sink` instead of standard output.
+    pub fn set_output(&mut self, sink: impl Fn(&str) + 'static) {
+        *self.vm.isolate.sandbox.output.borrow_mut() = Some(Rc::new(sink));
+    }
+
+    /// A handle that stops a run from any thread. The run ends with an error
+    /// of kind `KeyboardInterrupt`; the engine stays usable.
+    pub fn interrupt_handle(&self) -> Interrupt {
+        self.vm.isolate.sandbox.interrupt_handle()
     }
 
     /// Name the source in tracebacks and errors (`<embed>` by default).
@@ -296,6 +364,8 @@ impl Engine {
         let args = args.iter().map(to_inner).collect::<Result<Vec<_>, _>>()?;
         let (frames, stack, handlers) =
             (self.vm.frames.len(), self.vm.stack.len(), self.vm.try_handlers.len());
+        self.vm.aborting = None;
+        self.vm.isolate.sandbox.begin_run();
         match self.vm.call_value(&callee, args) {
             Ok(result) => self.to_host(&result),
             Err(text) => {
@@ -369,6 +439,7 @@ impl Engine {
         let isolate = Rc::clone(&self.vm.isolate);
         let _entered = crate::instructions::enter_isolate(&isolate);
         crate::vm::set_main_source(source, &self.file);
+        self.vm.isolate.sandbox.begin_run();
         let compiled = crate::compiler::compile_to_bytecode(program, self.vm.instructions.len());
         self.vm.run_entry(&compiled, &self.file, source).map_err(Error::from_runtime)
     }

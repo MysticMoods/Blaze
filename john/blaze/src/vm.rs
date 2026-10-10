@@ -147,6 +147,10 @@ pub struct VM {
     /// Functions an embedder registered (`embed::Engine::register`), reached
     /// by index from the global each is bound to.
     pub(crate) host_functions: Vec<Rc<crate::embed::HostFunction>>,
+    /// Set when a run broke a sandbox limit. Every `catch` and `finally` on
+    /// the way out is skipped while it is set -- a limit the script could
+    /// catch would not be one -- and each entry point clears it.
+    pub(crate) aborting: Option<String>,
     /// What calling each built-in type does: `int` is bound to a
     /// `Value::Type`, and its constructor lives here.
     type_ctors: FastMap<String, Value>,
@@ -312,8 +316,9 @@ impl VM {
 
         globals.insert("input".to_string(), Value::NativeFunction(|args| {
             use std::io::{self, Write};
+            crate::sandbox::require(crate::sandbox::Capability::Stdin, "input()")?;
             if let Some(Value::Str(prompt)) = args.first() {
-                print!("{}", prompt);
+                crate::instructions::with_isolate(|isolate| isolate.sandbox.write_output(prompt));
                 io::stdout().flush().map_err(|e| e.to_string())?;
             }
             let mut input = String::new();
@@ -577,6 +582,9 @@ impl VM {
         error_ctor!("FileExistsError");
         error_ctor!("PermissionError");
         error_ctor!("IsADirectoryError");
+        error_ctor!("TimeoutError");
+        error_ctor!("RecursionError");
+        error_ctor!("MemoryError");
         error_ctor!("RuntimeError");
         error_ctor!("LookupError");
         error_ctor!("IndexError");
@@ -670,6 +678,7 @@ impl VM {
             instance_templates: RefCell::new(FastMap::default()),
             isolate,
             host_functions: Vec::new(),
+            aborting: None,
             type_ctors,
             pending_error: None,
             native_depth: 0,
@@ -1308,6 +1317,22 @@ impl VM {
                         // Grow the threshold with the surviving set, so programs
                         // with a large live heap do not collect continuously.
                         self.next_gc = remaining.saturating_mul(2).max(GC_MIN_THRESHOLD);
+                    }
+                    // The sandbox's limits, on the same cadence. A violation
+                    // aborts: see `aborting`.
+                    let depth = self.frames.len();
+                    let exceeded = isolate.sandbox.exceeded(1024, depth, |collect| {
+                        if collect {
+                            self.gc_collect();
+                        }
+                        self.heap_size()
+                    });
+                    if let Some(reason) = exceeded {
+                        if let Some(frame) = self.frames.last_mut() {
+                            frame.pc = pc;
+                        }
+                        self.aborting = Some(reason.clone());
+                        return Err(if base_depth == 0 { self.traceback(&reason) } else { reason });
                     }
                 }
 
@@ -3087,6 +3112,11 @@ impl VM {
                         }
 
                         Instruction::Import(ref name) => {
+                            if let Some(capability) = crate::sandbox::Capability::for_module(name) {
+                                self.isolate
+                                    .sandbox
+                                    .require(capability, &format!("the '{}' module", name))?;
+                            }
                             let module = match crate::stdlib::load_module(name) {
                                 Some(m) => m,
                                 None => {
@@ -3118,6 +3148,11 @@ impl VM {
                 if let Err(err_msg) = res {
                     if let Some(frame) = self.frames.last_mut() {
                         frame.pc = pc;
+                    }
+                    // A run past a limit is leaving for the host, and no
+                    // handler on the way may stop it.
+                    if self.aborting.is_some() {
+                        return Err(if base_depth == 0 { self.traceback(&err_msg) } else { err_msg });
                     }
                     // A handler installed *below* `base_depth` belongs to the run
                     // that called us, and unwinding to it here would truncate
@@ -3220,7 +3255,10 @@ impl VM {
                 _ => None,
             },
         };
-        trace.push_str(&format!("{}: {}", kind.as_deref().unwrap_or("Error"), err_msg));
+        let kind = kind.as_deref().unwrap_or("Error");
+        // A message written as `Kind: text` already names its kind.
+        let message = err_msg.strip_prefix(kind).and_then(|m| m.strip_prefix(": ")).unwrap_or(err_msg);
+        trace.push_str(&format!("{}: {}", kind, message));
         trace
     }
 
@@ -3265,6 +3303,11 @@ impl VM {
     /// importing the same module twice does not re-parse it or append a second
     /// copy of its bytecode. Cycles are reported instead of recursing forever.
     fn load_user_module(&mut self, name: &str) -> Result<Value, String> {
+        // Reading a module from disk is reading a file. The standard
+        // library's own Blaze modules are compiled in and need nothing.
+        self.isolate
+            .sandbox
+            .require(crate::sandbox::Capability::Files, &format!("importing '{}' from disk", name))?;
         let path = self.resolve_module_path(name)
             .ok_or_else(|| crate::stdlib::module_not_found(name))?;
         let key = std::fs::canonicalize(&path)
@@ -3583,6 +3626,7 @@ impl VM {
         file: &str,
         source: &str,
     ) -> Result<(), String> {
+        self.aborting = None;
         let start = self.instructions.len();
         Rc::make_mut(&mut self.instructions).extend(program.instructions.iter().cloned());
         self.instruction_spans.extend(program.instruction_spans.iter().cloned());
@@ -6078,6 +6122,13 @@ const ERROR_PARENTS: &[(&str, &str)] = &[
     ("FileExistsError", "OSError"),
     ("PermissionError", "OSError"),
     ("IsADirectoryError", "OSError"),
+    ("TimeoutError", "OSError"),
+    ("RecursionError", "RuntimeError"),
+    ("MemoryError", "Error"),
+    // What a sandbox raises when a limit is hit, or the host interrupts. Never
+    // seen by a `catch`: a limit aborts the run.
+    ("KeyboardInterrupt", "Error"),
+    ("SystemExit", "Error"),
     ("RuntimeError", "Error"),
     ("StopIteration", "Error"),
     ("GeneratorExit", "Error"),
@@ -6145,6 +6196,13 @@ pub(crate) fn error_value(message: &str) -> Value {
 }
 
 pub(crate) fn make_error_value(message: &str) -> Value {
+    // `Kind: message`, for a built-in kind: what native code with no VM in
+    // hand writes to raise a particular type (`PermissionError: ...`).
+    if let Some((kind, rest)) = message.split_once(": ") {
+        if ERROR_PARENTS.iter().any(|(k, _)| *k == kind) {
+            return typed_error(kind, rest);
+        }
+    }
     // First, because "StopIteration" would otherwise fall through to
     // `RuntimeError` and `ForIter` would stop recognising the end of an iteration.
     let kind = if message == "StopIteration" || message.starts_with("StopIteration:") {

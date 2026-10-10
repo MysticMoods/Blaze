@@ -107,6 +107,7 @@ pub static OPEN_DEF: NativeVmDef = NativeVmDef {
     name: "open",
     params: &["file", "mode", "buffering", "encoding", "errors", "newline"],
     func: |vm, args| {
+        vm.isolate.sandbox.require(crate::sandbox::Capability::Files, "open()")?;
         let path = match &args[0] {
             Value::Str(p) => p.clone(),
             other => {

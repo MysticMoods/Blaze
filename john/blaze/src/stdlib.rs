@@ -230,6 +230,7 @@ fn load_sys() -> Value {
     dict.insert("version".to_string(), Value::Str(env!("CARGO_PKG_VERSION").to_string()));
 
     dict.insert("getenv".to_string(), Value::NativeFunction(|args| {
+        crate::sandbox::require(crate::sandbox::Capability::Environment, "sys.getenv")?;
         let Some(Value::Str(name)) = args.first() else {
             return Err("sys.getenv expects (name: string, [default])".to_string());
         };
@@ -241,6 +242,7 @@ fn load_sys() -> Value {
     }));
 
     dict.insert("setenv".to_string(), Value::NativeFunction(|args| {
+        crate::sandbox::require(crate::sandbox::Capability::Environment, "sys.setenv")?;
         match (args.first(), args.get(1)) {
             (Some(Value::Str(name)), Some(Value::Str(value))) => {
                 std::env::set_var(name.as_str(), value.as_str());
@@ -251,11 +253,13 @@ fn load_sys() -> Value {
     }));
 
     dict.insert("environ".to_string(), Value::NativeFunction(|_args| {
+        crate::sandbox::require(crate::sandbox::Capability::Environment, "sys.environ")?;
         let vars = std::env::vars().map(|(k, v)| (k, Value::Str(v))).collect();
         Ok(crate::instructions::dict_from_strings(vars))
     }));
 
     dict.insert("cwd".to_string(), Value::NativeFunction(|_args| {
+        crate::sandbox::require(crate::sandbox::Capability::Environment, "sys.cwd")?;
         std::env::current_dir()
             .map(|p| Value::Str(p.to_string_lossy().into_owned()))
             .map_err(|e| e.to_string())
@@ -267,6 +271,11 @@ fn load_sys() -> Value {
             None => 0,
             Some(other) => return Err(format!("sys.exit expects an int, got {:?}", other)),
         };
+        // Inside an embedded interpreter, exiting would end the *host*: it
+        // raises `SystemExit` to the host instead, which no `catch` sees.
+        if !crate::instructions::with_isolate(|isolate| isolate.sandbox.exit_process.get()) {
+            return Err(format!("SystemExit: {}", code));
+        }
         // Flush so buffered output is not lost on the way out.
         use std::io::Write;
         let _ = std::io::stdout().flush();
@@ -282,6 +291,7 @@ fn load_sys() -> Value {
     // however they are mixed: a `read_line` followed by `read_bytes` gets the
     // bytes after the line, not the rest of some earlier buffer.
     dict.insert("read_line".to_string(), Value::NativeFunction(|_args| {
+        crate::sandbox::require(crate::sandbox::Capability::Stdin, "sys.read_line")?;
         // The line *with* its terminator, and "" only at end of input — so an
         // empty line ("\n") and end of input can be told apart, which trimming
         // makes impossible.
@@ -293,6 +303,7 @@ fn load_sys() -> Value {
     }));
 
     dict.insert("read_bytes".to_string(), Value::NativeFunction(|args| {
+        crate::sandbox::require(crate::sandbox::Capability::Stdin, "sys.read_bytes")?;
         use std::io::Read;
         let n = match args.first() {
             Some(Value::Int(n)) if *n >= 0 => *n as usize,
@@ -317,6 +328,24 @@ fn load_sys() -> Value {
 
     dict.insert("write".to_string(), Value::NativeFunction(|args| {
         use std::io::Write;
+        // A host capturing output gets text; bytes that are not UTF-8 are
+        // shown with replacement characters, as a sink of `&str` must.
+        if crate::instructions::with_isolate(|isolate| isolate.sandbox.captures_output()) {
+            for arg in &args {
+                let text = match arg {
+                    Value::Str(s) => s.clone(),
+                    Value::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+                    other => {
+                        return Err(format!(
+                            "sys.write expects str or bytes, got {}",
+                            crate::vm::type_name(other)
+                        ))
+                    }
+                };
+                crate::instructions::with_isolate(|isolate| isolate.sandbox.write_output(&text));
+            }
+            return Ok(Value::Nil);
+        }
         let mut out = std::io::stdout().lock();
         for arg in &args {
             let written = match arg {
@@ -1150,6 +1179,8 @@ fn load_time() -> Value {
         if secs < 0.0 {
             return Err("time.sleep() requires a non-negative duration".to_string());
         }
+        // A sleeping run cannot notice its time limit until it wakes.
+        crate::instructions::with_isolate(|isolate| isolate.sandbox.sleep_allowed(secs))?;
         std::thread::sleep(std::time::Duration::from_secs_f64(secs));
         Ok(Value::Nil)
     });

@@ -786,9 +786,11 @@ pub static PRINT: NativeVmDef = NativeVmDef {
         for v in &items {
             parts.push(vm.render(v, false)?);
         }
-        // `print!` panics on a closed pipe like `println!` does; `main`
-        // restores SIGPIPE's default, so a `| head` still ends quietly.
-        print!("{}{}", parts.join(&sep), end);
+        // Through the sandbox's sink: standard output, unless a host
+        // embedding this interpreter captures it.
+        let mut text = parts.join(&sep);
+        text.push_str(&end);
+        vm.isolate.sandbox.write_output(&text);
         if flush {
             use std::io::Write;
             let _ = std::io::stdout().flush();

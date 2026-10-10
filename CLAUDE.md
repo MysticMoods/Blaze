@@ -216,6 +216,50 @@ run as an error leaves it. `VM::traceback` is that builder, and `run_entry` and
 `Engine::call` now call it before discarding the frames, so the REPL's errors
 carry a traceback and a line too.
 
+### The sandbox
+
+[sandbox.rs](john/blaze/src/sandbox.rs) is what an interpreter may touch and
+how much it may use. It lives in the `Isolate`, so native code with no VM in
+hand can check it (`sandbox::require`).
+
+**Capabilities** gate every route out: `Files` (`open`, `fs`, `sqlite`, `lang`,
+and importing a `.bl` file from disk — the embedded standard library needs
+nothing), `Network`, `Processes`, `Ffi`, `Threads` (a spawned thread runs a fresh
+interpreter outside this one's limits), `Gui`, `Environment` (`sys.getenv`,
+`setenv`, `environ`, `cwd`), and `Stdin` (`input`, `sys.read_line`,
+`read_bytes`). A native module's requirement is `Capability::for_module`,
+checked at `Import`. A denial is an ordinary `PermissionError` the script may
+catch and recover from. **The command line grants everything; an embedded
+`Engine` starts with nothing** and the host opts in to each capability.
+
+**Output** needs no capability but goes through `Sandbox::write_output`, which a
+host can redirect (`Engine::set_output`); `print`, `input`'s prompt, and
+`sys.write` all use it. **`sys.exit` exits the process only when
+`exit_process` is set** — the command line's case; in an engine it raises
+`SystemExit` to the host.
+
+**Limits** — wall-clock time, steps, call depth, live heap objects — and a
+host's `Interrupt` (an `Arc<AtomicBool>`, so another thread can stop a run) are
+checked every 1024 instructions, on the collector's cadence, so the hot path
+pays nothing. A sleep (`time.sleep`, the `aio` loop) that would outlast the
+time limit fails at once, since a sleeping run cannot notice its deadline. The
+heap check counts the registry (an upper bound) and collects only once that is
+over the limit.
+
+**A limit aborts; it does not raise.** `VM::aborting` is set, and every handler
+search on the way out returns at once — no `catch`, no `finally` — because a
+limit the script could catch would not be one. Time and step limits stay
+exceeded, so they would re-fire anyway; the guard is what holds for an
+**interrupt**, which is spent when it fires: caught inside a callback a builtin
+runs, it would otherwise be swallowed by a catch-all and the script would run
+on for ever. `tests/sandbox.rs` has that case, and with the guard removed it
+hangs. Every entry point clears `aborting` and restarts the clock
+(`Sandbox::begin_run`), so a limit is per run and the engine stays usable.
+
+`make_error_value` now reads a message written `Kind: text`, for any built-in
+kind, as that kind — how native code with no VM raises `PermissionError` or
+`TimeoutError` — and the traceback no longer repeats the kind.
+
 ### The tree-walk-free pipeline
 
 `blaze run` is a five-stage pipeline, each stage a standalone module with no shared state:

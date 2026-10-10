@@ -205,7 +205,9 @@ fn drive(vm: &mut VM, root: usize) -> Result<Value, String> {
                 .next_deadline();
             match deadline {
                 Some(at) => {
-                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                    let wait = at.saturating_duration_since(Instant::now());
+                    vm.isolate.sandbox.sleep_allowed(wait.as_secs_f64())?;
+                    std::thread::sleep(wait);
                     continue;
                 }
                 None => {
