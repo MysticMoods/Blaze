@@ -3254,10 +3254,14 @@ impl VM {
 
         self.loading_modules.push(key.clone());
         // Named relative to the working directory when it is under it, as the
-        // main script is; nested lookups start from a canonical path.
+        // main script is; nested lookups start from a canonical path. The
+        // directory is canonicalized too, or the two never share a prefix:
+        // Windows writes a canonical path `\\?\C:\..`, and macOS resolves
+        // `/tmp` to `/private/tmp`.
         let shown = std::env::current_dir()
             .ok()
             .and_then(|cwd| {
+                let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
                 let absolute = std::fs::canonicalize(&path).ok()?;
                 absolute.strip_prefix(cwd).ok().map(|p| p.to_path_buf())
             })

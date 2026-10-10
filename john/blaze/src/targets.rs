@@ -489,7 +489,8 @@ fn build_apk(c_path: &Path, source: &Path) -> bool {
         return false;
     };
 
-    println!("NDK found at {}", ndk);
+    // stderr, with the rest of the report: stdout is the program's output.
+    eprintln!("NDK found at {}", ndk);
     eprintln!("❌ Not implemented past this point. Still needed:");
     eprintln!("   - a NativeActivity entry point; the transpiled C has a plain `main`");
     eprintln!("   - an AndroidManifest.xml and resource table (aapt2)");
