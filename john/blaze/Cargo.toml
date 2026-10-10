@@ -1,9 +1,18 @@
 [package]
 name = "blaze"
-version = "1.2.0"
+version.workspace = true
 edition = "2021"
 # Without this, `cargo run` is ambiguous because the crate also builds `blazew`.
 default-run = "blaze"
+
+# The C interface is a crate of its own (capi/), so a plain `cargo build` here
+# builds only the interpreter; `cargo build --workspace` builds both.
+[workspace]
+members = ["capi"]
+
+# The one version number, which the C library shares.
+[workspace.package]
+version = "1.2.0"
 
 [features]
 # Both are on by default, so a plain `cargo build` is unchanged. They exist so the

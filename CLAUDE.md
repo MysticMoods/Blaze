@@ -216,6 +216,41 @@ run as an error leaves it. `VM::traceback` is that builder, and `run_entry` and
 `Engine::call` now call it before discarding the frames, so the REPL's errors
 carry a traceback and a line too.
 
+### The C interface: `capi/`
+
+`john/blaze` is a **workspace**: the interpreter, and `capi/` — the
+`blaze-capi` crate, whose library is named `blaze` and builds `libblaze.so` /
+`.dylib` / `blaze.dll` and `libblaze.a`, with the contract in
+[capi/include/blaze.h](john/blaze/capi/include/blaze.h). A plain `cargo build`
+builds only the interpreter; CI and `tools/check-windows.sh` use `--workspace`.
+The one version number is `[workspace.package]` in the root Cargo.toml.
+
+It is a thin layer over `blaze::embed`, shaped like SQLite's and Lua's
+interfaces: opaque `blaze_engine*` and `blaze_value*` handles, status codes,
+the last error read back from the engine (strings valid until the next call),
+host functions as C function pointers with a `void *userdata`, and
+`blaze_raise` to raise from one. Rules worth knowing:
+
+- **Nothing unwinds into C.** Every entry point that runs code is wrapped in
+  `guard` (`catch_unwind`); unwinding across the boundary is undefined
+  behaviour.
+- **C-side values are their own type** (`CValue`), not `embed::Value`, so that
+  every string — nested ones included — carries a trailing NUL and a pointer
+  into one is a C string. Returned values are owned; pointers from
+  `blaze_item` and friends are borrowed from their container.
+- **A C type and a C function cannot share a name**, which is why the handle
+  type is `blaze_interrupter` and the verb is `blaze_interrupt()`. The C
+  compiler found that clash in the first version; `rustc` cannot.
+
+Tests: `capi/tests/c_api.rs` builds the library (`cargo test` does not build a
+cdylib), compiles `capi/tests/api.c` against the real header and library with
+`-Wall -Werror`, and runs it — then again under AddressSanitizer where the
+compiler has it, with leak checking on Linux, so a use-after-free, double free,
+or leak on either side of the boundary fails the run (a leak planted in
+`api.c` is reported). `capi/tests/header.rs` checks that the header and the
+library declare exactly the same functions. Skipped on Windows (`api.c` uses
+pthreads) and without a C compiler.
+
 ### The sandbox
 
 [sandbox.rs](john/blaze/src/sandbox.rs) is what an interpreter may touch and

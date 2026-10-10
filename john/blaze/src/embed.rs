@@ -337,6 +337,9 @@ impl Engine {
     pub fn get(&self, name: &str) -> Result<Option<Value>, Error> {
         match self.vm.globals.get(name) {
             Some(value) => self.to_host(value).map(Some),
+            // A top-level `def` lives in the function table, not the globals:
+            // defined, but with no host form.
+            None if self.vm.functions.contains_key(name) => Err(not_convertible("function")),
             None => Ok(None),
         }
     }

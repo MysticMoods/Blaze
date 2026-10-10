@@ -36,12 +36,13 @@ jobs:
           workspaces: john/blaze
 
       - name: Build
-        run: cargo build --verbose
+        # --workspace: the interpreter and the C library (capi/).
+        run: cargo build --workspace --verbose
 
       # Unit tests plus the golden-output suite. These are hermetic and must pass
       # identically on every platform.
       - name: Test
-        run: cargo test --verbose
+        run: cargo test --workspace --verbose
 
       # The .bl scripts under tests/ load a C library through the FFI and spawn a
       # subprocess, choosing each by platform. Verified on Windows and Linux;
@@ -79,6 +80,6 @@ jobs:
       # The backlog is cleared, so any new lint fails the job. A lint that is
       # wrong for a particular site gets a targeted `#[allow]` with a reason.
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
         env:
           RUSTFLAGS: ""

@@ -131,6 +131,8 @@ fn what_cannot_cross_the_boundary_is_refused_not_mangled() {
     let mut engine = Engine::new();
     engine.run("def f() { return 1 }\nclass C { }\nloop = [1]\nloop.append(loop)").unwrap();
     assert_eq!(engine.eval("f").unwrap_err().kind, "TypeError");
+    // Defined, so not `None`, but with no host form.
+    assert_eq!(engine.get("f").unwrap_err().kind, "TypeError");
     assert_eq!(engine.eval("C()").unwrap_err().kind, "TypeError");
     assert_eq!(engine.get("loop").unwrap_err().kind, "ValueError");
     // eval takes exactly one expression.

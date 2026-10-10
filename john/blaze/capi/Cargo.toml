@@ -1,0 +1,15 @@
+[package]
+name = "blaze-capi"
+version.workspace = true
+edition = "2021"
+description = "The C interface to the Blaze interpreter: libblaze and blaze.h"
+
+[lib]
+# `libblaze.so` / `.dylib` / `blaze.dll`, and `libblaze.a` for static linking.
+name = "blaze"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+# Renamed, because this crate's own library is called `blaze` too.
+blaze_core = { package = "blaze", path = ".." }
+num-bigint = "0.4"

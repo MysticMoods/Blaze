@@ -101,6 +101,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-capi"
+version = "1.2.0"
+dependencies = [
+ "blaze",
+ "num-bigint",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

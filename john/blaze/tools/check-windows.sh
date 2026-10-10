@@ -63,4 +63,4 @@ CC_x86_64_pc_windows_gnu="$SHIMS/cc" \
 AR_x86_64_pc_windows_gnu="$SHIMS/ar" \
 RUSTFLAGS="-D warnings" \
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/windows-check" \
-  cargo check --target x86_64-pc-windows-gnu --all-targets "$@"
+  cargo check --target x86_64-pc-windows-gnu --workspace --all-targets "$@"
