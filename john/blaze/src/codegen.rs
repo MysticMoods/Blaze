@@ -278,6 +278,7 @@ impl Scan {
                     // The C runtime's `Value` holds an `int64_t`; an arbitrary-
                     // precision literal has nowhere to go.
                     Expr::BigInt(_) => "an integer too large for 64 bits",
+                    Expr::Walrus { .. } => "an assignment expression (`:=`)",
                     _ => "expression",
                 };
                 self.reject(what.into());

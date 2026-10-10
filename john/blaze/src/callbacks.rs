@@ -404,16 +404,19 @@ pub static ITER: NativeVmDef = NativeVmDef {
 /// asks for a value without having to catch `StopIteration`.
 pub static NEXT: NativeVmDef = NativeVmDef {
     name: "next",
-    params: &["iterator", "default"],
+    // Variadic, as `getattr`'s default is: an omitted argument arrives as nil,
+    // and `next(it, nil)` -- the usual sentinel -- must return nil rather than
+    // raise.
+    params: &["iterator", "*default"],
     func: |vm, args| {
         // Accepts any iterable, not just an iterator, so `next([1, 2])` works as
         // it does in Python via `iter`.
         let iter = vm.make_iterator(args[0].clone())?;
         match vm.next_of(&iter)? {
             Some(v) => Ok(v),
-            None => match optional(&args[1]) {
-                Some(d) => Ok(d.clone()),
-                None => Err("StopIteration".to_string()),
+            None => match &args[1] {
+                Value::Tuple(default) if !default.is_empty() => Ok(default[0].clone()),
+                _ => Err("StopIteration".to_string()),
             },
         }
     },
@@ -616,6 +619,18 @@ pub static SUM: NativeVmDef = NativeVmDef {
     params: &["iterable", "start"],
     func: |vm, args| {
         let items = items_of(vm, &args[0], "sum")?;
+        let is_number = |v: &Value| {
+            matches!(v, Value::Int(_) | Value::Bool(_) | Value::BigInt(_) | Value::Float(_))
+        };
+        // Anything else is summed by `+`, as Python's `sum` does: objects with
+        // `__add__`/`__radd__`, or lists and tuples from a list or tuple start.
+        if !items.iter().chain(optional(&args[1])).all(is_number) {
+            let mut total = optional(&args[1]).cloned().unwrap_or(Value::Int(0));
+            for item in items {
+                total = add_any(vm, total, item)?;
+            }
+            return Ok(total);
+        }
         // Integers are summed exactly and floats separately, so a list of ints
         // cannot drift through f64. An `i64` total that outgrows its type
         // promotes rather than reporting an overflow.
@@ -667,6 +682,47 @@ pub static SUM: NativeVmDef = NativeVmDef {
         }
     },
 };
+
+/// `a + b` from inside a builtin, for `sum` over things that are not numbers:
+/// a dunder (`__add__`, then the reflected `__radd__`), sequence concatenation,
+/// or the numeric sum.
+fn add_any(vm: &mut VM, a: Value, b: Value) -> Result<Value, String> {
+    if let Value::Object(class, _) = &a {
+        if vm.method_entry(class, "__add__").is_some() {
+            return vm.call_dunder_value(&a, "__add__", vec![b]);
+        }
+    }
+    if let Value::Object(class, _) = &b {
+        if vm.method_entry(class, "__radd__").is_some() {
+            return vm.call_dunder_value(&b, "__radd__", vec![a]);
+        }
+    }
+    match (&a, &b) {
+        (Value::Str(_), _) | (_, Value::Str(_)) => {
+            let message = "sum() can't sum strings [use ''.join(seq) instead]".to_string();
+            vm.pending_error = Some(crate::vm::typed_error("TypeError", &message));
+            Err(message)
+        }
+        (Value::List(x), Value::List(y)) => {
+            let mut out = x.borrow().clone();
+            out.extend(y.borrow().iter().cloned());
+            Ok(Value::new_list(out))
+        }
+        (Value::Tuple(x), Value::Tuple(y)) => {
+            let mut out = x.clone();
+            out.extend(y.iter().cloned());
+            Ok(Value::Tuple(out))
+        }
+        _ => {
+            let pair = Value::Tuple(vec![a, b]);
+            (SUM.func)(vm, vec![pair, Value::Nil]).map_err(|_| {
+                let message = "unsupported operand types for + in sum()".to_string();
+                vm.pending_error = Some(crate::vm::typed_error("TypeError", &message));
+                message
+            })
+        }
+    }
+}
 
 /// `send(gen, value)` — resume a generator, making `value` the result of the
 /// `yield` that suspended it.
@@ -863,6 +919,34 @@ pub static TYPE: NativeVmDef = NativeVmDef {
             },
             other => Value::Type(Rc::from(crate::vm::python_type_name(other))),
         })
+    },
+};
+
+/// `{**a, "k": v, **b}`: the parts merged left to right into a new dict, so a
+/// later key wins. Reached only through the hidden `dict#merge`.
+pub static DICT_MERGE: NativeVmDef = NativeVmDef {
+    name: crate::parser::DICT_MERGE,
+    params: &["*parts"],
+    func: |vm, args| {
+        let Value::Tuple(parts) = &args[0] else {
+            return Err("dict#merge expects its parts".into());
+        };
+        let mut out = crate::instructions::FieldMap::default();
+        for part in parts {
+            match part {
+                Value::Dict(d) => {
+                    for (k, v) in d.borrow().iter() {
+                        out.insert(k.clone(), v.clone());
+                    }
+                }
+                other => {
+                    let message = format!("'{}' object is not a mapping", type_name(other));
+                    vm.pending_error = Some(crate::vm::typed_error("TypeError", &message));
+                    return Err(message);
+                }
+            }
+        }
+        Ok(Value::new_dict(out))
     },
 };
 

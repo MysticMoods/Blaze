@@ -1068,6 +1068,53 @@ error's type is its `kind`, so `type(e).__name__` is `"ValueError"`.
   raises `ValueError`. The free `read(f)`, `write(f, s)`, `close(f)` are the same
   defs.
 
+### More Python, mostly desugared
+
+Each of these is either a parser desugaring (so no later pass has anything new
+to walk) or a one-place runtime change:
+
+- **`assert` raises `AssertionError`** (built by calling the constructor); it
+  used to throw its message as a bare string, which no typed `catch` took.
+- **Unpacking in literals**: `[*a, b]` compiles as a spread call's argument
+  list does; `(*a, b)` and `{*a}` are `tuple#builtin([...])` and
+  `set#builtin([...])`; `{**d, "k": v}` is `dict#merge(d, {"k": v})`, later keys
+  winning. The `#` names cannot be spelled or rebound by a program.
+- **Reflected operators**: `dispatch_binary` tries `a.__add__(b)`, then
+  `b.__radd__(a)` — for `+ - * / // % **`. Blaze has no `NotImplemented`, so only
+  an *absent* method falls through. `sum` folds anything with `+` when an item
+  is not a number (`add_any`), refusing strings as Python does.
+- **`else` on `for`/`while`/`try`**: `loop_with_else` sets a hidden flag that each
+  of the loop's own `break`s clears (`flag_breaks` does not enter nested loops or
+  defs), then tests it. `try`/`else` becomes an inner `try` whose body ends by
+  setting an `ok` flag, the test, and the original `finally` around both — so an
+  error in the `else` escapes the `try`'s own handlers but still runs `finally`.
+  Several statements where the grammar has room for one are grouped as
+  `if true { .. }`, which is transparent because Blaze scopes by function.
+- **`:=`** is `Expr::Walrus`, a real expression (`while (x := next(it, nil))`
+  re-evaluates each time, which no hoisting could). Its name is collected with the
+  comprehension variables, which already are "names bound inside an expression":
+  local to the enclosing function. `return a, b` returns a tuple.
+- **`with a as x, b as y`** nests, `a` entered first and exited last.
+- **`next(it, nil)`** returns nil: its default is variadic, like `getattr`'s,
+  because a `NativeVmDef` pads omitted arguments with nil.
+- **`typing`**: annotations take `List[int]`, `Optional[T]`, `Union[..]`,
+  `Callable[[A], R]`, `Tuple[int, ...]`, `None`, dotted names, and string forward
+  references; the protocols (`Iterable`, `Sequence`, ...) read as `Any`. The
+  checker erases any annotation naming no class the program defines to `Any`
+  (`erase_unknown_types`) — a `TypeVar`, an alias, an imported class — since
+  treating it as a class would report every correct use. `src/bl/typing.bl`
+  makes the imports succeed; its names subscript to themselves, so an alias like
+  `Vector = List[float]` evaluates. `self.x: T = v` reads past the annotation,
+  and a subscripted base (`Generic[T]`) names the plain class.
+- **`@dataclass`** is [dataclass.rs](john/blaze/src/dataclass.rs), a pass over
+  the parsed program: from the annotated fields (`ClassDef::annotated`, base
+  dataclasses' first) it writes `init`, `__repr__`, `__eq__`, and with
+  `frozen=True` `__hash__`, with `order=True` the four comparisons — skipping any
+  the class defines, calling `__post_init__`. A non-constant default or
+  `field(default_factory=f)` is computed per instance (the parameter defaults to
+  nil). `@functools.total_ordering` is applied the same way. **Every other class
+  decorator is a parse error**, for the reason method decorators are refused.
+
 ### Attributes by name: `getattr`, `setattr`, `hasattr`
 
 `GetProperty` and `SetProperty` are `VM::push_attribute` and

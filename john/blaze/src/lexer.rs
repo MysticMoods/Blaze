@@ -268,6 +268,7 @@ pub enum Token {
     #[token("]")] RightBracket,
     #[token(".")] Dot,
     #[token(":")] Colon,
+    #[token(":=")] Walrus,
     #[token(",")] Comma,
     /// An optional statement separator: `a = 1; b = 2`. Blaze needs none --
     /// a statement ends where the next begins -- but Python allows one, and

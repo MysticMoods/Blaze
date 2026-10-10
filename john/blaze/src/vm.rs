@@ -514,6 +514,10 @@ impl VM {
         if let Some(range) = globals.get("range").cloned() {
             globals.insert(crate::parser::RANGE_BUILTIN.to_string(), range);
         }
+        // Likewise what `(*a, b)`, `{*a}`, and `{**d}` build with.
+        globals.insert(crate::parser::TUPLE_BUILTIN.to_string(), Value::NativeVm(&crate::callbacks::TUPLE, None));
+        globals.insert(crate::parser::SET_BUILTIN.to_string(), Value::NativeVm(&crate::callbacks::SET, None));
+        globals.insert(crate::parser::DICT_MERGE.to_string(), Value::NativeVm(&crate::callbacks::DICT_MERGE, None));
 
         // A constructor per built-in error type, so `throw ValueError("bad")`
         // reads the way it does in Python. Each builds exactly what the VM
@@ -1318,7 +1322,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__add__", || vec![b.clone()], pc)?
+                                self.dispatch_binary(&a, &b, "__add__", "__radd__", pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1359,7 +1363,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__sub__", || vec![b.clone()], pc)?
+                                self.dispatch_binary(&a, &b, "__sub__", "__rsub__", pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1381,7 +1385,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__mul__", || vec![b.clone()], pc)?
+                                self.dispatch_binary(&a, &b, "__mul__", "__rmul__", pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1407,10 +1411,8 @@ impl VM {
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             // Python's name first; `__div__` is what Blaze
                             // called it before `/` became true division.
-                            for dunder in ["__truediv__", "__div__"] {
-                                if let Some(start) =
-                                    self.dispatch_dunder(&a, dunder, || vec![b.clone()], pc)?
-                                {
+                            for (dunder, reflected) in [("__truediv__", "__rtruediv__"), ("__div__", "__rdiv__")] {
+                                if let Some(start) = self.dispatch_binary(&a, &b, dunder, reflected, pc)? {
                                     pc = start;
                                     return Ok(());
                                 }
@@ -1437,7 +1439,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__floordiv__", || vec![b.clone()], pc)?
+                                self.dispatch_binary(&a, &b, "__floordiv__", "__rfloordiv__", pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1449,7 +1451,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__mod__", || vec![b.clone()], pc)?
+                                self.dispatch_binary(&a, &b, "__mod__", "__rmod__", pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -1467,7 +1469,7 @@ impl VM {
                             let b = self.stack.pop().ok_or("Stack underflow")?;
                             let a = self.stack.pop().ok_or("Stack underflow")?;
                             if let Some(start) =
-                                self.dispatch_dunder(&a, "__pow__", || vec![b.clone()], pc)?
+                                self.dispatch_binary(&a, &b, "__pow__", "__rpow__", pc)?
                             {
                                 pc = start;
                                 return Ok(());
@@ -3735,6 +3737,25 @@ impl VM {
     ///
     /// Returns `None` when the receiver is not an object or has no such method,
     /// leaving the caller to take its built-in path.
+    /// A binary operator's dunder: `a.__add__(b)`, or failing that the
+    /// reflected `b.__radd__(a)`, so `3 * v` and `sum(vectors, 0)` reach a
+    /// class that only knows how to be the right operand. Python also falls
+    /// back when the first returns `NotImplemented`; Blaze has no such value,
+    /// so only an absent method falls through.
+    fn dispatch_binary(
+        &mut self,
+        a: &Value,
+        b: &Value,
+        method: &str,
+        reflected: &str,
+        current_pc: usize,
+    ) -> Result<Option<usize>, String> {
+        if let Some(start) = self.dispatch_dunder(a, method, || vec![b.clone()], current_pc)? {
+            return Ok(Some(start));
+        }
+        self.dispatch_dunder(b, reflected, || vec![a.clone()], current_pc)
+    }
+
     fn dispatch_dunder(
         &mut self,
         receiver: &Value,

@@ -1,0 +1,39 @@
+# dataclasses -- the names `@dataclass` code imports.
+#
+# `@dataclass` itself is applied when the class is compiled, not here: Blaze
+# builds classes at compile time, so the parser reads the class's annotated
+# fields and writes the `__init__`, `__repr__`, and `__eq__` a dataclass has.
+# This module only has to make the import succeed, and to give `field` and the
+# helpers their meaning.
+
+def dataclass(cls=nil, **options) { return cls }
+
+# `field(default=..)` is read by the parser where it appears in a class body;
+# called anywhere else it is simply its default.
+def field(default=nil, default_factory=nil, **options) {
+    if default_factory != nil { return default_factory() }
+    return default
+}
+
+# The fields of a dataclass instance, by name, in declaration order.
+def asdict(instance) {
+    out = {}
+    for name in instance.__dataclass_fields__ {
+        out[name] = getattr(instance, name)
+    }
+    return out
+}
+
+def astuple(instance) {
+    return tuple([getattr(instance, name) for name in instance.__dataclass_fields__])
+}
+
+def fields(instance) { return instance.__dataclass_fields__ }
+
+def replace(instance, **changes) {
+    values = asdict(instance)
+    for name in changes { values[name] = changes[name] }
+    return type(instance)(**values)
+}
+
+def is_dataclass(value) { return hasattr(value, "__dataclass_fields__") }

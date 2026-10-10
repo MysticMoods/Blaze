@@ -354,7 +354,7 @@ fn scan_suspensions(expr: &Expr, found: &mut (bool, bool)) {
         | Expr::Super => {}
         // `f(*await xs)` is legitimate, so the spread's operand is scanned like
         // any other subexpression.
-        Expr::Spread { value, .. } => go(value, found),
+        Expr::Spread { value, .. } | Expr::Walrus { value, .. } => go(value, found),
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
             items.iter().for_each(|e| go(e, found))
         }
@@ -563,7 +563,89 @@ fn pattern_binding_list(pattern: &Pattern) -> Vec<String> {
 }
 
 /// Every type inconsistency the checker can find, in source order.
+/// Read an annotation naming no class this program defines as `Any`: a type
+/// variable (`T`), an alias (`Vector = List[float]`), an imported class, or a
+/// protocol. The checker cannot know what any of those admit, and treating the
+/// name as a class would report every correct use of it.
+fn erase_unknown_types(program: &Program) -> Program {
+    use std::collections::HashSet;
+    let known: HashSet<String> = program.classes.iter().map(|c| c.name.clone()).collect();
+
+    fn ty(t: &mut BlazeType, known: &HashSet<String>) {
+        match t {
+            BlazeType::Custom(name) if !known.contains(name.as_str()) => *t = BlazeType::Any,
+            BlazeType::List(inner) | BlazeType::Set(inner) => ty(inner, known),
+            BlazeType::Dict(k, v) => {
+                ty(k, known);
+                ty(v, known);
+            }
+            BlazeType::Tuple(items) => items.iter_mut().for_each(|i| ty(i, known)),
+            BlazeType::Func(params, ret) => {
+                params.iter_mut().for_each(|p| ty(p, known));
+                ty(ret, known);
+            }
+            BlazeType::Union(members) => {
+                members.iter_mut().for_each(|m| ty(m, known));
+                // A union holding `Any` is `Any`; rebuilt, so the invariants hold.
+                *t = if members.iter().any(|m| matches!(m, BlazeType::Any)) {
+                    BlazeType::Any
+                } else {
+                    BlazeType::union(std::mem::take(members))
+                };
+            }
+            _ => {}
+        }
+    }
+    fn function(f: &mut FunctionDef, known: &HashSet<String>) {
+        f.params.iter_mut().for_each(|p| ty(&mut p.ty, known));
+        if let Some((_, t)) = &mut f.vararg {
+            ty(t, known);
+        }
+        if let Some(t) = &mut f.return_type {
+            ty(t, known);
+        }
+        body(&mut f.body, known);
+    }
+    fn body(statements: &mut [Statement], known: &HashSet<String>) {
+        for stmt in statements {
+            match &mut stmt.node {
+                StatementNode::Assignment { types, .. } => types.iter_mut().flatten().for_each(|t| ty(t, known)),
+                StatementNode::NestedFunction(f) => function(f, known),
+                StatementNode::IfBlock { body: b, else_body, .. } => {
+                    body(b, known);
+                    if let Some(e) = else_body {
+                        body(e, known);
+                    }
+                }
+                StatementNode::WhileBlock { body: b, .. }
+                | StatementNode::ForBlock { body: b, .. }
+                | StatementNode::WithBlock { body: b, .. } => body(b, known),
+                StatementNode::TryCatch { try_body, catches, finally_body } => {
+                    body(try_body, known);
+                    catches.iter_mut().for_each(|c| body(&mut c.body, known));
+                    if let Some(f) = finally_body {
+                        body(f, known);
+                    }
+                }
+                StatementNode::Match { arms, .. } => arms.iter_mut().for_each(|a| body(&mut a.body, known)),
+                _ => {}
+            }
+        }
+    }
+
+    let mut program = program.clone();
+    program.functions.iter_mut().for_each(|f| function(f, &known));
+    for class in &mut program.classes {
+        class.methods.iter_mut().for_each(|m| function(m, &known));
+        body(&mut class.fields, &known);
+    }
+    body(&mut program.statements, &known);
+    program
+}
+
 pub fn collect_warnings(program: &Program) -> Vec<Warning> {
+    let erased = erase_unknown_types(program);
+    let program = &erased;
     let mut env = Env::default();
 
     // Two passes: signatures first, so a call to a function defined later in
@@ -1496,6 +1578,9 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             infer(value, env, out);
             T::Any
         }
+        // The value's type; the name it binds is read back as `Any`, since an
+        // expression cannot extend the environment it is checked against.
+        Expr::Walrus { value, .. } => infer(value, env, out),
 
         Expr::List(items) => T::List(Box::new(join_all(items, env, out))),
         Expr::Set(items) => T::Set(Box::new(join_all(items, env, out))),

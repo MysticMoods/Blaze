@@ -367,7 +367,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
         // Hoisted away by the parser; its body has its own scope regardless.
         Expr::Lambda { .. } => Vec::new(),
         Expr::Await(inner) | Expr::Yield(inner) | Expr::YieldFrom(inner) => vec![inner],
-        Expr::Spread { value, .. } => vec![value],
+        Expr::Spread { value, .. } | Expr::Walrus { value, .. } => vec![value],
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter().collect(),
         Expr::Dict(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
         Expr::Compare { first, rest } => {
@@ -406,6 +406,10 @@ fn bind_comprehensions(e: &Expr, out: &mut HashSet<String>) {
     if let Expr::Comprehension { variable, unpack, .. } = e {
         out.insert(variable.clone());
         out.extend(crate::ast::Target::names(unpack));
+    }
+    // `(n := ...)` binds in the enclosing scope for the same reason.
+    if let Expr::Walrus { name, .. } = e {
+        out.insert(name.clone());
     }
     for child in children(e) {
         bind_comprehensions(child, out);
@@ -543,6 +547,7 @@ fn is_pure(e: &Expr) -> bool {
         | Expr::Yield(_)
         | Expr::YieldFrom(_)
         | Expr::Spread { .. }
+        | Expr::Walrus { .. }
         | Expr::Index { .. }
         | Expr::Comprehension { .. }
         | Expr::Slice { .. }

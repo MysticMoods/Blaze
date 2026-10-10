@@ -313,7 +313,7 @@ fn children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
         Expr::Lambda { body, .. } => vec![body],
         Expr::NilCheck { value, .. } | Expr::OptionalChain(value) => vec![value],
         Expr::Await(inner) | Expr::Yield(inner) | Expr::YieldFrom(inner) => vec![inner],
-        Expr::Spread { value, .. } => vec![value],
+        Expr::Spread { value, .. } | Expr::Walrus { value, .. } => vec![value],
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter_mut().collect(),
         Expr::Dict(entries) => entries.iter_mut().flat_map(|(k, v)| [k, v]).collect(),
         Expr::Compare { first, rest } => {

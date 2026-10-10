@@ -1,0 +1,141 @@
+# Python syntax that pasted code relies on: assert's error type, unpacking in
+# literals, reflected operators, else on loops and try, :=, return a, b,
+# with several items, typing annotations, and @dataclass. The expected
+# answers are CPython's.
+from dataclasses import dataclass, field, asdict, replace
+from typing import Any, Callable, Dict, Generic, List, Optional, Tuple, TypeVar, Union
+
+# --- assert raises AssertionError -------------------------------------------
+try { assert 1 == 2, "nope" } except AssertionError as e { print(e.kind, e.message) }
+
+# --- unpacking in literals --------------------------------------------------
+b = [2, 3]
+print([*b, 4], [0, *b, *range(2)], (*b, 9), (*b,), {*b, 3}, [*"ab"])
+d = {"a": 1}
+print({**d, "b": 2}, {"a": 0, **d}, {**d, **{"c": 3}, "a": 9})
+try { {**[1]} } catch e { print(e.kind) }
+
+# --- reflected operators, and sum over them ---------------------------------
+class V {
+    def __init__(self, x) { self.x = x }
+    def __add__(self, o) { return V(self.x + (o.x if isinstance(o, V) else o)) }
+    def __radd__(self, o) { return V(self.x + o) }
+    def __rmul__(self, k) { return V(self.x * k) }
+    def __rsub__(self, k) { return V(k - self.x) }
+    def __repr__(self) { return f"V({self.x})" }
+}
+print(1 + V(2), 3 * V(2), 10 - V(4), V(1) + V(2))
+print(sum([V(1), V(2), V(3)]), sum([[1], [2]], []), sum([(1,), (2,)], ()))
+try { sum(["a"], "") } catch e { print(e.kind) }
+
+# --- else on loops and try --------------------------------------------------
+def find(xs, target) {
+    for i, x in enumerate(xs) {
+        if x == target {
+            print("found at", i)
+            break
+        }
+    } else {
+        print("not found")
+    }
+}
+find([1, 2, 3], 2)
+find([1, 2, 3], 9)
+for i in range(2) {
+    for j in range(3) {
+        if j == 1 { break }
+    } else {
+        print("inner never")
+    }
+} else {
+    print("outer completes")
+}
+n = 0
+while n < 3 { n += 1 } else { print("while done", n) }
+while true { break } else { print("never") }
+
+def attempt(x) {
+    try { v = 10 // x } except ZeroDivisionError { print("handler"); return "early" } else { print("else", v) } finally { print("finally") }
+    return "end"
+}
+print(attempt(2))
+print(attempt(0))
+try {
+    try { print("body") } catch e { print("not reached") } else { raise ValueError("from else") }
+} catch e (ValueError) {
+    print("else's error escapes its own handlers:", e.message)
+}
+
+# --- the walrus, return a, b, and next with a nil default -------------------
+xs = [1, 2, 3]
+if (count := len(xs)) > 2 { print("long", count) }
+def drain(data) {
+    it = iter(data)
+    out = []
+    while (item := next(it, nil)) != nil { out.append(item * 10) }
+    return out, item
+}
+print(drain([1, 2]))
+print([y for x in range(5) if (y := x * x) > 4], y)
+
+# --- with several items ------------------------------------------------------
+class Ctx {
+    def __init__(self, n) { self.n = n }
+    def __enter__(self) { print("enter", self.n); return self }
+    def __exit__(self, *rest) { print("exit", self.n) }
+}
+with Ctx(1) as one, Ctx(2) as two { print("inside", one.n, two.n) }
+
+# --- typing annotations -------------------------------------------------------
+T = TypeVar("T")
+class Stack(Generic[T]) {
+    def __init__(self) { self.items: List[T] = [] }
+    def push(self, item: T) -> None { self.items.append(item) }
+    def pop(self) -> Optional[T] { return self.items.pop() if self.items else None }
+}
+s = Stack()
+s.push(1)
+print(s.pop(), s.pop())
+def tally(f: Callable[[int], str], xs: List[int]) -> Dict[str, int] { return {f(x): x for x in xs} }
+print(tally(str, [1, 2]))
+def triple() -> Tuple[int, ...] { return (1, 2, 3) }
+def either(v: Union[int, str]) -> Any { return v }
+print(triple(), either("s"))
+Vector = List[float]
+def norm(v: Vector) -> float { return sum(x * x for x in v) ** 0.5 }
+print(norm([3.0, 4.0]))
+
+# --- @dataclass -------------------------------------------------------------
+@dataclass
+class Point {
+    x: int
+    y: int = 0
+}
+p = Point(1, 2)
+print(p, Point(3), p == Point(1, 2), p == Point(1, 3))
+print(asdict(p), replace(p, y=9))
+
+@dataclass(frozen=True, order=True)
+class Version {
+    major: int
+    minor: int = 0
+}
+print(sorted([Version(1, 2), Version(0, 9), Version(1, 0)]))
+print(len({Version(1), Version(1)}), Version(1) < Version(2))
+
+@dataclass
+class Bag {
+    name: str
+    items: List[str] = field(default_factory=list)
+    def __post_init__(self) { self.name = self.name.upper() }
+}
+first = Bag("a")
+second = Bag("b")
+first.items.append("x")
+print(first, second)
+
+@dataclass
+class Point3(Point) {
+    z: int = 0
+}
+print(Point3(1, 2, 3))

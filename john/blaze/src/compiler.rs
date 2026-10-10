@@ -1231,13 +1231,16 @@ pub fn compile_statement_in(
             let jump_idx = program.len();
             program.push(Instruction::JumpIfTrue(0));
             spans.push(span.clone());
-            match message {
-                Some(m) => compile_expr(&m, program, spans, &span, scope, pending),
-                None => {
-                    program.push(Instruction::Push(Value::Str("Assertion failed".to_string())));
-                    spans.push(span.clone());
-                }
-            }
+            // An `AssertionError`, as Python raises -- it used to throw the
+            // message as a bare string, which no typed `catch` could take. A
+            // message that is not a string is rendered, as `AssertionError(x)`
+            // does.
+            let error = Expr::Call {
+                callee: Box::new(Expr::Variable("AssertionError".into())),
+                arguments: message.into_iter().collect(),
+                keywords: vec![],
+            };
+            compile_expr(&error, program, spans, &span, scope, pending);
             program.push(Instruction::Throw);
             spans.push(span.clone());
             program[jump_idx] = Instruction::JumpIfTrue(program.len());
@@ -1793,6 +1796,17 @@ pub fn compile_expr(
         Expr::Variable(name) => {
             program.push(scope.load(name));
             spans.push(current_span.clone());
+        }
+        Expr::Walrus { name, value } => {
+            compile_expr(value, program, spans, current_span, scope, pending);
+            program.push(Instruction::Dup);
+            spans.push(current_span.clone());
+            program.push(scope.store(name));
+            spans.push(current_span.clone());
+        }
+        // `[*a, b]` builds exactly as a call's spread argument list does.
+        Expr::List(exprs) if exprs.iter().any(|e| matches!(e, Expr::Spread { .. })) => {
+            compile_spread_arguments(exprs, program, spans, current_span, scope, pending);
         }
         Expr::List(exprs) => {
             let count = exprs.len();

@@ -1,0 +1,37 @@
+AssertionError nope
+[2, 3, 4] [0, 2, 3, 0, 1] (2, 3, 9) (2, 3) {2, 3} ["a", "b"]
+{"a": 1, "b": 2} {"a": 1} {"a": 9, "c": 3}
+TypeError
+V(3) V(6) V(6) V(3)
+V(6) [1, 2] (1, 2)
+TypeError
+found at 1
+not found
+outer completes
+while done 3
+else 5
+finally
+end
+handler
+finally
+early
+body
+else's error escapes its own handlers: from else
+long 3
+([10, 20], nil)
+[9, 16] 16
+enter 1
+enter 2
+inside 1 2
+exit 2
+exit 1
+1 nil
+{"1": 1, "2": 2}
+(1, 2, 3) s
+5.0
+Point(x=1, y=2) Point(x=3, y=0) true false
+{"x": 1, "y": 2} Point(x=1, y=9)
+[Version(major=0, minor=9), Version(major=1, minor=0), Version(major=1, minor=2)]
+1 true
+Bag(name="A", items=["x"]) Bag(name="B", items=[])
+Point3(x=1, y=2, z=3)

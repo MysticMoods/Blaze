@@ -246,6 +246,90 @@ fn loop_targets() -> impl Parser<Token, Vec<crate::ast::Target>, Error = Simple<
 /// The statements that destructure `source` into `targets`, for a desugared
 /// `for` loop: one assignment per level, a nested group going through a
 /// hidden name of its own (`for#<offset>#<n>`) and then its own assignment.
+/// `name = value`, built by a desugaring.
+fn assign(name: &str, value: Expr, span: &std::ops::Range<usize>) -> Statement {
+    Statement {
+        node: StatementNode::Assignment {
+            names: vec![name.to_string()],
+            types: vec![None],
+            values: vec![value],
+            star: None,
+        },
+        span: span.clone(),
+    }
+}
+
+/// Several statements where the grammar has room for one. Blaze scopes by
+/// function, not by block, so the `if true` wrapper changes nothing.
+fn group(body: Vec<Statement>) -> StatementNode {
+    StatementNode::IfBlock { condition: Expr::Bool(true), body, else_body: None }
+}
+
+/// Make every `break` that belongs to the loop being built clear `flag` first.
+/// A nested loop's breaks are its own, and a nested `def` or class cannot
+/// break out of anything, so neither is entered.
+fn flag_breaks(body: &mut [Statement], flag: &str) {
+    for stmt in body {
+        match &mut stmt.node {
+            StatementNode::Break => {
+                let span = stmt.span.clone();
+                stmt.node = group(vec![
+                    assign(flag, Expr::Bool(false), &span),
+                    Statement { node: StatementNode::Break, span },
+                ]);
+            }
+            StatementNode::IfBlock { body, else_body, .. } => {
+                flag_breaks(body, flag);
+                if let Some(other) = else_body {
+                    flag_breaks(other, flag);
+                }
+            }
+            StatementNode::TryCatch { try_body, catches, finally_body } => {
+                flag_breaks(try_body, flag);
+                for clause in catches {
+                    flag_breaks(&mut clause.body, flag);
+                }
+                if let Some(body) = finally_body {
+                    flag_breaks(body, flag);
+                }
+            }
+            StatementNode::WithBlock { body, .. } => flag_breaks(body, flag),
+            StatementNode::Match { arms, .. } => {
+                for arm in arms {
+                    flag_breaks(&mut arm.body, flag);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A loop with an `else`, which runs only when the loop was not left by
+/// `break`: a hidden flag, cleared by each of the loop's breaks, then tested.
+/// Desugared here so that no later pass has a new kind of block to walk.
+fn loop_with_else(
+    kind: &str,
+    mut make_loop: impl FnMut(Vec<Statement>) -> StatementNode,
+    mut body: Vec<Statement>,
+    else_body: Vec<Statement>,
+    span: &std::ops::Range<usize>,
+) -> StatementNode {
+    let flag = format!("{}#else#{}", kind, span.start);
+    flag_breaks(&mut body, &flag);
+    group(vec![
+        assign(&flag, Expr::Bool(true), span),
+        Statement { node: make_loop(body), span: span.clone() },
+        Statement {
+            node: StatementNode::IfBlock {
+                condition: Expr::Variable(flag),
+                body: else_body,
+                else_body: None,
+            },
+            span: span.clone(),
+        },
+    ])
+}
+
 pub(crate) fn destructure(
     targets: Vec<crate::ast::Target>,
     source: String,
@@ -297,6 +381,55 @@ type StarTargets = Vec<(bool, String)>;
 /// The name `a..b` calls `range` by. It holds a `#`, which starts a comment,
 /// so no program can rebind it; `VM::new` registers it beside `range`.
 pub const RANGE_BUILTIN: &str = "range#builtin";
+/// What `(*a, b)` and `{*a, b}` call on the list their items build, and what
+/// `{**a, "k": v}` calls on its parts -- under names no program can rebind.
+pub const TUPLE_BUILTIN: &str = "tuple#builtin";
+pub const SET_BUILTIN: &str = "set#builtin";
+pub const DICT_MERGE: &str = "dict#merge";
+
+fn has_spread(items: &[Expr]) -> bool {
+    items.iter().any(|e| matches!(e, Expr::Spread { .. }))
+}
+
+/// `builtin([items])`: a literal holding `*xs`, built as a list and converted.
+fn spread_literal(builtin: &str, items: Vec<Expr>) -> Expr {
+    Expr::Call {
+        callee: Box::new(Expr::Variable(builtin.to_string())),
+        arguments: vec![Expr::List(items)],
+        keywords: vec![],
+    }
+}
+
+/// A dict literal's entries, where a `**d` arrives as `(Spread, Nil)`. With
+/// none it is an ordinary literal; otherwise each run of pairs becomes a dict
+/// literal and the parts are merged left to right, so a later key wins as it
+/// does in Python.
+fn dict_literal_of(entries: Vec<(Expr, Expr)>) -> Expr {
+    if !entries.iter().any(|(k, _)| matches!(k, Expr::Spread { .. })) {
+        return Expr::Dict(entries);
+    }
+    let mut parts = Vec::new();
+    let mut run = Vec::new();
+    for (key, value) in entries {
+        match key {
+            Expr::Spread { value: mapping, .. } => {
+                if !run.is_empty() {
+                    parts.push(Expr::Dict(std::mem::take(&mut run)));
+                }
+                parts.push(*mapping);
+            }
+            key => run.push((key, value)),
+        }
+    }
+    if !run.is_empty() {
+        parts.push(Expr::Dict(run));
+    }
+    Expr::Call {
+        callee: Box::new(Expr::Variable(DICT_MERGE.to_string())),
+        arguments: parts,
+        keywords: vec![],
+    }
+}
 
 /// The expression grammar, standalone so that string interpolation can re-parse
 /// the contents of `{...}` holes without going through `statement_parser`.
@@ -322,6 +455,14 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .then(just(Token::KwIf).ignore_then(expr.clone()).or_not())
             .boxed();
 
+        // An element of a list, tuple, or set literal: an expression, or `*xs`
+        // spreading one in.
+        let item = just(Token::Multiply)
+            .ignore_then(expr.clone())
+            .map(|e| Expr::Spread { value: Box::new(e), map: false })
+            .or(expr.clone())
+            .boxed();
+
         // Comprehension first: `[x for x in xs]` would otherwise parse its head
         // as a one-element list and then choke on `for`.
         let list_expr = expr
@@ -336,7 +477,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                 iterable: Box::new(iterable),
                 condition: condition.map(Box::new),
             })
-            .or(expr
+            .or(item
                 .clone()
                 .separated_by(just(Token::Comma))
                 .allow_trailing()
@@ -374,23 +515,30 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         // A set literal needs at least one element — `{}` stays the empty dict,
         // as in Python. The dict forms are tried first because `{a: b ...}`
         // shares a prefix with the set forms.
-        let set_literal = expr
+        let set_literal = item
             .clone()
             .separated_by(just(Token::Comma))
             .allow_trailing()
             .at_least(1)
-            .map(Expr::Set);
+            .map(|items| {
+                if has_spread(&items) {
+                    spread_literal(SET_BUILTIN, items)
+                } else {
+                    Expr::Set(items)
+                }
+            });
 
         // At least one pair, so an empty match cannot commit here and starve the
         // set alternative below it.
-        let dict_literal = expr
-            .clone()
-            .then_ignore(just(Token::Colon))
-            .then(expr.clone())
+        // `**d` is one token, so it cannot be mistaken for a key.
+        let dict_literal = just(Token::Power)
+            .ignore_then(expr.clone())
+            .map(|e| (Expr::Spread { value: Box::new(e), map: true }, Expr::Nil))
+            .or(expr.clone().then_ignore(just(Token::Colon)).then(expr.clone()))
             .separated_by(just(Token::Comma))
             .allow_trailing()
             .at_least(1)
-            .map(Expr::Dict);
+            .map(dict_literal_of);
 
         let dict_expr = dict_comp
             .or(set_comp)
@@ -512,21 +660,27 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         let paren_genexp = genexp
             .clone()
             .delimited_by(just(Token::LeftParen), just(Token::RightParen));
-        let paren_expr = expr
+        let paren_expr = item
             .clone()
-            .then(just(Token::Comma).ignore_then(expr.clone()).repeated())
+            .then(just(Token::Comma).ignore_then(item.clone()).repeated())
             .then(just(Token::Comma).or_not())
             .or_not()
             .delimited_by(just(Token::LeftParen), just(Token::RightParen))
             .map(|contents| match contents {
                 None => Expr::Tuple(Vec::new()),
                 Some(((first, rest), trailing)) => {
-                    if rest.is_empty() && trailing.is_none() {
+                    // `(*xs)` alone is still a tuple: a spread is not a value
+                    // that grouping could return.
+                    if rest.is_empty() && trailing.is_none() && !matches!(first, Expr::Spread { .. }) {
                         first
                     } else {
                         let mut items = vec![first];
                         items.extend(rest);
-                        Expr::Tuple(items)
+                        if has_spread(&items) {
+                            spread_literal(TUPLE_BUILTIN, items)
+                        } else {
+                            Expr::Tuple(items)
+                        }
                     }
                 }
             });
@@ -923,6 +1077,12 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             // body is a whole expression, so `lambda: a if c else b` reads as
             // the conditional.
             .or(lambda.clone())
+            // `name := value`, Python's assignment expression, at the same
+            // lowest level: `(n := len(xs)) > 2` needs its parentheses, as there.
+            .or(select! { Token::Identifier(s) => s }
+                .then_ignore(just(Token::Walrus))
+                .then(expr.clone())
+                .map(|(name, value)| Expr::Walrus { name, value: Box::new(value) }))
             .or(conditional)
     })
 }
@@ -1066,7 +1226,10 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .map(StatementNode::Global);
 
         // obj.prop = 5 or dict["key"] = 5
+        // `self.items: list[int] = []`: the annotation is Python's way of
+        // declaring the attribute, and is read past.
         let set_assignment = expr.clone()
+            .then_ignore(just(Token::Colon).ignore_then(type_parser()).or_not())
             .then_ignore(just(Token::Assign))
             .then(expr.clone())
             .try_map(|(lhs, rhs), span| {
@@ -1115,10 +1278,27 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .then(else_tail.or_not())
             .map(|((condition, body), else_body)| StatementNode::IfBlock { condition, body, else_body });
 
+        // `else` after a loop or a `try`: Python's, and desugared -- see
+        // `loop_with_else`.
+        let else_block = just(Token::KwElse)
+            .ignore_then(just(Token::Colon).or_not())
+            .ignore_then(block_body.clone())
+            .or_not();
+
         let while_block = just(Token::KwWhile).ignore_then(expr.clone())
             .then_ignore(just(Token::Colon).or_not())
             .then(block_body.clone())
-            .map(|(condition, body)| StatementNode::WhileBlock { condition, body });
+            .then(else_block.clone())
+            .map_with_span(|((condition, body), else_body), span: std::ops::Range<usize>| match else_body {
+                None => StatementNode::WhileBlock { condition, body },
+                Some(else_body) => loop_with_else(
+                    "while",
+                    |body| StatementNode::WhileBlock { condition: condition.clone(), body },
+                    body,
+                    else_body,
+                    &span,
+                ),
+            });
 
         // `for a, b in xs { .. }` is desugared here, into a loop over one
         // hidden variable whose body starts `a, b = hidden` -- so every later
@@ -1132,29 +1312,59 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .then(expr.clone())
             .then_ignore(just(Token::Colon).or_not())
             .then(block_body.clone())
-            .map_with_span(|((mut targets, iterable), body), span: std::ops::Range<usize>| {
-                if let [crate::ast::Target::Name(_)] = targets.as_slice() {
+            .then(else_block.clone())
+            .map_with_span(|(((mut targets, iterable), body), else_body), span: std::ops::Range<usize>| {
+                let (loop_variable, body) = if let [crate::ast::Target::Name(_)] = targets.as_slice() {
                     let Some(crate::ast::Target::Name(loop_variable)) = targets.pop() else {
                         unreachable!("matched above");
                     };
-                    return StatementNode::ForBlock { loop_variable, iterable, body };
+                    (loop_variable, body)
+                } else {
+                    let hidden = format!("for#{}", span.start);
+                    let mut unpacked = destructure(targets, hidden.clone(), &span, &mut 0);
+                    unpacked.extend(body);
+                    (hidden, unpacked)
+                };
+                match else_body {
+                    None => StatementNode::ForBlock { loop_variable, iterable, body },
+                    Some(else_body) => loop_with_else(
+                        "for",
+                        |body| StatementNode::ForBlock {
+                            loop_variable: loop_variable.clone(),
+                            iterable: iterable.clone(),
+                            body,
+                        },
+                        body,
+                        else_body,
+                        &span,
+                    ),
                 }
-                let hidden = format!("for#{}", span.start);
-                let mut unpacked = destructure(targets, hidden.clone(), &span, &mut 0);
-                unpacked.extend(body);
-                StatementNode::ForBlock { loop_variable: hidden, iterable, body: unpacked }
             });
 
+        // `with a as x, b as y { }` is the nested form, as in Python: `a` is
+        // entered first and exited last.
         let with_block = just(Token::KwWith)
-            .ignore_then(expr.clone())
-            .then(
-                just(Token::KwAs)
-                    .ignore_then(select! { Token::Identifier(s) => s })
-                    .or_not(),
+            .ignore_then(
+                expr.clone()
+                    .then(
+                        just(Token::KwAs)
+                            .ignore_then(select! { Token::Identifier(s) => s })
+                            .or_not(),
+                    )
+                    .separated_by(just(Token::Comma))
+                    .at_least(1),
             )
             .then_ignore(just(Token::Colon).or_not())
             .then(block_body.clone())
-            .map(|((value, name), body)| StatementNode::WithBlock { value, name, body });
+            .map_with_span(|(mut items, body), span: std::ops::Range<usize>| {
+                let (value, name) = items.pop().expect("at least one");
+                let mut node = StatementNode::WithBlock { value, name, body };
+                while let Some((value, name)) = items.pop() {
+                    let inner = Statement { node, span: span.clone() };
+                    node = StatementNode::WithBlock { value, name, body: vec![inner] };
+                }
+                node
+            });
 
         // `catch` is optional when a `finally` is present, so `try { } finally { }`
         // parses -- the error then propagates after cleanup runs.
@@ -1207,13 +1417,14 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                         }))
                     .repeated(),
             )
+            .then(else_block.clone())
             .then(
                 just(Token::KwFinally)
                     .ignore_then(just(Token::Colon).or_not())
                     .ignore_then(block_body.clone())
                     .or_not(),
             )
-            .try_map(|((try_body, catches), finally_body), span| {
+            .try_map(|(((try_body, catches), else_body), finally_body), span: std::ops::Range<usize>| {
                 if catches.is_empty() && finally_body.is_none() {
                     return Err(Simple::custom(span, "try requires a catch or a finally"));
                 }
@@ -1227,6 +1438,41 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                             "a catch with no type catches everything, so the clauses after it are unreachable",
                         ));
                     }
+                }
+                // `try { A } except { H } else { E } finally { F }`: E runs only
+                // when A finished without raising, outside H's reach, and before
+                // F. So: a flag A's last statement sets, an inner `try` for the
+                // handlers, the test, and F around all of it.
+                if let Some(else_body) = else_body {
+                    if catches.is_empty() {
+                        return Err(Simple::custom(span, "a try with an else needs a catch"));
+                    }
+                    let flag = format!("try#ok#{}", span.start);
+                    let mut try_body = try_body;
+                    try_body.push(assign(&flag, Expr::Bool(true), &span));
+                    let sequence = vec![
+                        assign(&flag, Expr::Bool(false), &span),
+                        Statement {
+                            node: StatementNode::TryCatch { try_body, catches, finally_body: None },
+                            span: span.clone(),
+                        },
+                        Statement {
+                            node: StatementNode::IfBlock {
+                                condition: Expr::Variable(flag),
+                                body: else_body,
+                                else_body: None,
+                            },
+                            span: span.clone(),
+                        },
+                    ];
+                    return Ok(match finally_body {
+                        None => group(sequence),
+                        Some(finally_body) => StatementNode::TryCatch {
+                            try_body: sequence,
+                            catches: Vec::new(),
+                            finally_body: Some(finally_body),
+                        },
+                    });
                 }
                 Ok(StatementNode::TryCatch { try_body, catches, finally_body })
             });
@@ -1249,8 +1495,21 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .ignore_then(expr.clone().or_not())
             .map(StatementNode::Throw);
 
+        // `return a, b` returns a tuple, as in Python.
         let return_stmt = just(Token::KwReturn)
-            .ignore_then(expr.clone().or_not())
+            .ignore_then(
+                expr.clone()
+                    .separated_by(just(Token::Comma))
+                    .at_least(1)
+                    .map(|mut values| {
+                        if values.len() == 1 {
+                            values.pop().expect("at least one")
+                        } else {
+                            Expr::Tuple(values)
+                        }
+                    })
+                    .or_not(),
+            )
             .map(StatementNode::Return);
 
         let expr_stmt = expr.clone().map(StatementNode::ExprStatement);
@@ -1671,10 +1930,25 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
     enum ClassMember {
         Field(Statement),
         Method(FunctionDef),
+        /// `x: int` with no value.
+        Annotation(String, BlazeType),
     }
+
+    // `x: int`, tried before a statement -- which would read the `x` alone
+    // and leave `: int` behind. With an `=` after it, this fails, and the
+    // statement parser takes it as an annotated assignment.
+    let annotation = select! { Token::Identifier(s) => s }
+        .then_ignore(just(Token::Colon))
+        .then(type_parser())
+        .then(just(Token::Assign).or_not())
+        .try_map(|((name, ty), assign), span| match assign {
+            None => Ok(ClassMember::Annotation(name, ty)),
+            Some(_) => Err(Simple::custom(span, "an assignment, not an annotation")),
+        });
 
     let class_member = function_parser()
         .map(ClassMember::Method)
+        .or(annotation)
         .or(
             statement_parser()
                 .try_map(|stmt, span| match stmt.node {
@@ -1687,14 +1961,24 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
 
     // `Base`, or `module.Base` for a class an `import` brought in — the VM
     // resolves either to the class it names.
+    // A subscript is read past: `class Stack(Generic[T])` names `Generic`,
+    // since a type's parameters are the checker's business, not the class's.
     let bases = select! { Token::Identifier(s) => s }
         .separated_by(just(Token::Dot))
         .at_least(1)
         .map(|parts| parts.join("."))
+        .then_ignore(
+            type_parser()
+                .separated_by(just(Token::Comma))
+                .delimited_by(just(Token::LeftBracket), just(Token::RightBracket))
+                .or_not(),
+        )
         .separated_by(just(Token::Comma))
         .at_least(1);
-    just(Token::KwClass)
-        .ignore_then(select! { Token::Identifier(s) => s })
+    let decorators = just(Token::At).ignore_then(expression_parser()).repeated();
+    decorators
+        .then_ignore(just(Token::KwClass))
+        .then(select! { Token::Identifier(s) => s })
         .then(
             just(Token::KwExtends)
                 .ignore_then(bases.clone())
@@ -1717,12 +2001,23 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
         .then_ignore(just(Token::LeftBrace))
         .then(class_member.repeated())
         .then_ignore(just(Token::RightBrace))
-        .map_with_span(|((name, extends), members), span| {
+        .map_with_span(|(((decorators, name), extends), members), span| {
             let mut fields = Vec::new();
             let mut methods = Vec::new();
+            let mut annotated = Vec::new();
             for m in members {
                 match m {
-                    ClassMember::Field(f) => fields.push(f),
+                    ClassMember::Annotation(name, ty) => annotated.push((name, ty, None)),
+                    ClassMember::Field(f) => {
+                        if let StatementNode::Assignment { names, types, values, .. } = &f.node {
+                            if let ([name], [Some(ty)], [value]) =
+                                (names.as_slice(), types.as_slice(), values.as_slice())
+                            {
+                                annotated.push((name.clone(), ty.clone(), Some(value.clone())));
+                            }
+                        }
+                        fields.push(f)
+                    }
                     // Python's constructor name is Blaze's `init`.
                     ClassMember::Method(mut m) => {
                         if m.name == "__init__" {
@@ -1737,6 +2032,8 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
                 extends,
                 fields,
                 methods,
+                decorators,
+                annotated,
                 span,
             }
         })
@@ -1775,6 +2072,8 @@ pub fn program_parser() -> impl Parser<Token, Program, Error = Simple<Token>> {
                 TopLevel::Stmt(s) => program.statements.push(s),
             }
         }
+        // `@dataclass` writes its methods before anything else sees the class.
+        crate::dataclass::apply(&mut program).map_err(|(message, at)| Simple::custom(at, message))?;
         // Every `lambda` becomes a nested `def`, so nothing downstream has to
         // know the syntax exists.
         crate::lambda::hoist(&mut program)
@@ -1813,26 +2112,86 @@ pub fn decorator_rebind(f: &FunctionDef) -> Option<Statement> {
 /// Type annotations. Recursive so container types nest: `list[dict[str, int]]`.
 pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + Clone {
     recursive(|ty| {
-        let name = select! { Token::Identifier(s) => s };
+        // A type's name, possibly through its module: `typing.List`. Only the
+        // last part decides what it means.
+        let name = select! { Token::Identifier(s) => s }
+            .separated_by(just(Token::Dot))
+            .at_least(1)
+            .map(|mut parts: Vec<String>| parts.pop().expect("at least one"));
 
-        // `list[T]`, `set[T]`, `dict[K, V]`, `tuple[A, B]`
+        // What may sit between a generic's brackets: a type, `...`, the
+        // argument list of a `Callable[[A, B], R]`, or a `Literal[..]` value.
+        // Everything but a type reads as `Any` -- an annotation the checker
+        // cannot use must never make it report a correct program.
+        let type_arg = ty
+            .clone()
+            .map(Some)
+            .or(just(Token::Ellipsis).to(None))
+            .or(ty
+                .clone()
+                .separated_by(just(Token::Comma))
+                .delimited_by(just(Token::LeftBracket), just(Token::RightBracket))
+                .map(|args| Some(BlazeType::Tuple(args))))
+            .or(select! {
+                Token::StringVal(_) => None,
+                Token::IntVal(_) => None,
+                Token::KwTrue => None,
+                Token::KwFalse => None,
+            });
+
+        // `list[T]`, `dict[K, V]`, and `typing`'s spellings of the same:
+        // `List[int]`, `Optional[T]`, `Union[A, B]`, `Callable[[A], R]`.
         let parameterized = name
+            .clone()
             .then(
-                ty.clone()
+                type_arg
                     .separated_by(just(Token::Comma))
+                    .allow_trailing()
                     .at_least(1)
                     .delimited_by(just(Token::LeftBracket), just(Token::RightBracket)),
             )
-            .map(|(head, mut args)| match head.as_str() {
-                "list" => BlazeType::List(Box::new(args.remove(0))),
-                "set" => BlazeType::Set(Box::new(args.remove(0))),
-                "dict" if args.len() >= 2 => {
-                    let v = args.remove(1);
-                    let k = args.remove(0);
-                    BlazeType::Dict(Box::new(k), Box::new(v))
+            .map(|(head, args)| {
+                let has_ellipsis = args.iter().any(Option::is_none);
+                let mut args: Vec<BlazeType> =
+                    args.into_iter().map(|a| a.unwrap_or(BlazeType::Any)).collect();
+                let first = |args: &mut Vec<BlazeType>| {
+                    if args.is_empty() { BlazeType::Any } else { args.remove(0) }
+                };
+                match head.as_str() {
+                    "list" | "List" => BlazeType::List(Box::new(first(&mut args))),
+                    "set" | "Set" | "frozenset" | "FrozenSet" => {
+                        BlazeType::Set(Box::new(first(&mut args)))
+                    }
+                    "dict" | "Dict" | "DefaultDict" | "OrderedDict" if args.len() >= 2 => {
+                        let v = args.remove(1);
+                        let k = args.remove(0);
+                        BlazeType::Dict(Box::new(k), Box::new(v))
+                    }
+                    // `Tuple[int, ...]` has no fixed arity, which `Tuple` would
+                    // claim, so it is left unchecked.
+                    "tuple" | "Tuple" if !has_ellipsis => BlazeType::Tuple(args),
+                    "Optional" => BlazeType::optional(first(&mut args)),
+                    "Union" if args.len() >= 2 => BlazeType::union(args),
+                    "Union" => first(&mut args),
+                    // A wrapper whose first argument is the type that matters.
+                    "ClassVar" | "Final" | "Annotated" => first(&mut args),
+                    "Callable" if !has_ellipsis && args.len() == 2 => {
+                        let ret = args.remove(1);
+                        match args.remove(0) {
+                            BlazeType::Tuple(params) => BlazeType::Func(params, Box::new(ret)),
+                            _ => BlazeType::Any,
+                        }
+                    }
+                    // `Iterable`, `Sequence`, `Mapping`, `Type`, `Literal`, ...:
+                    // protocols a value of many types satisfies. Anything but
+                    // `Any` would report correct programs.
+                    "dict" | "Dict" | "DefaultDict" | "OrderedDict" | "tuple" | "Tuple"
+                    | "Callable" | "Iterable" | "Iterator" | "Sequence" | "MutableSequence"
+                    | "Mapping" | "MutableMapping" | "Collection" | "Generator" | "Type"
+                    | "Literal" | "AsyncIterator" | "AsyncIterable" | "Awaitable"
+                    | "Coroutine" | "Container" | "Reversible" => BlazeType::Any,
+                    other => BlazeType::Custom(other.to_string()),
                 }
-                "tuple" => BlazeType::Tuple(args),
-                other => BlazeType::Custom(other.to_string()),
             });
 
         let simple = name.map(|s: String| match s.as_str() {
@@ -1841,14 +2200,30 @@ pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + C
             "str" | "string" => BlazeType::Str,
             "bytes" => BlazeType::Bytes,
             "bool" => BlazeType::Bool,
-            "nil" => BlazeType::Nil,
-            "any" => BlazeType::Any,
+            "nil" | "NoneType" => BlazeType::Nil,
+            "any" | "Any" | "object" => BlazeType::Any,
             // Bare `list` and friends mean "of anything".
-            "list" => BlazeType::List(Box::new(BlazeType::Any)),
-            "set" => BlazeType::Set(Box::new(BlazeType::Any)),
-            "dict" => BlazeType::Dict(Box::new(BlazeType::Str), Box::new(BlazeType::Any)),
+            "list" | "List" => BlazeType::List(Box::new(BlazeType::Any)),
+            "set" | "Set" | "frozenset" | "FrozenSet" => BlazeType::Set(Box::new(BlazeType::Any)),
+            "dict" | "Dict" => BlazeType::Dict(Box::new(BlazeType::Str), Box::new(BlazeType::Any)),
+            // The protocols, bare: see above.
+            "tuple" | "Tuple" | "Callable" | "Iterable" | "Iterator" | "Sequence"
+            | "Mapping" | "Collection" | "Generator" | "Type" | "Hashable" | "Sized" => {
+                BlazeType::Any
+            }
             _ => BlazeType::Custom(s),
-        });
+        })
+        // `None`, which lexes as the keyword.
+        .or(just(Token::KwNil).to(BlazeType::Nil))
+        // A forward reference, `"Node"`: the class it names, when it is a
+        // plain name; anything more involved is not checked.
+        .or(select! { Token::StringVal(s) => s }.map(|s| {
+            if !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                BlazeType::Custom(s)
+            } else {
+                BlazeType::Any
+            }
+        }));
 
         // `int?` is `int | nil`. Postfix, and it may repeat harmlessly — the
         // union constructor deduplicates, so `int??` is still `int?`.

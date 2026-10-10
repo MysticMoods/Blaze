@@ -1,0 +1,76 @@
+# typing -- the names Python's type hints import.
+#
+# Blaze reads an annotation as a type when it parses it (`List[int]`,
+# `Optional[str]`, and `Callable[[int], str]` all mean what they say to the
+# checker), so at run time these names only have to exist: `from typing import
+# List` must succeed, and an alias such as `Vector = List[float]` must evaluate.
+# Each is a marker that subscripts to itself.
+
+class _Special {
+    def __init__(self, name) { self.name = name }
+    def __getitem__(self, item) { return self }
+    def __call__(self, *args) { return args[0] if len(args) > 0 else nil }
+    def __repr__(self) { return "typing." + self.name }
+}
+
+Any = _Special("Any")
+List = _Special("List")
+Dict = _Special("Dict")
+Set = _Special("Set")
+FrozenSet = _Special("FrozenSet")
+Tuple = _Special("Tuple")
+Optional = _Special("Optional")
+Union = _Special("Union")
+Callable = _Special("Callable")
+Iterable = _Special("Iterable")
+Iterator = _Special("Iterator")
+Generator = _Special("Generator")
+Sequence = _Special("Sequence")
+MutableSequence = _Special("MutableSequence")
+Mapping = _Special("Mapping")
+MutableMapping = _Special("MutableMapping")
+Collection = _Special("Collection")
+Container = _Special("Container")
+Hashable = _Special("Hashable")
+Sized = _Special("Sized")
+Reversible = _Special("Reversible")
+Awaitable = _Special("Awaitable")
+Coroutine = _Special("Coroutine")
+AsyncIterator = _Special("AsyncIterator")
+AsyncIterable = _Special("AsyncIterable")
+Type = _Special("Type")
+Literal = _Special("Literal")
+ClassVar = _Special("ClassVar")
+Final = _Special("Final")
+Annotated = _Special("Annotated")
+NoReturn = _Special("NoReturn")
+Never = _Special("Never")
+Self = _Special("Self")
+DefaultDict = _Special("DefaultDict")
+OrderedDict = _Special("OrderedDict")
+Counter = _Special("Counter")
+Deque = _Special("Deque")
+
+# Never true at run time: an `if TYPE_CHECKING { import ... }` block exists
+# only for a static checker.
+TYPE_CHECKING = false
+
+# `T = TypeVar("T")`: the variable's name, as a marker.
+def TypeVar(name, *constraints, **options) { return _Special(name) }
+
+def NewType(name, base) { return base }
+
+# `cast(int, x)` is `x`: a promise to the checker, not a conversion.
+def cast(kind, value) { return value }
+
+# Decorators that only inform a checker.
+def overload(function) { return function }
+def final(target) { return target }
+def runtime_checkable(cls) { return cls }
+
+def get_type_hints(target) { return {} }
+
+# Bases a generic or protocol class names. Subscripting one in a class header
+# (`class Stack(Generic[T])`) is read as the plain base.
+class Generic {}
+class Protocol {}

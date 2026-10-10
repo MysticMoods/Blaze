@@ -79,6 +79,8 @@ pub fn embedded_source(name: &str) -> Option<&'static str> {
         "shlex" => include_str!("bl/shlex.bl"),
         "pprint" => include_str!("bl/pprint.bl"),
         "unittest" => include_str!("bl/unittest.bl"),
+        "typing" => include_str!("bl/typing.bl"),
+        "dataclasses" => include_str!("bl/dataclasses.bl"),
         _ => return None,
     };
     Some(source)
@@ -181,6 +183,8 @@ pub const EMBEDDED_MODULES: &[&str] = &[
     "shlex",
     "pprint",
     "unittest",
+    "typing",
+    "dataclasses",
 ];
 
 pub fn load_module(name: &str) -> Option<Value> {

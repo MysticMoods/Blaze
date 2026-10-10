@@ -304,6 +304,13 @@ fn collect_comp_vars_inner(expr: &Expr, out: &mut Vec<String>) {
         }
         return;
     }
+    // An assignment expression binds in the enclosing function, exactly as a
+    // comprehension's variable does -- which is why it is collected here.
+    if let Expr::Walrus { name, value } = expr {
+        out.push(name.clone());
+        collect_comp_vars_inner(value, out);
+        return;
+    }
     // Otherwise recurse through anything that can hold a nested expression.
     match expr {
         Expr::BinaryOp { left, right, .. } => {
@@ -463,7 +470,8 @@ fn collect_expr_names(expr: &Expr, out: &mut Vec<String>) {
         | Expr::Await(value)
         | Expr::NilCheck { value, .. }
         | Expr::OptionalChain(value)
-        | Expr::Spread { value, .. } => collect_expr_names(value, out),
+        | Expr::Spread { value, .. }
+        | Expr::Walrus { value, .. } => collect_expr_names(value, out),
         _ => {}
     }
 }

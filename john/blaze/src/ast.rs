@@ -280,6 +280,9 @@ pub enum Expr {
     /// argument written, which is why it can live in the positional list without
     /// disturbing the order of anything else.
     Spread { value: Box<Expr>, map: bool },
+    /// `name := value`: binds `name` and is `value`. The name belongs to the
+    /// enclosing function, as a comprehension's variable does.
+    Walrus { name: String, value: Box<Expr> },
     List(Vec<Expr>),
     Tuple(Vec<Expr>),
     /// `{1, 2, 3}`. `{}` stays the empty dict, so a set literal needs an element.
@@ -645,6 +648,13 @@ pub struct ClassDef {
     pub extends: Vec<String>,
     pub fields: Vec<Statement>,
     pub methods: Vec<FunctionDef>,
+    /// `@dataclass` and the like, above the `class`. Applied, or refused, by
+    /// `dataclass::apply` once the whole program is parsed.
+    pub decorators: Vec<Expr>,
+    /// Annotated class-body names in declaration order -- `x: int` and
+    /// `y: int = 0` -- with the value, if any. A dataclass's fields; for any
+    /// other class an annotation alone declares nothing, as in Python.
+    pub annotated: Vec<(String, BlazeType, Option<Expr>)>,
     /// Byte range of the whole class.
     pub span: std::ops::Range<usize>,
 }

@@ -5,7 +5,7 @@ vs compare: true
 hex/bin/oct: 255 10 15 65535
 underscores: 1000000 3001
 floats: 1500.0 2000.5 0.01
-assert fires: Assertion failed
+assert fires: AssertionError
 assert msg: custom message
 after del: {"b": 2}
 after del list: [1, 3]
