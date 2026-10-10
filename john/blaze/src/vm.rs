@@ -144,6 +144,9 @@ pub struct VM {
     /// This interpreter's heap registries, hash rules, RNG, and main source;
     /// installed as the thread's current isolate whenever it runs.
     pub(crate) isolate: Rc<crate::instructions::Isolate>,
+    /// Functions an embedder registered (`embed::Engine::register`), reached
+    /// by index from the global each is bound to.
+    pub(crate) host_functions: Vec<Rc<crate::embed::HostFunction>>,
     /// What calling each built-in type does: `int` is bound to a
     /// `Value::Type`, and its constructor lives here.
     type_ctors: FastMap<String, Value>,
@@ -666,6 +669,7 @@ impl VM {
             mro_cache: RefCell::new(FastMap::default()),
             instance_templates: RefCell::new(FastMap::default()),
             isolate,
+            host_functions: Vec::new(),
             type_ctors,
             pending_error: None,
             native_depth: 0,
@@ -3168,39 +3172,7 @@ impl VM {
                         }
                         self.frames.last_mut().unwrap().pc = pc;
                     } else {
-                        let mut trace = "Traceback (most recent call last):\n".to_string();
-                        for (_i, frame) in self.frames.iter().enumerate().rev() {
-                            let f_name = frame.func_name.as_deref().unwrap_or("<unknown>");
-                            let mut line_info_str = String::new();
-                            let current_pc = if frame.pc > 0 { frame.pc - 1 } else { 0 };
-                            let (file_name, code) = self.source_of(current_pc);
-                            if let Some(span) = self.instruction_spans.get(current_pc) {
-                                if span.start > 0 || span.end > 0 {
-                                    if let Some((line_num, _, line_content)) =
-                                        code.as_deref().and_then(|code| get_line_info(code, span.start))
-                                    {
-                                        line_info_str = format!("  File \"{}\", line {}, in {}\n    {}\n", file_name, line_num, f_name, line_content.trim());
-                                    }
-                                }
-                            }
-                            if line_info_str.is_empty() {
-                                line_info_str = format!("  File \"{}\", in {}\n", file_name, f_name);
-                            }
-                            trace.push_str(&line_info_str);
-                        }
-                        // Python's last line: the kind, then the message.
-                        let kind = match &self.pending_error {
-                            Some(thrown) => error_lineage_of(self, thrown).into_iter().next(),
-                            None => match make_error_value(&err_msg) {
-                                Value::Object(_, fields) => match fields.borrow().get(&Key::from("kind")) {
-                                    Some(Value::Str(kind)) => Some(kind.clone()),
-                                    _ => None,
-                                },
-                                _ => None,
-                            },
-                        };
-                        trace.push_str(&format!("{}: {}", kind.as_deref().unwrap_or("Error"), err_msg));
-                        return Err(trace);
+                        return Err(self.traceback(&err_msg));
                     }
                 }
             }
@@ -3209,6 +3181,47 @@ impl VM {
             self.frames.pop();
         }
         Ok(())
+    }
+
+    /// The traceback for `err_msg` raised in the frames now on the stack,
+    /// innermost last, ending in Python's `Kind: message` line. Built by the
+    /// outermost run as the error leaves it; an entry point that runs code at
+    /// a nested depth (a REPL entry, an embedder's call) builds it itself
+    /// before discarding the frames, or the error would lose its location.
+    pub(crate) fn traceback(&self, err_msg: &str) -> String {
+        let mut trace = "Traceback (most recent call last):\n".to_string();
+        for (_i, frame) in self.frames.iter().enumerate().rev() {
+            let f_name = frame.func_name.as_deref().unwrap_or("<unknown>");
+            let mut line_info_str = String::new();
+            let current_pc = if frame.pc > 0 { frame.pc - 1 } else { 0 };
+            let (file_name, code) = self.source_of(current_pc);
+            if let Some(span) = self.instruction_spans.get(current_pc) {
+                if span.start > 0 || span.end > 0 {
+                    if let Some((line_num, _, line_content)) =
+                        code.as_deref().and_then(|code| get_line_info(code, span.start))
+                    {
+                        line_info_str = format!("  File \"{}\", line {}, in {}\n    {}\n", file_name, line_num, f_name, line_content.trim());
+                    }
+                }
+            }
+            if line_info_str.is_empty() {
+                line_info_str = format!("  File \"{}\", in {}\n", file_name, f_name);
+            }
+            trace.push_str(&line_info_str);
+        }
+        // Python's last line: the kind, then the message.
+        let kind = match &self.pending_error {
+            Some(thrown) => error_lineage_of(self, thrown).into_iter().next(),
+            None => match make_error_value(err_msg) {
+                Value::Object(_, fields) => match fields.borrow().get(&Key::from("kind")) {
+                    Some(Value::Str(kind)) => Some(kind.clone()),
+                    _ => None,
+                },
+                _ => None,
+            },
+        };
+        trace.push_str(&format!("{}: {}", kind.as_deref().unwrap_or("Error"), err_msg));
+        trace
     }
 
     /// Locate a `.bl` module on disk: alongside the importing script,
@@ -3609,7 +3622,9 @@ impl VM {
             func_name: Some("<stdin>".to_string()),
             discard_return: false,
         });
-        let outcome = self.run_until(frames);
+        let outcome = self
+            .run_until(frames)
+            .map_err(|e| if e.starts_with("Traceback") { e } else { self.traceback(&e) });
         if outcome.is_err() {
             self.frames.truncate(frames);
             self.stack.truncate(stack);

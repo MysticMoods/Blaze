@@ -178,6 +178,44 @@ building outside `Temp` avoids it entirely.
 
 ## Architecture
 
+### Embedding: `blaze::embed`
+
+[embed.rs](john/blaze/src/embed.rs) is the **one supported interface** for a
+program that embeds Blaze; every other module is `#[doc(hidden)]` internals.
+An `Engine` is one interpreter with an isolate of its own (`VM::new_isolated`),
+so any number can live in one thread. `run(source)` adds to its globals the way
+a REPL entry does (it *is* `VM::run_entry`), `eval(expr)` returns a value,
+`get`/`set` reach globals, `call(name, args)` calls a function, and
+`register(name, closure)` makes a Rust closure callable from Blaze.
+`tests/embed.rs` uses it exactly as a host would.
+
+Four decisions it rests on:
+
+1. **Data crosses as `embed::Value`, a plain Rust enum — never as an internal
+   `Value`.** An internal value belongs to its isolate's heap; held by the host
+   it would be invisible to the collector and cleared while still in use.
+   Conversion refuses what has no host form (functions, objects, a structure
+   containing itself) with a `TypeError`/`ValueError` rather than mangling it,
+   and a range arrives as its elements.
+2. **Errors are structured, and nothing is printed.** `Error` carries the
+   `Stage` (syntax, check, runtime), Blaze's kind (`KeyError`, a user class's
+   name), the message, the line and column, and the traceback. A program that
+   does not parse runs no part of itself. A failed `run` or `call` leaves the
+   engine usable — the frames are discarded — and what ran before the error
+   stands, as in a REPL.
+3. **A host function is a hidden `NativeVm` def (`HOST_CALL`)** whose bound
+   receiver is an index into `VM::host_functions`, so no new `Value` variant was
+   needed. Its `Err(Error::runtime(kind, ..))` is raised in the calling Blaze code
+   as that kind, so `catch e (KeyError)` takes it.
+4. **Dropping an `Engine` clears its whole heap**, since nothing outside can hold
+   an internal value — which reclaims every reference cycle at once.
+
+Building this exposed that an *entry point* running at a nested depth got only
+the bare message on failure, since the traceback is built by the outermost
+run as an error leaves it. `VM::traceback` is that builder, and `run_entry` and
+`Engine::call` now call it before discarding the frames, so the REPL's errors
+carry a traceback and a line too.
+
 ### The tree-walk-free pipeline
 
 `blaze run` is a five-stage pipeline, each stage a standalone module with no shared state:
