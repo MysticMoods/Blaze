@@ -7,9 +7,14 @@ use crate::compiler::CompiledProgram;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use std::sync::OnceLock;
-pub static GLOBAL_CODE: OnceLock<String> = OnceLock::new();
-pub static GLOBAL_FILE: OnceLock<String> = OnceLock::new();
+/// Record the main script's source and file in the current isolate, for
+/// `thread.spawn` to recompile and tracebacks to quote. Called before the VM
+/// that runs it is built, which then adopts that isolate.
+pub fn set_main_source(code: &str, file: &str) {
+    crate::instructions::with_isolate(|isolate| {
+        *isolate.main_source.borrow_mut() = Some((Rc::from(code), Rc::from(file)));
+    });
+}
 
 pub struct Frame {
     pub pc: usize,
@@ -136,6 +141,9 @@ pub struct VM {
     /// cost a fifth of the time of a loop that constructs objects. Cleared
     /// with the other class caches.
     instance_templates: RefCell<FastMap<String, Rc<InstanceTemplate>>>,
+    /// This interpreter's heap registries, hash rules, RNG, and main source;
+    /// installed as the thread's current isolate whenever it runs.
+    pub(crate) isolate: Rc<crate::instructions::Isolate>,
     /// What calling each built-in type does: `int` is bound to a
     /// `Value::Type`, and its constructor lives here.
     type_ctors: FastMap<String, Value>,
@@ -155,7 +163,22 @@ pub enum Resume {
 }
 
 impl VM {
+    /// A VM in the thread's current isolate -- the one-interpreter-per-thread
+    /// case, which is every use but embedding several.
     pub fn new(program: &CompiledProgram) -> Self {
+        Self::in_isolate(program, crate::instructions::current_isolate())
+    }
+
+    /// A VM with an isolate of its own, sharing no heap, hash rules, random
+    /// state, or source with any other: what an embedder running several
+    /// interpreters in one thread needs.
+    pub fn new_isolated(program: &CompiledProgram) -> Self {
+        Self::in_isolate(program, Rc::new(crate::instructions::Isolate::new()))
+    }
+
+    fn in_isolate(program: &CompiledProgram, isolate: Rc<crate::instructions::Isolate>) -> Self {
+        // The builtins and globals built below are allocations of this VM's.
+        let _entered = crate::instructions::enter_isolate(&isolate);
         let mut globals = FastMap::default();
 
         for (name, class_val) in &program.classes {
@@ -642,6 +665,7 @@ impl VM {
             method_cache: RefCell::new(FastMap::default()),
             mro_cache: RefCell::new(FastMap::default()),
             instance_templates: RefCell::new(FastMap::default()),
+            isolate,
             type_ctors,
             pending_error: None,
             native_depth: 0,
@@ -1245,6 +1269,9 @@ impl VM {
         if self.frames.len() <= base_depth {
             return Ok(());
         }
+        // Everything this run allocates belongs to this VM's isolate.
+        let isolate = Rc::clone(&self.isolate);
+        let _entered = crate::instructions::enter_isolate(&isolate);
 
         let mut step_count: u64 = 0;
 
@@ -1270,10 +1297,10 @@ impl VM {
                 // pays for a collection; the step counter only paces the cheap
                 // length check.
                 if step_count.is_multiple_of(1024) {
-                    let live = Self::heap_size();
+                    let live = self.heap_size();
                     if live >= self.next_gc {
                         self.gc_collect();
-                        let remaining = Self::heap_size();
+                        let remaining = self.heap_size();
                         // Grow the threshold with the surviving set, so programs
                         // with a large live heap do not collect continuously.
                         self.next_gc = remaining.saturating_mul(2).max(GC_MIN_THRESHOLD);
@@ -3150,7 +3177,7 @@ impl VM {
                             if let Some(span) = self.instruction_spans.get(current_pc) {
                                 if span.start > 0 || span.end > 0 {
                                     if let Some((line_num, _, line_content)) =
-                                        code.and_then(|code| get_line_info(code, span.start))
+                                        code.as_deref().and_then(|code| get_line_info(code, span.start))
                                     {
                                         line_info_str = format!("  File \"{}\", line {}, in {}\n    {}\n", file_name, line_num, f_name, line_content.trim());
                                     }
@@ -3192,7 +3219,9 @@ impl VM {
             .loading_modules
             .last()
             .map(std::path::PathBuf::from)
-            .or_else(|| GLOBAL_FILE.get().map(std::path::PathBuf::from));
+            .or_else(|| {
+                self.isolate.main_source.borrow().as_ref().map(|(_, file)| std::path::PathBuf::from(&**file))
+            });
         find_module_file(name, importing_file.as_deref())
     }
 
@@ -3857,7 +3886,7 @@ impl VM {
     /// no VM to ask. Python's rule, read through the MRO so an inherited
     /// `__hash__` or `__eq__` counts.
     fn refresh_hash_rules(&self) {
-        use crate::instructions::{HashRule, HASH_RULES};
+        use crate::instructions::HashRule;
         let mut rules = HashMap::new();
         for (name, value) in self.globals.iter() {
             if !matches!(value, Value::Class(..)) {
@@ -3870,8 +3899,8 @@ impl VM {
             }
         }
         let any = rules.values().any(|r| *r == HashRule::Dunder);
-        HASH_RULES.with(|r| *r.borrow_mut() = rules);
-        crate::instructions::ANY_DUNDER_HASH.with(|a| a.set(any));
+        *self.isolate.hash_rules.borrow_mut() = rules;
+        self.isolate.any_dunder_hash.set(any);
     }
 
     /// The constructor a built-in type calls, or why it has none.
@@ -3889,8 +3918,7 @@ impl VM {
         f: fn(Vec<Value>) -> Result<Value, String>,
         args: Vec<Value>,
     ) -> Result<Value, String> {
-        use crate::instructions::{ANY_DUNDER_HASH, PREHASHED};
-        if !ANY_DUNDER_HASH.with(|a| a.get()) {
+        if !self.isolate.any_dunder_hash.get() {
             return f(args);
         }
         let mut keys = Vec::new();
@@ -3905,9 +3933,9 @@ impl VM {
         if keys.is_empty() {
             return f(args);
         }
-        let saved = PREHASHED.with(|p| std::mem::replace(&mut *p.borrow_mut(), keys));
+        let saved = std::mem::replace(&mut *self.isolate.prehashed.borrow_mut(), keys);
         let result = f(args);
-        PREHASHED.with(|p| *p.borrow_mut() = saved);
+        *self.isolate.prehashed.borrow_mut() = saved;
         result
     }
 
@@ -3915,10 +3943,10 @@ impl VM {
     /// one. Every path that can reach the VM builds keys here; `Key::of` is
     /// the fallback for those that cannot, and says so for such an instance.
     pub(crate) fn key_of(&mut self, v: Value) -> Result<Key, String> {
-        use crate::instructions::{HashRule, ObjectIdentity, ObjectKey, HASH_RULES};
+        use crate::instructions::{HashRule, ObjectIdentity, ObjectKey};
         match v {
             Value::Object(ref class, _)
-                if HASH_RULES.with(|r| r.borrow().get(&**class).copied()) == Some(HashRule::Dunder) =>
+                if self.isolate.hash_rules.borrow().get(&**class).copied() == Some(HashRule::Dunder) =>
             {
                 let hashed = self.call_dunder_value(&v, "__hash__", Vec::new())?;
                 let hashed = match hashed {
@@ -3958,7 +3986,6 @@ impl VM {
     /// combined with a fixed step-count trigger made building a large list
     /// quadratic.
     pub fn gc_collect(&self) {
-        use crate::instructions::ALLOCATED_DICTS;
         use std::collections::HashSet;
 
         fn mark_key(key: &Key, seen: &mut HashSet<usize>) {
@@ -4106,8 +4133,11 @@ impl VM {
         let mut reachable = HashSet::new();
         self.for_each_root(&mut |value| mark(value, &mut reachable));
 
-        ALLOCATED_DICTS.with(|dicts| {
-            let mut dicts_mut = dicts.borrow_mut();
+        // Only this VM's own registries: another isolate's containers are
+        // not reachable from these roots, and sweeping them would clear data
+        // that interpreter is still using.
+        {
+            let mut dicts_mut = self.isolate.dicts.borrow_mut();
             dicts_mut.retain(|weak| match weak.upgrade() {
                 Some(rc) => {
                     if !reachable.contains(&(rc.as_ptr() as usize)) {
@@ -4118,9 +4148,9 @@ impl VM {
                 }
                 None => false,
             });
-        });
-        crate::instructions::ALLOCATED_LISTS.with(|lists| {
-            let mut lists_mut = lists.borrow_mut();
+        }
+        {
+            let mut lists_mut = self.isolate.lists.borrow_mut();
             lists_mut.retain(|weak| match weak.upgrade() {
                 Some(rc) => {
                     if !reachable.contains(&(rc.as_ptr() as usize)) {
@@ -4130,19 +4160,19 @@ impl VM {
                 }
                 None => false,
             });
-        });
+        }
     }
 
     /// The file and source text the instruction at `pc` was compiled from. The
     /// innermost region wins, so a module imported by a module is attributed
     /// to itself.
-    fn source_of(&self, pc: usize) -> (&str, Option<&str>) {
+    fn source_of(&self, pc: usize) -> (Rc<str>, Option<Rc<str>>) {
         match self.sources.iter().rev().find(|r| r.pcs.contains(&pc)) {
-            Some(region) => (&region.file, Some(&region.code)),
-            None => (
-                GLOBAL_FILE.get().map(|s| s.as_str()).unwrap_or("<unknown>"),
-                GLOBAL_CODE.get().map(|s| s.as_str()),
-            ),
+            Some(region) => (Rc::clone(&region.file), Some(Rc::clone(&region.code))),
+            None => match &*self.isolate.main_source.borrow() {
+                Some((code, file)) => (Rc::clone(file), Some(Rc::clone(code))),
+                None => (Rc::from("<unknown>"), None),
+            },
         }
     }
 
@@ -5314,9 +5344,8 @@ impl VM {
 
     /// How many collectable containers are currently registered. Drives the
     /// allocation-based collection trigger.
-    fn heap_size() -> usize {
-        crate::instructions::ALLOCATED_DICTS.with(|d| d.borrow().len())
-            + crate::instructions::ALLOCATED_LISTS.with(|l| l.borrow().len())
+    fn heap_size(&self) -> usize {
+        self.isolate.dicts.borrow().len() + self.isolate.lists.borrow().len()
     }
 }
 
@@ -6788,7 +6817,6 @@ mod tests {
 
     #[test]
     fn gc_clears_unreachable_cycles_but_keeps_live_data() {
-        use crate::instructions::ALLOCATED_DICTS;
 
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
@@ -6824,7 +6852,7 @@ mod tests {
             _ => panic!("expected a dict"),
         }
         // The cycle's contents are cleared, which drops the Rcs holding it alive.
-        let still_registered = ALLOCATED_DICTS.with(|d| d.borrow().len());
+        let still_registered = crate::instructions::with_isolate(|i| i.dicts.borrow().len());
         assert!(still_registered >= 1, "the live dict must remain registered");
     }
 
@@ -6899,14 +6927,14 @@ mod tests {
             method_kinds: HashMap::new(),
         };
         let mut vm = VM::new(&program);
-        let before = crate::instructions::ALLOCATED_LISTS.with(|l| l.borrow().len());
+        let before = crate::instructions::with_isolate(|i| i.lists.borrow().len());
         let iter = vm
             .make_iterator(Value::Range(0, 10_000_000, 1))
             .expect("a range is iterable");
         assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(0)));
         assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(1)));
         assert_eq!(
-            crate::instructions::ALLOCATED_LISTS.with(|l| l.borrow().len()),
+            crate::instructions::with_isolate(|i| i.lists.borrow().len()),
             before,
             "stepping a range must allocate no container"
         );
@@ -6914,7 +6942,6 @@ mod tests {
 
     #[test]
     fn gc_reclaims_a_pure_list_cycle() {
-        use crate::instructions::ALLOCATED_LISTS;
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
             instruction_spans: vec![0..0; 1],
@@ -6950,7 +6977,7 @@ mod tests {
             _ => panic!("expected a list"),
         }
         // The cycle was cleared, so its Rc dropped and the weak entry is gone.
-        let still_alive = ALLOCATED_LISTS.with(|lists| {
+        let still_alive = crate::instructions::with_isolate(|isolate| { let lists = &isolate.lists;
             lists
                 .borrow()
                 .iter()
@@ -7161,7 +7188,6 @@ results = [
 
     #[test]
     fn gc_marks_captured_cells_in_active_frames_and_survives() {
-        use crate::instructions::ALLOCATED_LISTS;
 
         let program = CompiledProgram {
             instructions: vec![Instruction::Halt],
@@ -7211,7 +7237,7 @@ results = [
         vm.gc_collect();
 
         // Verify leaked list cycle was reclaimed
-        let leaked_alive = ALLOCATED_LISTS.with(|lists| {
+        let leaked_alive = crate::instructions::with_isolate(|isolate| { let lists = &isolate.lists;
             lists
                 .borrow()
                 .iter()
@@ -7460,5 +7486,94 @@ try {
             Value::List(l) => assert_eq!(l.borrow().as_slice(), &[Value::Int(1), Value::Int(2), Value::Int(3)]),
             _ => panic!("class field default list must not be cleared"),
         }
+    }
+}
+
+/// Two interpreters in one thread must not share a heap. Each test builds
+/// both before running either, which is the order that exposed the shared
+/// thread-local state: whichever was built or ran last owned it.
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+
+    fn compiled(source: &str) -> CompiledProgram {
+        use chumsky::Parser;
+        use logos::Logos;
+        let tokens = crate::lexer::Token::lexer(source)
+            .spanned()
+            .filter_map(|(t, span)| t.ok().map(|t| (t, span)));
+        let stream = chumsky::Stream::from_iter(source.len()..source.len(), tokens);
+        let program = crate::parser::program_parser().parse(stream).expect("test program should parse");
+        crate::compiler::compile_to_bytecode(program, 0)
+    }
+
+    fn list_len(vm: &VM, name: &str) -> usize {
+        match vm.globals.get(name) {
+            Some(Value::List(items)) => items.borrow().len(),
+            other => panic!("{} is not a list: {:?}", name, other),
+        }
+    }
+
+    #[test]
+    fn one_interpreters_collector_never_clears_anothers_data() {
+        let mut keeper = VM::new_isolated(&compiled("data = [[i] for i in range(200)]"));
+        let mut churner = VM::new_isolated(&compiled(
+            "for i in range(50000) { x = [i]; y = {\"k\": x} }\nkept = [1]",
+        ));
+        keeper.run().unwrap();
+        // Enough allocation to trigger collections of its own, and one more
+        // by hand: none of them may reach the keeper's lists.
+        churner.run().unwrap();
+        churner.gc_collect();
+        assert_eq!(list_len(&keeper, "data"), 200);
+        let Some(Value::List(data)) = keeper.globals.get("data") else { unreachable!() };
+        assert!(
+            data.borrow().iter().all(|inner| matches!(inner, Value::List(l) if l.borrow().len() == 1)),
+            "the keeper's inner lists were cleared by the other interpreter's collector"
+        );
+        assert_eq!(list_len(&churner, "kept"), 1);
+    }
+
+    #[test]
+    fn hash_rules_belong_to_their_own_interpreter() {
+        // The same class name, hashable in one program and not in the other.
+        let mut hashable = VM::new_isolated(&compiled(
+            "class P { def __init__(self, x) { self.x = x }\n\
+             def __eq__(self, o) { return self.x == o.x }\n\
+             def __hash__(self) { return hash(self.x) } }\n\
+             d = {P(1): \"found\"}\nresult = [d[P(1)]]",
+        ));
+        let mut unhashable = VM::new_isolated(&compiled(
+            "class P { def __eq__(self, o) { return true } }\nresult = [1]",
+        ));
+        unhashable.run().unwrap();
+        hashable.run().expect("the other program's rules leaked into this one");
+        assert_eq!(list_len(&hashable, "result"), 1);
+    }
+
+    #[test]
+    fn each_interpreter_has_its_own_random_state() {
+        // Two draws after one seed, uninterrupted, are the reference; then the
+        // same two draws with another interpreter reseeding and drawing in
+        // between. Shared state would change the second draw.
+        let source = "import random\nrandom.seed(42)\ndef draw() { return random.random() }";
+        let draw = Value::Function("draw".into());
+
+        let mut reference = VM::new_isolated(&compiled(source));
+        reference.run().unwrap();
+        let expected = [
+            reference.call_value(&draw, Vec::new()).unwrap(),
+            reference.call_value(&draw, Vec::new()).unwrap(),
+        ];
+
+        let mut a = VM::new_isolated(&compiled(source));
+        let mut b = VM::new_isolated(&compiled(
+            "import random\nrandom.seed(7)\nfor i in range(10) { random.random() }",
+        ));
+        a.run().unwrap();
+        let first = a.call_value(&draw, Vec::new()).unwrap();
+        b.run().unwrap();
+        let second = a.call_value(&draw, Vec::new()).unwrap();
+        assert_eq!([first, second], expected);
     }
 }

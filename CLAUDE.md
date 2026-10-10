@@ -270,7 +270,7 @@ Four things about it are deliberate:
 
 1. **The payload is source, not bytecode.** Bytecode would need a serialization
    format for `Instruction` and `Value` plus a version check — and
-   `thread.spawn` re-compiles `GLOBAL_CODE` in each new thread, so the source
+   `thread.spawn` re-compiles the main source in each new thread, so the source
    has to be present for threads to work at all. The cost is that the script is
    readable inside the binary: this bundles, it does not obfuscate.
 2. **The trailer is at the end and read backwards.** An executable's own length
@@ -668,7 +668,7 @@ identity. `Key::Object` carries the instance (so `keys()` gives it back) plus an
   interior mutability is not part of its hash.
 
 **Object fields are `Key::Str`.** Objects and dicts share one representation, so they
-also share one GC registry (`ALLOCATED_DICTS`). Splitting them would mean a second
+also share one GC registry (the isolate's `dicts`). Splitting them would mean a second
 registry, and a missed root in `gc_collect` is a silent bug.
 
 Three rules, each of which a test enforces:
@@ -729,7 +729,7 @@ over a `Vec<Value>` it used to be.
 
 Storing `Key` rather than `Value` means a set reaches a container only through an
 instance key (`Key::Object`). Sets therefore need no entry in
-`ALLOCATED_DICTS`/`ALLOCATED_LISTS` — nothing is ever cleared *from* one — but
+the collector's registries — nothing is ever cleared *from* one — but
 `gc_collect`'s `mark` walks them, since the instance a key holds is reachable
 through nothing else. `format_value` still needs no cycle guard for them: an
 instance prints as `<object C>`, without descending.
@@ -1613,7 +1613,30 @@ design rather than for its own sake: `int?` types made nil checks common, and
 
 ### Garbage collection
 
-`Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks everything reachable from the VM's roots, then calls `.clear()` on unreachable containers registered in the thread-local `ALLOCATED_DICTS` and `ALLOCATED_LISTS` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.
+`Rc<RefCell<HashMap>>` backs dicts and objects, so reference cycles need breaking. A mark-and-*clear* collector (`gc_collect`) marks everything reachable from the VM's roots, then calls `.clear()` on unreachable containers registered in its isolate's `dicts` and `lists` ([instructions.rs](john/blaze/src/instructions.rs)). Clearing drops the `Rc`s, so the memory is then reclaimed normally.
+
+**The registries belong to an `Isolate`, not to the thread.** An `Isolate` holds
+everything one interpreter owns that native code reaches without a VM in hand:
+the two registries, the per-class hash rules and pre-hashed keys, the `random`
+generator, and the main script's source. Each VM holds an `Rc<Isolate>` and
+installs it as the thread's *current* isolate whenever it runs (`run_until` and
+construction enter it; `enter_isolate` is free when it is already current), and
+`Value::new_list`/`new_dict`/`new_object` register into the current one.
+
+They were thread-local, which made two interpreters in one thread unsafe — the
+precondition for embedding. One VM's collector swept the shared registry with
+only its own roots and cleared the other's live containers, and the hash rules
+(keyed by class name) of whichever was built last applied to both.
+`VM::new` adopts the current isolate, so one interpreter per thread — the CLI,
+the REPL, `thread.spawn` — is unchanged; `VM::new_isolated` gives a VM a fresh
+one. `vm::isolation_tests` builds two interpreters before running either and
+checks the heap, hash rules, and RNG; each test fails if the isolate is shared.
+
+Two rules: **a container from one isolate must never be stored in another**
+(its collector cannot see the other's roots, so it would be cleared while still
+referenced); an embedder exchanges plain host values, never `Value`s. And
+**`with_isolate`'s closure must not run Blaze code**, which would re-enter the
+thread-local it holds borrowed.
 
 **`VM::for_each_root` is the list of roots, and a missing entry is not a leak — it
 clears a container that is still in use.** The symptom is an emptied list or a
@@ -1706,7 +1729,7 @@ Three notes on the native ones that were filled in:
 
 - `fs` gathers what Python spreads across `os`, `os.path`, `shutil`, and `pathlib`, because Blaze has no submodules. `read_dir` and `walk` sort their results — a directory's order is filesystem-dependent, and a script whose output changes between machines is not reproducible. The path functions (`join`, `basename`, `dirname`, `extension`, `stem`, `absolute`) never touch the disk, so they work on paths that do not exist.
 - `time` is UTC only and has no `strftime`. `time.utc(ts)` returns a dict of fields and `time.iso(ts)` gives ISO 8601; both use Hinnant's civil-date algorithm and are verified against CPython's `datetime` at 15 timestamps including pre-epoch, leap days, and year boundaries. Pre-epoch stamps are negative, so the time of day needs `div_euclid`/`rem_euclid` — plain `%` yields a negative hour.
-- `random` draws everything from one thread-local `StdRng`, so `random.seed(n)` makes a whole run reproducible. That is what lets `tests/cases/time_random.bl` be a golden case at all. Note rand 0.10 renamed the convenience trait to `RngExt`, and it must be imported at *module* scope — a `use` inside `load_random` does not reach the items `entry!` expands into.
+- `random` draws everything from the isolate's `StdRng`, so `random.seed(n)` makes a whole run reproducible. That is what lets `tests/cases/time_random.bl` be a golden case at all. Note rand 0.10 renamed the convenience trait to `RngExt`, and it must be imported at *module* scope — a `use` inside `load_random` does not reach the items `entry!` expands into.
 
 The **methods on the primitive types** are separate, in [builtins.rs](john/blaze/src/builtins.rs), and are likewise complete against CPython: all 47 of `str`'s, and all 11 each on `list` and `dict`. The module doc lists the handful of deliberate divergences (`maketrans` maps strings not ordinals, `format` is positional-only).
 
@@ -1730,7 +1753,7 @@ Rust's process-wide handles, so mixing a line read and a byte read is consistent
 Resources that can't be represented as a `Value` (files, sockets, sqlite connections, loaded libraries, GUI widgets) are kept in **thread-local `RefCell<HashMap<i64, T>>` tables with an incrementing counter, and Blaze code holds an opaque `Value::Int` handle**. This pattern recurs in `files.rs` (`OPEN`, behind a file object's hidden `#handle` field), `stdlib.rs` (`SOCKETS`, `SQLITE_DBS`, `WINDOWS`/`BUTTONS`/`LABELS`/`TEXT_INPUTS`), and `ffi.rs` (`LIBRARIES`).
 
 Because the tables are thread-*local*, `thread.spawn` cannot share them: it
-re-lexes and re-compiles `GLOBAL_CODE` from scratch in the new thread and runs the
+re-lexes and re-compiles the main source (read from the spawning isolate before the thread starts) from scratch in the new thread and runs the
 named function in a fresh VM. Three things follow, and each was a bug:
 
 - **The spawned function gets no module globals**, because the top-level

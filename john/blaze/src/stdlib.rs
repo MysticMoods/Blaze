@@ -1226,15 +1226,10 @@ fn load_time() -> Value {
 /// Every entry draws from one seedable generator, so `random.seed(n)` makes a
 /// whole run reproducible — which is what makes randomness testable at all.
 fn load_random() -> Value {
-    thread_local! {
-        // Seeded from the thread RNG (itself OS-seeded) by default; `seed()`
-        // replaces it with a reproducible one.
-        static RNG: RefCell<rand::rngs::StdRng> =
-            RefCell::new(rand::rngs::StdRng::from_rng(&mut rand::rng()));
-    }
-
+    // The generator is the isolate's, so `random.seed(n)` in one embedded
+    // interpreter cannot change what another draws. OS-seeded by default.
     fn with_rng<T>(f: impl FnOnce(&mut rand::rngs::StdRng) -> T) -> T {
-        RNG.with(|r| f(&mut r.borrow_mut()))
+        crate::instructions::with_isolate(|isolate| f(&mut isolate.rng.borrow_mut()))
     }
 
     /// A bound as an integer, for `randint` and `randrange`.
@@ -1264,7 +1259,7 @@ fn load_random() -> Value {
 
     entry!("seed", |args| {
         let n = int_arg(&args, 0, "seed")?;
-        RNG.with(|r| *r.borrow_mut() = rand::rngs::StdRng::seed_from_u64(n as u64));
+        with_rng(|r| *r = rand::rngs::StdRng::seed_from_u64(n as u64));
         Ok(Value::Nil)
     });
 
@@ -2391,10 +2386,17 @@ fn load_thread() -> Value {
                 })?,
             };
 
+            // Read here, in the spawning thread: the new thread starts with an
+            // isolate of its own, which knows no source until it is told.
+            let source: Option<(String, String)> = crate::instructions::with_isolate(|isolate| {
+                isolate.main_source.borrow().as_ref().map(|(code, file)| (code.to_string(), file.to_string()))
+            });
             let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK_BYTES)
                 .spawn(move || {
-                if let Some(code) = crate::vm::GLOBAL_CODE.get() {
+                if let Some((code, file)) = &source {
+                    crate::vm::set_main_source(code, file);
+                    let code = code.as_str();
                     use logos::Logos;
                     use chumsky::Parser;
                     let lex = crate::lexer::Token::lexer(code);

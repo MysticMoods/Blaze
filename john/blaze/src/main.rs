@@ -300,8 +300,7 @@ fn run_native(path: &Path) -> bool {
 /// `blaze run` on the same script.
 fn run_source(code: &str, file_path: &str) -> bool {
     let code = code.to_string();
-    let _ = vm::GLOBAL_CODE.set(code.clone());
-    let _ = vm::GLOBAL_FILE.set(file_path.to_string());
+    vm::set_main_source(&code, file_path);
 
     let Some(ast_tree) = parse_program(&code, file_path) else {
         return false;
@@ -538,7 +537,8 @@ fn run_repl() {
         if entry.trim().is_empty() {
             continue;
         }
-        let _ = vm::GLOBAL_CODE.set(entry.clone());
+        // Each entry is the program a thread spawned from it re-compiles.
+        vm::set_main_source(&entry, "<stdin>");
 
         let Some(mut program) = parse_program(&entry, "<stdin>") else {
             continue;

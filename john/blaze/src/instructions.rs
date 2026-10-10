@@ -91,24 +91,11 @@ pub enum HashRule {
     Unhashable,
 }
 
-thread_local! {
-    /// Filled by the VM whenever its classes change, because `Key::of` has no
-    /// VM to ask. Thread-local like the containers it describes.
-    pub static HASH_RULES: RefCell<HashMap<String, HashRule>> = RefCell::new(HashMap::new());
-    /// Whether any class hashes by `__hash__`, so a native call can skip
-    /// looking at its arguments in the overwhelmingly common case.
-    pub static ANY_DUNDER_HASH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Keys the VM computed by running `__hash__` for the arguments of the
-    /// native call in progress, by instance address: how `d.get(p)` and
-    /// `s.add(p)` -- plain functions with no VM -- find a key they could not
-    /// compute. Cleared when the call returns.
-    pub static PREHASHED: RefCell<Vec<(usize, Key)>> = const { RefCell::new(Vec::new()) };
-}
 
 impl Key {
     /// The key for an instance that hashes by identity, or why it cannot be one.
     fn of_object(v: &Value, class: &str, fields: &Rc<RefCell<FieldMap>>) -> Result<Key, String> {
-        match HASH_RULES.with(|rules| rules.borrow().get(class).copied()) {
+        match with_isolate(|isolate| isolate.hash_rules.borrow().get(class).copied()) {
             None => Ok(Key::Object(Rc::new(ObjectKey {
                 identity: ObjectIdentity::Address(Rc::as_ptr(fields) as *const () as usize),
                 value: v.clone(),
@@ -122,8 +109,8 @@ impl Key {
             // quietly hashing by identity.
             Some(HashRule::Dunder) => {
                 let address = Rc::as_ptr(fields) as *const () as usize;
-                if let Some(key) = PREHASHED.with(|p| {
-                    p.borrow().iter().find(|(a, _)| *a == address).map(|(_, k)| k.clone())
+                if let Some(key) = with_isolate(|isolate| {
+                    isolate.prehashed.borrow().iter().find(|(a, _)| *a == address).map(|(_, k)| k.clone())
                 }) {
                     return Ok(key);
                 }
@@ -547,12 +534,103 @@ impl From<String> for Key {
     }
 }
 
-thread_local! {
-    pub static ALLOCATED_DICTS: RefCell<Vec<Weak<RefCell<FieldMap>>>> = const { RefCell::new(Vec::new()) };
+/// Everything one interpreter instance owns that native code reaches without
+/// a VM in hand: the collector's registries, the per-class hash rules, the
+/// random generator, and the main script's source.
+///
+/// This used to be thread-local state, which made two interpreters in one
+/// thread unsafe: one's collector swept the other's registry and cleared
+/// containers it was still using. Now each VM holds an `Rc<Isolate>` and
+/// installs it as the thread's *current* isolate whenever it runs, so every
+/// allocation lands in its own registry and a collection never sees anyone
+/// else's.
+///
+/// `VM::new` adopts whatever isolate is current, so one VM per thread -- the
+/// CLI, the REPL, `thread.spawn` -- behaves exactly as before. An embedder
+/// that wants several isolated interpreters gives each a fresh one
+/// (`VM::new_isolated`).
+pub struct Isolate {
+    pub dicts: RefCell<Vec<Weak<RefCell<FieldMap>>>>,
     /// Lists are registered too, so a pure list cycle (`a = []; append(a, a)`)
     /// is reclaimable. Registration must stay O(1) — an earlier version scanned
     /// the registry per allocation and made building an n-element list O(n²).
-    pub static ALLOCATED_LISTS: RefCell<Vec<Weak<RefCell<Vec<Value>>>>> = const { RefCell::new(Vec::new()) };
+    pub lists: RefCell<Vec<Weak<RefCell<Vec<Value>>>>>,
+    /// See [`HashRule`]: refreshed by the VM whenever its classes change.
+    pub hash_rules: RefCell<HashMap<String, HashRule>>,
+    /// Whether any class hashes by `__hash__`, so a native call can skip
+    /// looking at its arguments in the overwhelmingly common case.
+    pub any_dunder_hash: std::cell::Cell<bool>,
+    /// Keys the VM computed by running `__hash__` for the arguments of the
+    /// native call in progress, by instance address: how `d.get(p)` and
+    /// `s.add(p)` -- plain functions with no VM -- find a key they could not
+    /// compute. Cleared when the call returns.
+    pub prehashed: RefCell<Vec<(usize, Key)>>,
+    /// What `random` draws from: OS-seeded, replaced by `random.seed(n)`.
+    pub rng: RefCell<rand::rngs::StdRng>,
+    /// The main script's source and file, which `thread.spawn` recompiles and
+    /// tracebacks quote. Set per script, so a REPL entry or a second embedded
+    /// script replaces it rather than being ignored.
+    pub main_source: RefCell<Option<(Rc<str>, Rc<str>)>>,
+}
+
+impl Isolate {
+    pub fn new() -> Isolate {
+        use rand::SeedableRng;
+        Isolate {
+            dicts: RefCell::new(Vec::new()),
+            lists: RefCell::new(Vec::new()),
+            hash_rules: RefCell::new(HashMap::new()),
+            any_dunder_hash: std::cell::Cell::new(false),
+            prehashed: RefCell::new(Vec::new()),
+            rng: RefCell::new(rand::rngs::StdRng::from_rng(&mut rand::rng())),
+            main_source: RefCell::new(None),
+        }
+    }
+}
+
+impl Default for Isolate {
+    fn default() -> Self {
+        Isolate::new()
+    }
+}
+
+thread_local! {
+    /// The isolate allocations register into: the running VM's.
+    static CURRENT_ISOLATE: RefCell<Rc<Isolate>> = RefCell::new(Rc::new(Isolate::new()));
+}
+
+/// Run `f` against the current isolate. `f` must not install another one --
+/// nothing inside an allocation or a key computation runs Blaze code.
+pub fn with_isolate<R>(f: impl FnOnce(&Isolate) -> R) -> R {
+    CURRENT_ISOLATE.with(|current| f(&current.borrow()))
+}
+
+/// The current isolate, for a VM to adopt.
+pub fn current_isolate() -> Rc<Isolate> {
+    CURRENT_ISOLATE.with(|current| Rc::clone(&current.borrow()))
+}
+
+/// Restores the previously current isolate when dropped.
+pub struct IsolateGuard(Option<Rc<Isolate>>);
+
+/// Make `isolate` current until the guard drops. Free when it already is,
+/// which is every call but the first on a VM's entry.
+pub fn enter_isolate(isolate: &Rc<Isolate>) -> IsolateGuard {
+    CURRENT_ISOLATE.with(|current| {
+        if Rc::ptr_eq(&current.borrow(), isolate) {
+            return IsolateGuard(None);
+        }
+        let previous = std::mem::replace(&mut *current.borrow_mut(), Rc::clone(isolate));
+        IsolateGuard(Some(previous))
+    })
+}
+
+impl Drop for IsolateGuard {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0.take() {
+            CURRENT_ISOLATE.with(|current| *current.borrow_mut() = previous);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1487,9 +1565,7 @@ impl Value {
     pub fn new_dict(dict: impl Into<FieldMap>) -> Value {
         let rc = Rc::new(RefCell::new(dict.into()));
         let weak = Rc::downgrade(&rc);
-        ALLOCATED_DICTS.with(|dicts| {
-            dicts.borrow_mut().push(weak);
-        });
+        with_isolate(|isolate| isolate.dicts.borrow_mut().push(weak));
         Value::Dict(rc)
     }
 
@@ -1512,18 +1588,14 @@ impl Value {
     pub fn new_list(items: Vec<Value>) -> Value {
         let rc = Rc::new(RefCell::new(items));
         let weak = Rc::downgrade(&rc);
-        ALLOCATED_LISTS.with(|lists| {
-            lists.borrow_mut().push(weak);
-        });
+        with_isolate(|isolate| isolate.lists.borrow_mut().push(weak));
         Value::List(rc)
     }
 
     pub fn new_object(name: impl Into<Rc<str>>, dict: impl Into<FieldMap>) -> Value {
         let rc = Rc::new(RefCell::new(dict.into()));
         let weak = Rc::downgrade(&rc);
-        ALLOCATED_DICTS.with(|dicts| {
-            dicts.borrow_mut().push(weak);
-        });
+        with_isolate(|isolate| isolate.dicts.borrow_mut().push(weak));
         Value::Object(name.into(), rc)
     }
 }
