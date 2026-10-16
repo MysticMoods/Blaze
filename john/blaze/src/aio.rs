@@ -465,10 +465,10 @@ pub static GATHER: NativeVmDef = NativeVmDef {
             );
         }
         let mut ids = Vec::with_capacity(items.len());
-        for item in items.iter().cloned() {
+        for item in items.iter() {
             // Accepts a coroutine or an already-spawned task, so
             // `gather(f(), spawn(g()))` works.
-            let id = match &item {
+            let id = match item {
                 Value::Coroutine(state) => {
                     let state = state.clone();
                     vm.scheduler.as_mut().expect("checked above").add(state)
