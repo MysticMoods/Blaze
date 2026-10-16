@@ -28,7 +28,9 @@ pub struct Frame {
     pub cells: FastMap<u16, Rc<RefCell<Value>>>,
     /// Cells this frame captured from its defining scope.
     pub captured: Vec<Rc<RefCell<Value>>>,
-    pub func_name: Option<String>,
+    /// Shared, not owned: a frame is built on every call, and a `String` here
+    /// cost an allocation per call just to name the frame in a traceback.
+    pub func_name: Option<Rc<str>>,
     /// Set for constructor calls: `init`'s own return value is thrown away so
     /// that the freshly built object, already beneath it, is the result.
     pub discard_return: bool,
@@ -631,10 +633,16 @@ impl VM {
         // is how this was found. Dropping the shadowed builtins here keeps a
         // later `add = 3` assignment working too, since that just writes to
         // `globals` as before.
-        for name in program.functions.keys() {
-            // Methods are keyed "Class.method" and cannot collide.
-            if !name.contains('.') {
-                globals.remove(name);
+        // A top-level `def` binds a function object in the globals, as in
+        // Python: loading `f` is one lookup and calling it none, since the
+        // object carries its entry point and signature. Methods ("Class.m")
+        // and nested functions ("inner#0") are reached other ways.
+        for (name, start) in &program.functions {
+            if !name.contains('.') && !name.contains('#') {
+                if let Some(sig) = program.function_params.get(name) {
+                    let function = crate::instructions::FunctionRef::new(name, *start, Rc::new(sig.clone()));
+                    globals.insert(name.clone(), Value::Function(function));
+                }
             }
         }
 
@@ -657,7 +665,7 @@ impl VM {
                 slots: Vec::new(),
                 cells: FastMap::default(),
                 captured: Vec::new(),
-                func_name: Some("<main>".to_string()),
+                func_name: Some(Rc::from("<main>")),
                 discard_return: false,
             }],
             functions: program.functions.iter().map(|(k, v)| (k.clone(), *v)).collect(),
@@ -1009,7 +1017,10 @@ impl VM {
                     Some(MethodKind::Class) => self.stack.push(
                         Value::bound_class_method(class_name.clone(), mangled),
                     ),
-                    _ => self.stack.push(Value::Function(mangled)),
+                    _ => {
+                        let function = self.function_ref(&mangled)?;
+                        self.stack.push(Value::Function(function))
+                    }
                 }
                 return Ok(());
             }
@@ -1056,7 +1067,8 @@ impl VM {
                                 // No receiver, even through an
                                 // instance.
                                 Some(MethodKind::Static) => {
-                                    self.stack.push(Value::Function(mangled))
+                                    let function = self.function_ref(&mangled)?;
+                                    self.stack.push(Value::Function(function))
                                 }
                                 // The *actual* class, so a
                                 // subclass's classmethod sees
@@ -1966,10 +1978,10 @@ impl VM {
                             if let Some(val) = self.globals.get(name) {
                                 self.stack.push(val.clone());
                             } else if self.functions.contains_key(name) {
-                                // A bare function name evaluates to a reference to
-                                // it; `CallDynamic` resolves that against the
-                                // function table.
-                                self.stack.push(Value::Function(name.clone()));
+                                // Normally bound in the globals already; this
+                                // is a function the globals lost (a `del`).
+                                let function = self.function_ref(name)?;
+                                self.stack.push(Value::Function(function));
                             } else {
                                 return Err(format!("Var {} not found", name));
                             }
@@ -2053,7 +2065,7 @@ impl VM {
                                 captured.push(cell);
                             }
                             self.stack.push(Value::Closure(Rc::new(
-                                crate::instructions::ClosureData { function: function.clone(), captured },
+                                crate::instructions::ClosureData { function: self.function_ref(function)?, captured },
                             )));
                         }
                         Instruction::DeclareGlobal(_) => {
@@ -2067,7 +2079,8 @@ impl VM {
                             if let Some(val) = self.globals.get(name) {
                                 self.stack.push(val.clone());
                             } else if self.functions.contains_key(name) {
-                                self.stack.push(Value::Function(name.clone()));
+                                let function = self.function_ref(name)?;
+                                self.stack.push(Value::Function(function));
                             } else {
                                 return Err(format!("Var {} not found", name));
                             }
@@ -2100,7 +2113,7 @@ impl VM {
                                 let callee = match self.globals.get("len") {
                                     Some(bound) => bound.clone(),
                                     None if self.functions.contains_key("len") => {
-                                        Value::Function("len".to_string())
+                                        Value::Function(self.function_ref("len")?)
                                     }
                                     None => return Err("Var len not found".to_string()),
                                 };
@@ -2250,19 +2263,16 @@ impl VM {
                                     self.stack.push(result);
                                 }
                                 Value::Closure(closure) => {
-                                    let name = closure.function.clone();
-                                    let start_pc = *self.functions.get(&name)
-                                        .ok_or_else(|| format!("Function {} not found", name))?;
-                                    let sig = self.function_params.get(&name)
-                                        .ok_or_else(|| format!("No parameter info for {}", name))?
-                                        .clone();
-                                    let slots = bind_arguments(&sig, args, kw, None, &name)?;
+                                    let function = &closure.function;
+                                    let start_pc = function.start;
+                                    let sig = Rc::clone(&function.sig);
+                                    let slots = bind_arguments(&sig, args, kw, None, &function.name)?;
                                     let frame = Frame {
                                         pc: start_pc,
                                         slots,
                                         cells: FastMap::default(),
                                         captured: closure.captured.clone(),
-                                        func_name: Some(name),
+                                        func_name: Some(Rc::clone(&function.name)),
                                         discard_return: false,
                                     };
                                     // A generator function does not run when
@@ -2337,7 +2347,7 @@ impl VM {
                                         slots: new_variables,
                                         cells: FastMap::default(),
                                         captured: Vec::new(),
-                                        func_name: Some(func_name.to_string()),
+                                        func_name: Some(Rc::clone(&entry.mangled)),
                                         discard_return: false,
                                     };
                                     if sig.is_async {
@@ -2378,26 +2388,26 @@ impl VM {
                                     let mut full = Vec::with_capacity(args.len() + 1);
                                     full.push(class_value);
                                     full.extend(args);
-                                    let callee = Value::Function(mangled.clone());
+                                    let callee = Value::Function(self.function_ref(mangled)?);
                                     if let Some(frame) = self.frames.last_mut() {
                                         frame.pc = pc;
                                     }
                                     let result = self.call_value(&callee, full)?;
                                     self.stack.push(result);
                                 }
-                                Value::Function(name) => {
-                                    let start_pc = *self.functions.get(&name).ok_or_else(|| format!("Function {} not found", name))?;
-                                    let sig = self.function_params.get(&name)
-                                        .ok_or_else(|| format!("No parameter info for function {}", name))?
-                                        .clone();
-
-                                    let new_variables = bind_arguments(&sig, args, kw, None, &name)?;
+                                Value::Function(function) => {
+                                    // Resolved when the reference was made: no
+                                    // lookups here, which is most of a call's cost
+                                    // saved.
+                                    let start_pc = function.start;
+                                    let sig = Rc::clone(&function.sig);
+                                    let new_variables = bind_arguments(&sig, args, kw, None, &function.name)?;
                                     let frame = Frame {
                                         pc: start_pc,
                                         slots: new_variables,
                                         cells: FastMap::default(),
                                         captured: Vec::new(),
-                                        func_name: Some(name),
+                                        func_name: Some(Rc::clone(&function.name)),
                                         discard_return: false,
                                     };
                                     if sig.is_async {
@@ -3524,17 +3534,21 @@ impl VM {
         // it may well call and instantiate them.
         let mut exports: HashMap<Key, Value> = HashMap::new();
         for (f_name, start_pc) in &spliced.functions {
-            let namespaced = qualify(f_name);
-            self.functions.insert(namespaced.clone(), *start_pc);
-            // A method is reached through its class, never by name, and a nested
-            // `def`'s mangled name is not one anybody wrote.
-            if !f_name.contains('.') && !f_name.contains('#') {
-                exports.insert(Key::from(f_name.as_str()), Value::Function(namespaced));
-            }
+            self.functions.insert(qualify(f_name), *start_pc);
         }
         for (f_name, params_data) in &spliced.function_params {
             self.function_params
                 .insert(qualify(f_name), Rc::new(params_data.clone()));
+        }
+        // Exported once both tables hold the function, since its value carries
+        // its entry point and signature. A method is reached through its class,
+        // never by name, and a nested `def`'s mangled name is not one anybody
+        // wrote.
+        for f_name in spliced.functions.keys() {
+            if !f_name.contains('.') && !f_name.contains('#') {
+                let function = self.function_ref(&qualify(f_name))?;
+                exports.insert(Key::from(f_name.as_str()), Value::Function(function));
+            }
         }
         for (m_name, kind) in &spliced.method_kinds {
             self.method_kinds.insert(qualify(m_name), *kind);
@@ -3592,7 +3606,7 @@ impl VM {
             slots: Vec::new(),
             cells: FastMap::default(),
             captured: Vec::new(),
-            func_name: Some(format!("<module {}>", name)),
+            func_name: Some(Rc::from(format!("<module {}>", name))),
             discard_return: false,
         });
         self.native_depth += 1;
@@ -3637,16 +3651,18 @@ impl VM {
         });
         for (name, start_pc) in &program.functions {
             self.functions.insert(name.clone(), *start_pc);
-            // A redefinition must win over a builtin of the same name, as it
-            // does for a script (see `VM::new`).
-            if !name.contains('.') && !name.contains('#') {
-                if let Some(Value::NativeFunction(_) | Value::NativeVm(..)) = self.globals.get(name) {
-                    self.globals.remove(name);
-                }
-            }
         }
         for (name, signature) in &program.function_params {
             self.function_params.insert(name.clone(), Rc::new(signature.clone()));
+        }
+        // Each top-level `def` binds its function object, as `VM::new` does for a
+        // script -- replacing a builtin of the same name, or an earlier entry's
+        // definition. A reference taken before keeps the function it saw.
+        for name in program.functions.keys() {
+            if !name.contains('.') && !name.contains('#') {
+                let function = self.function_ref(name)?;
+                self.globals.insert(name.clone(), Value::Function(function));
+            }
         }
         for (name, kind) in &program.method_kinds {
             self.method_kinds.insert(name.clone(), *kind);
@@ -3663,7 +3679,7 @@ impl VM {
             slots: Vec::new(),
             cells: FastMap::default(),
             captured: Vec::new(),
-            func_name: Some("<stdin>".to_string()),
+            func_name: Some(Rc::from("<stdin>")),
             discard_return: false,
         });
         let outcome = self
@@ -3678,6 +3694,20 @@ impl VM {
             self.native_roots.clear();
         }
         outcome
+    }
+
+    /// The function registered as `name`, resolved: its entry point and
+    /// signature, read once here so that calling it needs neither.
+    pub(crate) fn function_ref(&self, name: &str) -> Result<Rc<crate::instructions::FunctionRef>, String> {
+        let start = *self
+            .functions
+            .get(name)
+            .ok_or_else(|| format!("Function {} not found", name))?;
+        let sig = self
+            .function_params
+            .get(name)
+            .ok_or_else(|| format!("No parameter info for function {}", name))?;
+        Ok(crate::instructions::FunctionRef::new(name, start, Rc::clone(sig)))
     }
 
     /// `prop` as a class attribute of `class_name` or the nearest class in its
@@ -3881,7 +3911,7 @@ impl VM {
             slots,
             cells: FastMap::default(),
             captured: Vec::new(),
-            func_name: Some(entry.mangled.to_string()),
+            func_name: Some(Rc::clone(&entry.mangled)),
             discard_return: false,
         });
         Ok(Some(entry.start))
@@ -4618,7 +4648,7 @@ impl VM {
             slots,
             cells: FastMap::default(),
             captured: Vec::new(),
-            func_name: Some(init.mangled.to_string()),
+            func_name: Some(Rc::clone(&init.mangled)),
             discard_return: true,
         });
         Ok(Some(init.start))
@@ -5312,7 +5342,8 @@ impl VM {
                 let mut full = Vec::with_capacity(args.len() + 1);
                 full.push(class_value);
                 full.extend(args);
-                self.call_blaze(&Value::Function(mangled.clone()), full, None)
+                let function = self.function_ref(mangled)?;
+                self.call_blaze(&Value::Function(function), full, None)
             }
             Value::Function(_) | Value::Closure(_) | Value::BoundMethod(..) => {
                 self.call_blaze(callee, args, None)
@@ -5344,28 +5375,33 @@ impl VM {
             ));
         }
 
-        let (name, captured, receiver) = match callee {
-            Value::Function(n) => (n.clone(), Vec::new(), None),
-            Value::Closure(c) => (c.function.clone(), c.captured.clone(), None),
-            Value::BoundMethod(bound) => (
-                bound.entry.mangled.to_string(),
-                Vec::new(),
-                // The real class, so an override still wins — same reason
-                // `CallDynamic` keeps them apart.
-                Some(Value::Object(bound.class.clone(), bound.fields.clone())),
-            ),
+        // Every callee here is already resolved -- a function or closure
+        // carries its `FunctionRef`, a bound method its `MethodEntry` -- so
+        // nothing is looked up by name.
+        let (name, start_pc, sig, captured, receiver) = match callee {
+            Value::Function(f) => (Rc::clone(&f.name), f.start, Rc::clone(&f.sig), Vec::new(), None),
+            Value::Closure(c) => {
+                let f = &c.function;
+                (Rc::clone(&f.name), f.start, Rc::clone(&f.sig), c.captured.clone(), None)
+            }
+            Value::BoundMethod(bound) => {
+                let entry = &bound.entry;
+                let sig = entry
+                    .sig
+                    .clone()
+                    .ok_or_else(|| format!("No parameter info for {}", entry.mangled))?;
+                (
+                    Rc::clone(&entry.mangled),
+                    entry.start,
+                    sig,
+                    Vec::new(),
+                    // The real class, so an override still wins — same reason
+                    // `CallDynamic` keeps them apart.
+                    Some(Value::Object(bound.class.clone(), bound.fields.clone())),
+                )
+            }
             other => return Err(format!("'{}' object is not callable", type_name(other))),
         };
-
-        let start_pc = *self
-            .functions
-            .get(&name)
-            .ok_or_else(|| format!("Function {} not found", name))?;
-        let sig = self
-            .function_params
-            .get(&name)
-            .ok_or_else(|| format!("No parameter info for {}", name))?
-            .clone();
         let slots = bind_arguments(&sig, args, kw, receiver, &name)?;
 
         let frame = Frame {
@@ -7300,7 +7336,7 @@ results = [
             slots: vec![],
             cells: FastMap::default(),
             captured: vec![cell2.clone()],
-            func_name: Some("test_func".into()),
+            func_name: Some(Rc::from("test_func")),
             discard_return: false,
         };
         frame.cells.insert(0, cell1.clone());
@@ -7367,7 +7403,7 @@ results = [
         let live_list = Value::new_list(vec![Value::Str("survivor".into())]);
         let cell = Rc::new(RefCell::new(live_list.clone()));
         let closure = Value::Closure(Rc::new(crate::instructions::ClosureData {
-            function: "closed".into(),
+            function: crate::instructions::FunctionRef::new("closed", 0, Rc::new(Default::default())),
             captured: vec![cell.clone()],
         }));
         vm.globals.insert("closure_fn".into(), closure);
@@ -7630,10 +7666,13 @@ mod isolation_tests {
         // same two draws with another interpreter reseeding and drawing in
         // between. Shared state would change the second draw.
         let source = "import random\nrandom.seed(42)\ndef draw() { return random.random() }";
-        let draw = Value::Function("draw".into());
+        // Each interpreter's own `draw`: a function value carries the entry
+        // point it was resolved against.
+        let draw_in = |vm: &VM| vm.globals.get("draw").cloned().expect("draw is defined");
 
         let mut reference = VM::new_isolated(&compiled(source));
         reference.run().unwrap();
+        let draw = draw_in(&reference);
         let expected = [
             reference.call_value(&draw, Vec::new()).unwrap(),
             reference.call_value(&draw, Vec::new()).unwrap(),
@@ -7644,6 +7683,7 @@ mod isolation_tests {
             "import random\nrandom.seed(7)\nfor i in range(10) { random.random() }",
         ));
         a.run().unwrap();
+        let draw = draw_in(&a);
         let first = a.call_value(&draw, Vec::new()).unwrap();
         b.run().unwrap();
         let second = a.call_value(&draw, Vec::new()).unwrap();

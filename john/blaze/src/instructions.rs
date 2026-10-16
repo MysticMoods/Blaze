@@ -35,7 +35,9 @@ pub enum Key {
     Tuple(Vec<Key>),
     /// A function reference, kept apart from `Str` so `{f: 1}` and `{"f": 1}` are
     /// different keys — which they must be, now that the two are different types.
-    Func(String),
+    /// Carries the whole reference so the key can give the function back; it
+    /// hashes and compares by name alone.
+    Func(Rc<FunctionRef>),
     /// An integer too large for an `i64`.
     ///
     /// Distinct from `Int` only because it has to be; the `Value` invariant that
@@ -132,7 +134,7 @@ impl Key {
             Value::Float(f) => Key::Float(f.to_bits()),
             Value::Str(s) => Key::Str(s.clone()),
             Value::Bytes(b) => Key::Bytes((**b).clone()),
-            Value::Function(name) => Key::Func(name.clone()),
+            Value::Function(f) => Key::Func(Rc::clone(f)),
             Value::BigInt(n) => Key::Big((**n).clone()),
             Value::Object(class, fields) => return Key::of_object(v, class, fields),
             Value::Type(name) => Key::Type(Rc::clone(name)),
@@ -159,7 +161,7 @@ impl Key {
             Value::Float(f) => Key::Float(f.to_bits()),
             Value::Str(s) => Key::Str(s),
             Value::Bytes(b) => Key::Bytes(std::rc::Rc::try_unwrap(b).unwrap_or_else(|rc| (*rc).clone())),
-            Value::Function(name) => Key::Func(name),
+            Value::Function(f) => Key::Func(f),
             Value::BigInt(n) => Key::Big(Rc::try_unwrap(n).unwrap_or_else(|rc| (*rc).clone())),
             Value::Object(ref class, ref fields) => return Key::of_object(&v, class, fields),
             Value::Type(name) => Key::Type(name),
@@ -221,7 +223,7 @@ impl Key {
             Key::Str(s) => Value::Str(s.clone()),
             Key::Bytes(b) => Value::Bytes(std::rc::Rc::new(b.clone())),
             Key::Tuple(items) => Value::Tuple(items.iter().map(Key::to_value).collect()),
-            Key::Func(name) => Value::Function(name.clone()),
+            Key::Func(f) => Value::Function(Rc::clone(f)),
             Key::Big(n) => Value::integer(n.clone()),
             Key::Object(o) => o.value.clone(),
             Key::Type(name) => Value::Type(Rc::clone(name)),
@@ -249,7 +251,7 @@ impl PartialEq for Key {
             (Key::Str(a), Key::Str(b)) => a == b,
             (Key::Bytes(a), Key::Bytes(b)) => a == b,
             (Key::Tuple(a), Key::Tuple(b)) => a == b,
-            (Key::Func(a), Key::Func(b)) => a == b,
+            (Key::Func(a), Key::Func(b)) => a.name == b.name,
             (Key::Big(a), Key::Big(b)) => a == b,
             (Key::Object(a), Key::Object(b)) => a.identity == b.identity,
             (Key::Object(_), _) | (_, Key::Object(_)) => false,
@@ -315,7 +317,8 @@ impl std::hash::Hash for Key {
             // A distinct tag, so a function and the string of its name cannot
             // collide -- the `PartialEq` above keeps them unequal, and `Hash` has
             // to agree or one of them becomes unreachable.
-            Key::Func(name) => {
+            Key::Func(f) => {
+                let name = &f.name;
                 4u8.hash(state);
                 name.hash(state);
             }
@@ -406,7 +409,7 @@ impl Ord for Key {
             (Key::Str(a), Key::Str(b)) => a.cmp(b),
             (Key::Tuple(a), Key::Tuple(b)) => a.cmp(b),
             // By name, which is the only stable thing about a function reference.
-            (Key::Func(a), Key::Func(b)) => a.cmp(b),
+            (Key::Func(a), Key::Func(b)) => a.name.cmp(&b.name),
             // Two huge integers compare exactly; `as_f64` would round both to
             // 53 bits and call distinct keys equal, which `Ord` must never do.
             (Key::Big(a), Key::Big(b)) => a.cmp(b),
@@ -734,7 +737,11 @@ pub enum Value {
     /// the *same type*: `type(f)` said "string", any string whose text happened to
     /// match a function name was callable, and passing a non-function where one was
     /// expected reported a name lookup failure rather than a type error.
-    Function(String),
+    ///
+    /// It carries the function's entry point and signature, resolved once when
+    /// the reference is made, so a call does no lookups at all; it used to
+    /// carry only the name, which every call hashed against two tables.
+    Function(Rc<FunctionRef>),
     /// A suspended function body: a generator.
     ///
     /// Holds its own frame *and* its own slice of the operand stack, because a
@@ -1126,9 +1133,35 @@ pub enum CaptureSrc {
 /// A closure: which function to run, and the cells it closed over.
 #[derive(Debug)]
 pub struct ClosureData {
-    /// Mangled function name, used to find the entry point and signature.
-    pub function: String,
+    /// The function, resolved when the closure is made.
+    pub function: Rc<FunctionRef>,
     pub captured: Vec<Rc<RefCell<Value>>>,
+}
+
+/// A Blaze function, resolved: its name, where its code starts, and how its
+/// arguments bind. Python's function object, in effect -- a `def` makes one,
+/// and a reference taken before a redefinition keeps the function it saw.
+#[derive(Debug)]
+pub struct FunctionRef {
+    /// The name it is registered under (`"f"`, `"Class.method"`, `"inner#0"`);
+    /// shared with every frame that runs it, for tracebacks.
+    pub name: Rc<str>,
+    pub start: usize,
+    pub sig: Rc<crate::compiler::FunctionSignature>,
+}
+
+/// By name, as a function key compares: `Key` needs `Eq`.
+impl PartialEq for FunctionRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+impl Eq for FunctionRef {}
+
+impl FunctionRef {
+    pub fn new(name: &str, start: usize, sig: Rc<crate::compiler::FunctionSignature>) -> Rc<FunctionRef> {
+        Rc::new(FunctionRef { name: Rc::from(name), start, sig })
+    }
 }
 
 /// A class as Python shows it, qualified by its module: `<class '__main__.P'>`
@@ -1486,7 +1519,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
         }
         Value::BoundMethod(b) => format!("<method {}.{}>", b.class, b.method()),
         Value::BoundNative(_, n, _) => format!("<method {}>", n),
-        Value::Closure(c) => format!("<closure {}>", c.function),
+        Value::Closure(c) => format!("<closure {}>", c.function.name),
         Value::Class(c) => class_repr(&c.name),
         Value::Type(name) => format!("<class '{}'>", name),
         Value::NativeFunction(_) => "<native fn>".to_string(),
@@ -1494,7 +1527,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
             Some(_) => format!("<method {}>", d.name),
             None => format!("<native fn {}>", d.name),
         },
-        Value::Function(name) => format!("<function {}>", name),
+        Value::Function(f) => format!("<function {}>", f.name),
         Value::BoundClassMethod(b) => format!("<classmethod {}>", b.1),
         // Deliberately opaque: rendering either would have to consume it.
         Value::Iterator(_) => "<iterator>".to_string(),
@@ -1734,7 +1767,7 @@ impl PartialEq for Value {
             // Two references to the same function are equal. This held for free
             // while a function *was* its name as a string; separating the types
             // means saying so.
-            (Value::Function(a), Value::Function(b)) => a == b,
+            (Value::Function(a), Value::Function(b)) => a.name == b.name,
             (Value::BoundClassMethod(a), Value::BoundClassMethod(b)) => {
                 a == b
             }
@@ -1767,12 +1800,12 @@ impl std::fmt::Debug for Value {
             Value::Object(n, _) => write!(f, "<object {}>", n),
             Value::BoundMethod(b) => write!(f, "<method {}.{}>", b.class, b.method()),
             Value::BoundNative(_, n, _) => write!(f, "<method {}>", n),
-            Value::Closure(c) => write!(f, "<closure {}>", c.function),
+            Value::Closure(c) => write!(f, "<closure {}>", c.function.name),
             Value::Class(c) => write!(f, "{}", class_repr(&c.name)),
             Value::Type(name) => write!(f, "<class '{}'>", name),
             Value::NativeFunction(_) => write!(f, "<native fn>"),
             Value::NativeVm(d, _) => write!(f, "<native fn {}>", d.name),
-            Value::Function(name) => write!(f, "<function {}>", name),
+            Value::Function(func) => write!(f, "<function {}>", func.name),
             Value::BoundClassMethod(b) => write!(f, "<classmethod {}>", b.1),
             Value::Iterator(_) => write!(f, "<iterator>"),
             Value::Generator(_) => write!(f, "<generator>"),
@@ -2155,9 +2188,9 @@ mod key_tests {
         // the same bucket *and* `PartialEq` called them unequal, one of the two
         // entries would still be findable and the other would not -- reachable only
         // by luck of probe order.
-        assert_distinct(Key::Func("f".into()), Key::Str("f".into()));
-        assert_same_key(Key::Func("f".into()), Key::Func("f".into()));
-        assert_distinct(Key::Func("f".into()), Key::Func("g".into()));
+        assert_distinct(Key::Func(test_function("f")), Key::Str("f".into()));
+        assert_same_key(Key::Func(test_function("f")), Key::Func(test_function("f")));
+        assert_distinct(Key::Func(test_function("f")), Key::Func(test_function("g")));
     }
 
     #[test]
@@ -2165,21 +2198,26 @@ mod key_tests {
         // The behavioural form of the test above: both entries must survive and
         // both must be retrievable.
         let mut map = FieldMap::default();
-        map.insert(Key::Func("f".into()), Value::Int(1));
+        map.insert(Key::Func(test_function("f")), Value::Int(1));
         map.insert(Key::Str("f".into()), Value::Int(2));
         assert_eq!(map.len(), 2, "a function and a string collided");
-        assert_eq!(map.get(&Key::Func("f".into())), Some(&Value::Int(1)));
+        assert_eq!(map.get(&Key::Func(test_function("f"))), Some(&Value::Int(1)));
         assert_eq!(map.get(&Key::Str("f".into())), Some(&Value::Int(2)));
     }
 
     #[test]
     fn a_function_projects_to_a_function_key_and_back() {
-        let f = Value::Function("greet".into());
+        let f = Value::Function(test_function("greet"));
         let key = Key::of(&f).expect("a function is hashable, as in Python");
-        assert_eq!(key, Key::Func("greet".into()));
+        assert_eq!(key, Key::Func(test_function("greet")));
         assert_eq!(key.to_value(), f);
         // And the moving constructor must agree with the borrowing one.
-        assert_eq!(Key::from_owned(f).unwrap(), Key::Func("greet".into()));
+        assert_eq!(Key::from_owned(f).unwrap(), Key::Func(test_function("greet")));
+    }
+
+    /// A function reference with no code behind it: keys only read its name.
+    fn test_function(name: &str) -> Rc<FunctionRef> {
+        FunctionRef::new(name, 0, Rc::new(crate::compiler::FunctionSignature::default()))
     }
 
     fn key(v: Value) -> Key {

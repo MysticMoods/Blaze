@@ -2401,7 +2401,8 @@ fn load_thread() -> Value {
         // the thread boundary, because the new thread re-compiles the program and
         // looks the function up in its own tables.
         let named = match args.first() {
-            Some(Value::Function(name)) | Some(Value::Str(name)) => Some(name.clone()),
+            Some(Value::Function(function)) => Some(function.name.to_string()),
+            Some(Value::Str(name)) => Some(name.clone()),
             _ => None,
         };
         if let Some(func_name) = named {
@@ -2457,8 +2458,10 @@ fn load_thread() -> Value {
                             // and locals get their slots. Pushing a bare frame
                             // left `slots` empty, and any function with a local
                             // died on `Local slot 0 out of range`.
-                            let callee = Value::Function(func_name.clone());
-                            if let Err(e) = thread_vm.call_value(&callee, arguments) {
+                            let called = thread_vm
+                                .function_ref(&func_name)
+                                .and_then(|f| thread_vm.call_value(&Value::Function(f), arguments));
+                            if let Err(e) = called {
                                 eprintln!("Thread VM runtime error: {}", e);
                             }
                         }

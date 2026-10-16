@@ -357,7 +357,9 @@ impl Engine {
     pub fn call(&mut self, name: &str, args: &[Value]) -> Result<Value, Error> {
         let callee = match self.vm.globals.get(name) {
             Some(value) => value.clone(),
-            None if self.vm.functions.contains_key(name) => Inner::Function(name.to_string()),
+            None if self.vm.functions.contains_key(name) => {
+                Inner::Function(self.vm.function_ref(name).map_err(|e| Error::runtime("NameError", &e))?)
+            }
             None => {
                 return Err(Error::runtime("NameError", &format!("name '{}' is not defined", name)))
             }
