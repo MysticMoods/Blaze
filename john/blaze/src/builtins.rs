@@ -29,6 +29,7 @@
 
 use crate::instructions::{format_float, format_value, Key, Value};
 use crate::vm::{resolve_index, sequence_items, type_name};
+use crate::text::Text;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -745,40 +746,40 @@ fn split_str(args: &[Value], name: &str, from_end: bool) -> Result<Value, String
         }
     };
 
-    let parts: Vec<String> = match (&sep, maxsplit) {
+    let parts: Vec<Text> = match (&sep, maxsplit) {
         // No separator splits on runs of whitespace and drops empty fields.
-        (None, n) if n < 0 => s.split_whitespace().map(str::to_string).collect(),
+        (None, n) if n < 0 => s.split_whitespace().map(Text::from).collect(),
         (None, n) => {
             let n = n as usize;
             if from_end {
-                let mut out: Vec<String> = s
+                let mut out: Vec<Text> = s
                     .rsplitn(n + 1, char::is_whitespace)
-                    .map(str::to_string)
+                    .map(Text::from)
                     .collect();
                 out.reverse();
                 out
             } else {
                 s.splitn(n + 1, char::is_whitespace)
-                    .map(str::to_string)
+                    .map(Text::from)
                     .collect()
             }
         }
-        (Some(sep), n) if n < 0 => s.split(sep.as_str()).map(str::to_string).collect(),
+        (Some(sep), n) if n < 0 => s.split(sep.as_str()).map(Text::from).collect(),
         (Some(sep), n) => {
             let n = n as usize;
             if from_end {
-                let mut out: Vec<String> = s
+                let mut out: Vec<Text> = s
                     .rsplitn(n + 1, sep.as_str())
-                    .map(str::to_string)
+                    .map(Text::from)
                     .collect();
                 out.reverse();
                 out
             } else {
-                s.splitn(n + 1, sep.as_str()).map(str::to_string).collect()
+                s.splitn(n + 1, sep.as_str()).map(Text::from).collect()
             }
         }
     };
-    Ok(Value::new_list(parts.into_iter().map(|s| Value::Str(s.into())).collect()))
+    Ok(Value::new_list(parts.into_iter().map(Value::Str).collect()))
 }
 
 fn str_split(args: Vec<Value>) -> Result<Value, String> {

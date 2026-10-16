@@ -22,6 +22,31 @@ impl Text {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// An integer's decimal digits, written on the stack and copied once into
+    /// the shared allocation. `n.to_string()` and then `Text::from` allocated
+    /// twice: `str(i)` in a loop is common enough for that to show.
+    pub fn of_int(n: i64) -> Text {
+        let mut buf = [0u8; 20];
+        let mut at = buf.len();
+        let mut rest = n.unsigned_abs();
+        loop {
+            at -= 1;
+            buf[at] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        let digits = std::str::from_utf8(&buf[at..]).expect("ASCII digits");
+        if n < 0 {
+            let mut signed = [0u8; 21];
+            signed[0] = b'-';
+            signed[1..=digits.len()].copy_from_slice(digits.as_bytes());
+            return Text::from(std::str::from_utf8(&signed[..=digits.len()]).expect("ASCII"));
+        }
+        Text::from(digits)
+    }
 }
 
 impl Deref for Text {
@@ -87,7 +112,7 @@ impl From<&str> for Text {
 
 impl From<char> for Text {
     fn from(c: char) -> Text {
-        Text(Rc::from(c.to_string()))
+        Text(Rc::from(&*c.encode_utf8(&mut [0; 4])))
     }
 }
 
@@ -161,6 +186,14 @@ mod tests {
         let mut h = DefaultHasher::new();
         t.hash(&mut h);
         h.finish()
+    }
+
+    #[test]
+    fn an_integer_reads_as_its_digits() {
+        for n in [0, 7, -7, 10, 1234567890, i64::MAX, i64::MIN] {
+            assert_eq!(Text::of_int(n).as_str(), n.to_string());
+        }
+        assert_eq!(Text::from('é').as_str(), "é");
     }
 
     #[test]

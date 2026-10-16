@@ -841,8 +841,24 @@ pub static JOIN: NativeVmDef = NativeVmDef {
             _ => return Err("join() requires a separator and a sequence".to_string()),
         };
         let items = items_of(vm, source, "join")?;
-        let parts: Vec<String> = items.iter().map(crate::builtins::as_text).collect();
-        Ok(Value::Str(crate::text::Text::from(parts.join(&sep))))
+        // One buffer, sized for the strings up front: a `String` per part and
+        // then `parts.join` copied every character twice.
+        let size: usize = items
+            .iter()
+            .map(|v| if let Value::Str(s) = v { s.len() } else { 0 })
+            .sum::<usize>()
+            + sep.len() * items.len().saturating_sub(1);
+        let mut out = String::with_capacity(size);
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                out.push_str(&sep);
+            }
+            match item {
+                Value::Str(s) => out.push_str(s),
+                other => out.push_str(&crate::builtins::as_text(other)),
+            }
+        }
+        Ok(Value::Str(crate::text::Text::from(out)))
     },
 };
 
@@ -1224,7 +1240,13 @@ pub static STR: NativeVmDef = NativeVmDef {
     params: &["*value"],
     func: |vm, args| match &args[0] {
         Value::Tuple(items) if items.is_empty() => Ok(Value::Str(crate::text::Text::from(String::new()))),
-        Value::Tuple(items) if items.len() == 1 => Ok(Value::Str(crate::text::Text::from(vm.render(&items[0], false)?))),
+        // A string is itself, shared rather than copied, and an integer's
+        // digits go straight into the result: the two that loops convert.
+        Value::Tuple(items) if items.len() == 1 => match &items[0] {
+            Value::Str(s) => Ok(Value::Str(s.clone())),
+            Value::Int(n) => Ok(Value::Str(crate::text::Text::of_int(*n))),
+            other => Ok(Value::Str(crate::text::Text::from(vm.render(other, false)?))),
+        },
         _ => Err("str() takes at most 1 argument".to_string()),
     },
 };
