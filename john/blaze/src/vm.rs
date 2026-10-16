@@ -36,6 +36,10 @@ pub struct Frame {
     pub discard_return: bool,
 }
 
+/// One attribute instruction's inline cache: the class it last saw, and what
+/// looking the attribute up as a method found for that class.
+type SiteEntry = (Rc<str>, Option<Rc<MethodEntry>>);
+
 /// See `VM::instance_template`.
 struct InstanceTemplate {
     /// Shared by every instance, rather than a copy of the name per object.
@@ -136,6 +140,10 @@ pub struct VM {
     /// that was a fifth of all time. See `invalidate_class_caches` for when it
     /// is cleared.
     method_cache: RefCell<FastMap<String, MethodsOfClass>>,
+    /// Per-instruction inline caches for attribute access, indexed by the
+    /// instruction's position: see `method_entry_at`. Cleared with the other
+    /// class caches.
+    site_cache: RefCell<Vec<Option<SiteEntry>>>,
     /// `mro`'s answers. C3 linearization allocates on every call.
     mro_cache: RefCell<FastMap<String, Rc<Vec<String>>>>,
     /// Each class's seeded fields, base-first, once `check_bases` has passed
@@ -682,6 +690,7 @@ impl VM {
             module_namespaces: std::collections::HashSet::new(),
             modules_by_name: HashMap::new(),
             method_cache: RefCell::new(FastMap::default()),
+            site_cache: RefCell::new(Vec::new()),
             mro_cache: RefCell::new(FastMap::default()),
             instance_templates: RefCell::new(FastMap::default()),
             isolate,
@@ -858,6 +867,12 @@ impl VM {
     /// `obj.prop = value`: a property's setter if it has one, otherwise the
     /// field. The whole of `SetProperty`, shared with `setattr`.
     pub(crate) fn set_attribute(&mut self, obj: Value, prop: &String, value: Value) -> Result<(), String> {
+        self.set_attribute_at(obj, prop, value, None)
+    }
+
+    /// `set_attribute`, from the instruction at `site`, whose inline cache
+    /// answers the property check without a lookup; see `method_entry_at`.
+    fn set_attribute_at(&mut self, obj: Value, prop: &String, value: Value, site: Option<usize>) -> Result<(), String> {
         match obj {
             Value::Object(ref class_name, ref d) => {
                 // A property is looked up before the field
@@ -866,7 +881,7 @@ impl VM {
                 // writing a field named like a property would
                 // shadow the getter permanently.
                 let is_property = self
-                    .method_entry(class_name, prop)
+                    .method_entry_at(site, class_name, prop)
                     .is_some_and(|entry| entry.kind == Some(MethodKind::Property));
                 if is_property {
                     let setter_name = format!(
@@ -935,6 +950,11 @@ impl VM {
     /// here so `getattr` reaches an attribute by exactly the same rules as
     /// writing it out does -- including running a `@property`.
     fn push_attribute(&mut self, obj: Value, prop: &String) -> Result<(), String> {
+        self.push_attribute_at(obj, prop, None)
+    }
+
+    /// `push_attribute`, from the instruction at `site`; see `method_entry_at`.
+    fn push_attribute_at(&mut self, obj: Value, prop: &String, site: Option<usize>) -> Result<(), String> {
         // Field names and string dict keys are the same shape,
         // so one borrowed key serves both, with no allocation.
         let prop_key = StrKey(prop);
@@ -1046,7 +1066,7 @@ impl VM {
                 } else {
                     // Not a field, so look for a method on this
                     // class or anything it extends.
-                    match self.method_entry(class_name, prop) {
+                    match self.method_entry_at(site, class_name, prop) {
                         Some(entry) => {
                             let mangled = entry.mangled.to_string();
                             match entry.kind {
@@ -3114,11 +3134,11 @@ impl VM {
                         Instruction::SetProperty(ref prop) => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
                             let obj = self.stack.pop().ok_or("Stack underflow")?;
-                            self.set_attribute(obj, prop, value)?;
+                            self.set_attribute_at(obj, prop, value, Some(pc - 1))?;
                         }
                         Instruction::GetProperty(ref prop) => {
                             let obj = self.stack.pop().ok_or("Stack underflow")?;
-                            self.push_attribute(obj, prop)?;
+                            self.push_attribute_at(obj, prop, Some(pc - 1))?;
                         }
 
                         Instruction::Import(ref name) => {
@@ -3926,6 +3946,29 @@ impl VM {
 
     /// `find_method`, as the shared entry the method cache holds: what a call
     /// needs (start, signature, kind) without looking any of it up again.
+    /// `method_entry`, through the inline cache of the instruction at `site`:
+    /// the class it last saw, compared by pointer, and what the lookup found
+    /// for it. A hit is one pointer comparison where the shared cache hashes
+    /// and compares two strings -- and an attribute instruction almost always
+    /// sees one class, as CPython's inline caches rely on too. Instances of a
+    /// class share its name's `Rc` (from the instance template), so a pointer
+    /// match means the same class; a miss just takes the shared cache.
+    fn method_entry_at(&self, site: Option<usize>, class_name: &Rc<str>, method: &str) -> Option<Rc<MethodEntry>> {
+        let Some(site) = site else { return self.method_entry(class_name, method) };
+        if let Some(Some((class, entry))) = self.site_cache.borrow().get(site) {
+            if Rc::ptr_eq(class, class_name) {
+                return entry.clone();
+            }
+        }
+        let entry = self.method_entry(class_name, method);
+        let mut cache = self.site_cache.borrow_mut();
+        if cache.len() <= site {
+            cache.resize(site + 1, None);
+        }
+        cache[site] = Some((Rc::clone(class_name), entry.clone()));
+        entry
+    }
+
     pub(crate) fn method_entry(&self, class_name: &str, method: &str) -> Option<Rc<MethodEntry>> {
         if let Some(found) = self
             .method_cache
@@ -3966,6 +4009,7 @@ impl VM {
     /// makes caching worth it.
     fn invalidate_class_caches(&self) {
         self.method_cache.borrow_mut().clear();
+        self.site_cache.borrow_mut().clear();
         self.mro_cache.borrow_mut().clear();
         self.instance_templates.borrow_mut().clear();
         self.refresh_hash_rules();
