@@ -2033,6 +2033,14 @@ pub enum Instruction {
     SetProperty(String),
     Import(String),
     GetProperty(String),
+    /// `obj.name(args)` with `count` positional arguments: the receiver is on
+    /// top, its arguments below, and the very next instruction is the
+    /// `CallDynamic` that would call `obj.name`. When the receiver is an
+    /// object with a plain method, or a built-in value with a built-in method,
+    /// this makes the call itself -- no bound method allocated -- and skips
+    /// that `CallDynamic`. Otherwise it is exactly `GetProperty(name)`, and
+    /// the `CallDynamic` runs as it always did. CPython's LOAD_METHOD idea.
+    CallMethod(String, usize),
 }
 #[cfg(test)]
 mod key_tests {

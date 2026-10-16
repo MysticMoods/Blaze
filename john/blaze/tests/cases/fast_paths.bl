@@ -112,3 +112,41 @@ def counter(n) {
 print(list(counter(3)))
 def deep(n) { return 0 if n == 0 else 1 + deep(n - 1) }
 print(deep(500))
+
+# --- method calls -------------------------------------------------------------
+# `obj.m(args)` calls directly when `m` is an object's plain method or a
+# built-in value's built-in method; every other shape must read the attribute
+# and call it exactly as before.
+import math
+def triple(x) { return x * 3 }
+class Tool {
+    scale = 2
+    def __init__(self) { self.hook = triple }
+    def apply(self, x) { return x * self.scale }
+    def padded(self, x, pad=1) { return x + pad }
+    def many(self, *xs) { return len(xs) }
+    @property
+    def doubler(self) { return lambda v: v * 2 }
+    @staticmethod
+    def helper(x) { return x - 1 }
+    @classmethod
+    def make(cls) { return cls() }
+    def steps(self, n) {
+        for i in range(n) { yield i }
+    }
+}
+t = Tool()
+print(t.apply(5), t.padded(5), t.padded(5, 2), t.many(1, 2, 3))
+print(t.hook(4), t.doubler(4), t.helper(4), t.make().apply(1), list(t.steps(3)))
+xs = [3, 1, 2]
+xs.append(0)
+xs.sort()
+print(xs, "a-b".split("-"), "x".zfill(3), (1, 2, 1).count(1), {1, 2}.union([3]))
+d = {"k": 1}
+print(d.get("k"), d.get("z", 0), math.sqrt(16))
+shadow = {"get": triple}
+print(shadow.get(5))
+try { "a".zfill("x") } catch e { print(e.kind) }
+# Reached through getattr, so the checker cannot see the deliberate typo.
+unknown = getattr(Tool, "make")()
+try { unknown.nope(1) } catch e { print(e.kind) }

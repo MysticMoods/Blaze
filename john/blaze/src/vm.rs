@@ -1231,6 +1231,55 @@ impl VM {
                 });
                 *pc = start;
             }
+            // `obj.method(args)` on an object whose class has a plain method:
+            // straight into the method's frame, receiver first, skipping the
+            // `CallDynamic` that follows. A field of that name, a property,
+            // a static or class method, or an unusual signature all go the
+            // general way, which is `GetProperty`'s.
+            Instruction::CallMethod(ref prop, count) => {
+                let Some(Value::Object(class, fields)) = self.stack.last() else {
+                    return false;
+                };
+                if fields.borrow().contains_key(StrKey(prop).view()) {
+                    return false;
+                }
+                let (class, fields) = (Rc::clone(class), Rc::clone(fields));
+                let Some(entry) = self.method_entry_at(Some(*pc - 1), &class, prop) else {
+                    return false;
+                };
+                let Some(sig) = entry.sig.as_ref() else { return false };
+                if entry.kind.is_some()
+                    || sig.params.len() != count + 1
+                    || sig.kwonly != 0
+                    || sig.vararg.is_some()
+                    || sig.kwarg.is_some()
+                    || sig.is_generator
+                    || sig.is_async
+                    || sig.slot_count < count + 1
+                    || self.stack.len() < count + 1
+                {
+                    return false;
+                }
+                self.stack.pop();
+                let mut slots = Vec::with_capacity(sig.slot_count);
+                slots.push(Value::Object(class, fields));
+                let first = self.stack.len() - count;
+                slots.extend(self.stack.drain(first..));
+                slots.resize(sig.slot_count, Value::Nil);
+                // Resume after the `CallDynamic` this call replaces.
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.pc = *pc + 1;
+                }
+                self.frames.push(Frame {
+                    pc: entry.start,
+                    slots,
+                    cells: FastMap::default(),
+                    captured: Vec::new(),
+                    func_name: Some(Rc::clone(&entry.mangled)),
+                    discard_return: false,
+                });
+                *pc = entry.start;
+            }
             // A return that stays inside this run (the caller's frame is above
             // `base_depth`) from a frame that owns no `try` handler -- so no
             // `finally` can intercept it -- and is not a constructor's.
@@ -3221,6 +3270,55 @@ impl VM {
                         Instruction::GetProperty(ref prop) => {
                             let obj = self.stack.pop().ok_or("Stack underflow")?;
                             self.push_attribute_at(obj, prop, Some(pc - 1))?;
+                        }
+                        // The fast path took an object's plain method. Here: a
+                        // built-in value's built-in method, called directly with
+                        // the receiver first -- exactly what the `BoundNative`
+                        // that `GetProperty` would build does when called -- and
+                        // otherwise `GetProperty` itself, leaving the following
+                        // `CallDynamic` to make the call.
+                        Instruction::CallMethod(ref prop, count) => {
+                            let direct = match self.stack.last() {
+                                Some(
+                                    Value::List(_)
+                                    | Value::Str(_)
+                                    | Value::Bytes(_)
+                                    | Value::Tuple(_)
+                                    | Value::Set(_)
+                                    | Value::Range(_),
+                                ) => true,
+                                // A key of that name wins over the method, as
+                                // `GetProperty` decides.
+                                Some(Value::Dict(d)) => !d.borrow().contains_key(StrKey(prop).view()),
+                                _ => false,
+                            };
+                            let native = if direct && self.stack.len() > count {
+                                let receiver = self.stack.last().expect("checked above");
+                                if crate::callbacks::method_for(receiver, prop).is_some() {
+                                    None
+                                } else {
+                                    crate::builtins::method_for(receiver, prop).map(|(_, f)| f)
+                                }
+                            } else {
+                                None
+                            };
+                            match native {
+                                Some(function) => {
+                                    let receiver = self.stack.pop().ok_or("Stack underflow")?;
+                                    let first = self.stack.len() - count;
+                                    let mut full = Vec::with_capacity(count + 1);
+                                    full.push(receiver);
+                                    full.extend(self.stack.drain(first..));
+                                    let result = self.call_native(function, full)?;
+                                    self.stack.push(result);
+                                    // The `CallDynamic` this stood in for.
+                                    pc += 1;
+                                }
+                                None => {
+                                    let obj = self.stack.pop().ok_or("Stack underflow")?;
+                                    self.push_attribute_at(obj, prop, Some(pc - 1))?;
+                                }
+                            }
                         }
 
                         Instruction::Import(ref name) => {

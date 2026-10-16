@@ -2204,6 +2204,19 @@ pub fn compile_expr(
                 spans.push(current_span.clone());
                 return;
             }
+            // `obj.name(args)`, positionally: `CallMethod` stands in for the
+            // attribute read and may make the call itself (see the instruction).
+            // `super.m(..)` resolves differently and keeps its own path.
+            if let Expr::PropertyAccess { obj, property } = &**callee {
+                if !matches!(**obj, Expr::Super) && !spreads && kw_map.is_none() && keywords.is_empty() {
+                    compile_expr(obj, program, spans, current_span, scope, pending);
+                    program.push(Instruction::CallMethod(property.clone(), arguments.len()));
+                    spans.push(current_span.clone());
+                    program.push(Instruction::CallDynamic(how, None));
+                    spans.push(current_span.clone());
+                    return;
+                }
+            }
             compile_expr(callee, program, spans, current_span, scope, pending);
             program.push(Instruction::CallDynamic(how, keyword_names(keywords)));
             spans.push(current_span.clone());
