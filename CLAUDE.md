@@ -1619,21 +1619,72 @@ statement and never required; the formatter hugs it left, like a comma.
 
 `bench/` holds `.bl`/`.py` pairs and `bench/run.py`, which checks the two
 outputs agree before timing either (a speedup that changes the answer is a
-bug). [tools/profile.py](john/blaze/tools/profile.py) is a gdb-driven sampling
-profiler for machines where `perf` is unavailable. The rules the speedups
-rest on:
+bug). It prints two ratios: `total`, the whole process, and `work`, with each
+interpreter's start-up subtracted. CPython takes ~15-30 ms to start and Blaze
+~2, so on benchmarks this short `total` flatters Blaze; **quote `work`**.
+
+Measuring, when timings cannot be trusted (a loaded machine, and `perf` here
+is forbidden by `perf_event_paranoid`):
+
+- [tools/icount.py](john/blaze/tools/icount.py) counts machine instructions
+  exactly, by single-stepping under ptrace ([tools/icount.c](john/blaze/tools/icount.c)),
+  so load cannot move the number. `ab` compares two builds; `lines` runs a
+  program at two sizes and attributes the *difference* to source lines, which
+  is an exact profile of the extra work. A million times slower than a real
+  run, so give it small inputs. It counts instructions, not cycles -- a
+  cache miss is invisible to it -- so confirm a win in time too.
+- Time on a busy machine: compare **CPU time** (`os.wait4`'s rusage), not
+  wall time, interleaving the two builds, best of N.
+- [tools/profile.py](john/blaze/tools/profile.py) is a gdb-driven sampling
+  profiler; its `lines` view credits inlined library code to the line of
+  Blaze that called it. Samples land on stalled instructions, so a hot
+  `write<Value>` is often a wait on something earlier, not the write.
+
+Two measured dead ends, so nobody repeats them: pooling `Frame::slots`
+buffers (glibc's per-thread cache already makes that malloc nearly free), and
+boxing `Frame`'s closure fields to shrink it from 112 bytes to 64. Neither
+moved a benchmark.
+
+The rules the speedups rest on:
 
 - **`VM::fast_step` may only shortcut, never define.** It runs the hottest
   instructions (local/global loads and stores, jumps, `+ - * %` and the
   comparisons on two `i64`s, an existing object field, a range `ForIter`)
   before the dispatch closure, and on anything unusual — another type, an
   overflow, a zero divisor, a missing name — returns `false` *before changing
-  anything* so the general arm runs. `tests/cases/fast_paths.bl` sits on each
-  of those edges.
-- **The dispatch loop holds one `Rc` of the code** and refreshes it only when
-  `pc` passes its end. That is sound because code is append-only (imports and
-  REPL entries splice onto the end); rewriting an instruction in place would
-  break it.
+  anything* (`pc` included) so the general arm runs. `tests/cases/fast_paths.bl`
+  sits on each of those edges.
+- **The fast loop is `VM::run_fast`, a small function of its own.** Inlined in
+  `run_until` -- 2,000 lines once the dispatch closure is -- its `pc` and
+  countdown were spilled to memory and reloaded on every instruction. It
+  returns only for an instruction the general dispatch needs, the end of the
+  code, or the periodic checks (every 1024 instructions: collection and the
+  sandbox's limits). Each trip out costs a call, so an instruction that is
+  common in hot loops belongs in `fast_step` even when its fast path is
+  trivial (`Pop`, `Dup`).
+- **Fused instructions** (`LocalConstOp`, `LocalConstBranch`, `ForLocal`,
+  `LocalProperty`, `CallGlobal`, ...) each stand for a short run of ordinary
+  instructions and **replace only the first**. On the operands they expect
+  they do the whole run and skip past it; otherwise they are exactly the
+  instruction they replaced (`Instruction::unfused`), and the untouched
+  originals after them run as written. So no jump target moves, the spans stay
+  parallel, and a jump into the middle of a run lands on correct code.
+  `compiler::fuse` makes them after the peephole pass. Two traps, both hit:
+  an **import rewrites global names** in a module's code, so a fused
+  instruction naming a global must be rewritten too (`CallGlobal` is, back to
+  `LoadModuleGlobal`) or a module's call reaches the importer's function of the
+  same name; and **a `RefCell` borrow held across a fallback** makes the
+  fallback's own borrow fail -- `ForLocal` once did that and sent every list
+  loop down the slow path, correctly but 20% slower, which no golden test can
+  see. Arithmetic goes through `IntOp::apply`, the one definition the fused and
+  plain fast paths share.
+- **Plain values skip the destructor.** `instructions::overwrite` and
+  `discard` drop nil, bools, and numbers by forgetting them, since the
+  out-of-line drop of a `Value` is a call and a match on every variant.
+- **The dispatch loop holds one `Rc` of the code**, as a slice, and refreshes
+  it only when `pc` passes its end. That is sound because code is append-only
+  (imports and REPL entries splice onto the end); rewriting an instruction in
+  place would break it.
 - **Class-derived caches** — `method_cache`, `mro_cache`, `instance_templates`
   — are cleared together by `invalidate_class_caches`, which runs whenever a
   class is bound or rebound, and on every import and REPL entry. A new cache
