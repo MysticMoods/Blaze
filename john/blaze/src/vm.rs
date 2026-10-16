@@ -1945,16 +1945,23 @@ impl VM {
                                 Instruction::BitAnd => x & y,
                                 Instruction::BitOr => x | y,
                                 Instruction::BitXor => x ^ y,
+                                // CPython's rules: a negative count is a
+                                // ValueError; one too large to represent shifts
+                                // anything right to 0 or -1, and only 0 left.
                                 shift_op => {
-                                    use num_traits::ToPrimitive;
-                                    let shift = y.to_u32().ok_or_else(|| {
-                                        "Shift amount must be a non-negative integer that fits in 32 bits"
-                                            .to_string()
-                                    })?;
-                                    if matches!(shift_op, Instruction::Shl) {
-                                        x << shift
-                                    } else {
-                                        x >> shift
+                                    use num_traits::{Signed, ToPrimitive, Zero};
+                                    if y.is_negative() {
+                                        return Err("ValueError: negative shift count".to_string());
+                                    }
+                                    let left = matches!(shift_op, Instruction::Shl);
+                                    match y.to_u32() {
+                                        Some(shift) if left => x << shift,
+                                        Some(shift) => x >> shift,
+                                        None if left && !x.is_zero() => {
+                                            return Err("OverflowError: shift count too large".to_string())
+                                        }
+                                        None if x.is_negative() => BigInt::from(-1),
+                                        None => BigInt::from(0),
                                     }
                                 }
                             };
