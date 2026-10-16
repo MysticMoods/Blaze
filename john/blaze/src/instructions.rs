@@ -2068,6 +2068,12 @@ pub enum Instruction {
     ForLocal(u16, usize, u16),
     /// `LoadLocal(slot); GetProperty(name)` -- `self.x`.
     LocalProperty(u16, String),
+    /// `LoadGlobal(name); CallDynamic(Fixed(count), None)` -- calling a
+    /// top-level function. The one fused instruction `unfused` does not
+    /// rewrite: the general arm treats it as `LoadGlobal` directly, which saves
+    /// copying the name on every call to a builtin. An import rewrites it back
+    /// to the module's own slot, as it does `LoadGlobal`.
+    CallGlobal(String, usize),
 }
 
 /// An arithmetic or comparison instruction that a fused instruction carries,
@@ -2090,6 +2096,32 @@ pub enum IntOp {
     GreaterEq,
     Eq,
     NotEq,
+}
+
+impl Value {
+    /// Whether dropping this frees nothing: nil, a bool, an integer, a float.
+    #[inline(always)]
+    pub fn is_plain(&self) -> bool {
+        matches!(self, Value::Nil | Value::Int(_) | Value::Float(_) | Value::Bool(_))
+    }
+}
+
+/// `*slot = value`, skipping the destructor -- an out-of-line call through a
+/// match on every variant -- when the old value owns nothing, which in a hot
+/// loop is nearly always. Forgetting a plain value is exactly dropping it.
+#[inline(always)]
+pub fn overwrite(slot: &mut Value, value: Value) {
+    discard(std::mem::replace(slot, value));
+}
+
+/// Drop `value`, without the destructor call when it owns nothing.
+#[inline(always)]
+pub fn discard(value: Value) {
+    if value.is_plain() {
+        std::mem::forget(value);
+    } else {
+        drop(value);
+    }
 }
 
 impl IntOp {

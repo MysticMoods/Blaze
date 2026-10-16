@@ -498,6 +498,9 @@ pub fn fuse(code: &mut [Instruction]) {
         let fused = match &code[k..] {
             [I::LoadLocal(a), I::ForIter(target), I::StoreLocal(v), ..] => I::ForLocal(*a, *target, *v),
             [I::LoadLocal(a), I::GetProperty(name), ..] => I::LocalProperty(*a, name.clone()),
+            [I::LoadGlobal(name), I::CallDynamic(Args::Fixed(count), None), ..] => {
+                I::CallGlobal(name.clone(), *count)
+            }
             [I::LoadLocal(a), I::Push(Value::Int(c)), op, I::JumpIfFalse(target), ..]
                 if IntOp::of(op).is_some_and(IntOp::is_comparison) =>
             {

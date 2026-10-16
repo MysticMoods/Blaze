@@ -1,0 +1,12 @@
+# Imported by modules.bl, which defines functions of the same names. A call
+# to a sibling here must reach this module's own function, never the
+# importer's -- including when the call is compiled as one fused instruction.
+def helper() {
+    return "module helper"
+}
+def twice(x) {
+    return x * 2
+}
+def run() {
+    return [helper(), twice(4)]
+}

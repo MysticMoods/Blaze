@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use crate::fxhash::FastMap;
 use crate::compiler::MethodKind;
+use crate::compiler::FunctionSignature;
 use crate::instructions::{format_value, Args, Instruction, IntOp, IterState, Key, MatchOp, MethodEntry, StrKey, Value};
 use num_bigint::BigInt;
 use crate::compiler::CompiledProgram;
@@ -34,6 +35,16 @@ pub struct Frame {
     /// Set for constructor calls: `init`'s own return value is thrown away so
     /// that the freshly built object, already beneath it, is the result.
     pub discard_return: bool,
+}
+
+/// Why `VM::run_fast` handed back.
+enum Fast<'c> {
+    /// This instruction needs the general dispatch.
+    Slow(&'c Instruction),
+    /// Past the end of the code this run holds.
+    End,
+    /// The periodic checks are due.
+    Checks,
 }
 
 /// One attribute instruction's inline cache: the class it last saw, and what
@@ -1166,6 +1177,62 @@ impl VM {
         Ok(())
     }
 
+    /// Enter a plain function's frame -- `count` positional arguments on the
+    /// stack, exactly as many as it has parameters (one fewer with a bound
+    /// `receiver`, which takes the first slot), and no defaults, `*args`,
+    /// `**kwargs`, keyword-only parameters, generator, or coroutine. `callee`
+    /// is how many values sit above the arguments (the function itself, for a
+    /// `CallDynamic`) and are dropped; `resume` is where the caller carries on,
+    /// and `pc` jumps to the function's start. `false`, having changed
+    /// nothing, for anything else: the general
+    /// `CallDynamic` arm decides that, and this must agree with it exactly.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn enter_plain(
+        &mut self,
+        name: Rc<str>,
+        start: usize,
+        sig: &FunctionSignature,
+        captured: Vec<Rc<RefCell<Value>>>,
+        receiver: Option<Value>,
+        count: usize,
+        callee: usize,
+        resume: usize,
+        pc: &mut usize,
+    ) -> bool {
+        let params = count + usize::from(receiver.is_some());
+        if sig.params.len() != params
+            || sig.kwonly != 0
+            || sig.vararg.is_some()
+            || sig.kwarg.is_some()
+            || sig.is_generator
+            || sig.is_async
+            || sig.slot_count < params
+            || self.stack.len() < count + callee
+        {
+            return false;
+        }
+        self.stack.truncate(self.stack.len() - callee);
+        let mut slots = Vec::with_capacity(sig.slot_count);
+        slots.extend(receiver);
+        let first = self.stack.len() - count;
+        slots.extend(self.stack.drain(first..));
+        slots.resize(sig.slot_count, Value::Nil);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.pc = resume;
+        }
+        self.frames.push(Frame {
+            pc: start,
+            slots,
+            cells: FastMap::default(),
+            captured,
+            func_name: Some(name),
+            discard_return: false,
+        });
+        *pc = start;
+        true
+    }
+
     /// Run `instruction` if it is one of the hot, simple cases, and say whether
     /// it was. Anything else — an operand of another type, an overflow, an
     /// empty stack — answers `false` *before changing anything*, and the full
@@ -1200,36 +1267,37 @@ impl VM {
                     }
                     _ => return false,
                 };
-                let params = count + usize::from(receiver.is_some());
-                if sig.params.len() != params
-                    || sig.kwonly != 0
-                    || sig.vararg.is_some()
-                    || sig.kwarg.is_some()
-                    || sig.is_generator
-                    || sig.is_async
-                    || sig.slot_count < params
-                    || self.stack.len() < count + 1
-                {
+                let resume = *pc;
+                return self.enter_plain(name, start, &sig, captured, receiver, count, 1, resume, pc);
+            }
+            // `f(args)` for a global `f` -- the `LoadGlobal` it replaced, and
+            // the `CallDynamic` after it, at once: a plain function is entered
+            // without its value ever reaching the stack. Anything else bound to
+            // the name (a builtin, a class) is pushed, exactly as `LoadGlobal`
+            // pushes it, and the `CallDynamic` that follows makes the call.
+            Instruction::CallGlobal(ref name, count) => {
+                let Some(value) = self.globals.get(name.as_str()) else {
                     return false;
+                };
+                let (fname, start, sig, captured) = match value {
+                    Value::Function(f) => (Rc::clone(&f.name), f.start, Rc::clone(&f.sig), Vec::new()),
+                    Value::Closure(c) => {
+                        let f = &c.function;
+                        (Rc::clone(&f.name), f.start, Rc::clone(&f.sig), c.captured.clone())
+                    }
+                    other => {
+                        let other = other.clone();
+                        self.stack.push(other);
+                        return true;
+                    }
+                };
+                // Resume after the `CallDynamic` this call replaces.
+                let resume = *pc + 1;
+                if !self.enter_plain(fname, start, &sig, captured, None, count, 0, resume, pc) {
+                    let value = self.globals.get(name.as_str()).expect("found above").clone();
+                    self.stack.push(value);
                 }
-                self.stack.pop();
-                let mut slots = Vec::with_capacity(sig.slot_count);
-                slots.extend(receiver);
-                let first = self.stack.len() - count;
-                slots.extend(self.stack.drain(first..));
-                slots.resize(sig.slot_count, Value::Nil);
-                if let Some(frame) = self.frames.last_mut() {
-                    frame.pc = *pc;
-                }
-                self.frames.push(Frame {
-                    pc: start,
-                    slots,
-                    cells: FastMap::default(),
-                    captured,
-                    func_name: Some(name),
-                    discard_return: false,
-                });
-                *pc = start;
+                return true;
             }
             // `obj.method(args)` on an object whose class has a plain method:
             // straight into the method's frame, receiver first, skipping the
@@ -1312,10 +1380,37 @@ impl VM {
                 let Some(value) = self.stack.pop() else {
                     return false;
                 };
-                *target = value;
+                crate::instructions::overwrite(target, value);
             }
             Instruction::Push(ref value) => self.stack.push(value.clone()),
             Instruction::Jump(target) => *pc = target,
+            Instruction::Pop => {
+                if let Some(value) = self.stack.pop() {
+                    crate::instructions::discard(value);
+                }
+            }
+            Instruction::Dup => {
+                let Some(top) = self.stack.last() else {
+                    return false;
+                };
+                let top = top.clone();
+                self.stack.push(top);
+            }
+            // A comprehension's append, to the list it is building. Anything
+            // else -- or a list already borrowed -- is the general arm's.
+            Instruction::AppendTo => {
+                let n = self.stack.len();
+                if n < 2 {
+                    return false;
+                }
+                if !matches!(&self.stack[n - 2], Value::List(list) if list.try_borrow_mut().is_ok()) {
+                    return false;
+                }
+                let item = self.stack.pop().expect("checked above");
+                if let Some(Value::List(list)) = self.stack.pop() {
+                    list.borrow_mut().push(item);
+                }
+            }
             // A bound name; an unbound one may still be a function, or an error.
             Instruction::LoadGlobal(ref name) => {
                 let Some(value) = self.globals.get(name) else {
@@ -1370,6 +1465,7 @@ impl VM {
                 if is_truthy(&value) == matches!(instruction, Instruction::JumpIfTrue(_)) {
                     *pc = target;
                 }
+                crate::instructions::discard(value);
             }
             Instruction::Add
             | Instruction::Sub
@@ -1399,9 +1495,11 @@ impl VM {
                 let Some(result) = IntOp::of(instruction).and_then(|op| op.apply(*a, *b)) else {
                     return false;
                 };
-                // Two `Int`s: nothing to drop.
-                self.stack.truncate(n - 1);
-                self.stack[n - 2] = result;
+                // Two `Int`s: nothing to drop, so the destructor is skipped.
+                if let Some(top) = self.stack.pop() {
+                    std::mem::forget(top);
+                }
+                std::mem::forget(std::mem::replace(&mut self.stack[n - 2], result));
             }
             // The fused runs (see `Instruction::LocalConstOp`). Each checks
             // everything before changing anything, so a `false` leaves the
@@ -1429,7 +1527,7 @@ impl VM {
                 let Some(target) = frame.slots.get_mut(store as usize) else {
                     return false;
                 };
-                *target = result;
+                crate::instructions::overwrite(target, result);
                 *pc += 3;
             }
             Instruction::LocalConstBranch(slot, value, op, target) => {
@@ -1467,12 +1565,22 @@ impl VM {
                 let Some(Value::Iterator(state)) = frame.slots.get(iterator as usize) else {
                     return false;
                 };
-                let Some(next) = fast_next(state) else {
-                    return false;
+                // A range, the commonest loop, steps as a bare integer. Its
+                // borrow ends with this block: `fast_next` borrows again, and
+                // a borrow still held would make every list loop fall back.
+                let ranged = match state.try_borrow_mut().as_deref_mut() {
+                    Ok(IterState::Indexed { source: Value::Range(range), index }) => {
+                        Some(range_next(range, index).map(Value::Int))
+                    }
+                    _ => None,
+                };
+                let next = match ranged.or_else(|| fast_next(state)) {
+                    Some(next) => next,
+                    None => return false,
                 };
                 match next {
                     Some(value) => {
-                        frame.slots[variable as usize] = value;
+                        crate::instructions::overwrite(&mut frame.slots[variable as usize], value);
                         *pc += 2;
                     }
                     None => *pc = target,
@@ -1497,12 +1605,47 @@ impl VM {
                 let Some(result) = op.apply(*a, value) else {
                     return false;
                 };
-                *self.stack.last_mut().expect("checked above") = result;
+                // The old top was an `Int`: nothing to drop.
+                std::mem::forget(std::mem::replace(self.stack.last_mut().expect("checked above"), result));
                 *pc += 1;
             }
             _ => return false,
         }
         true
+    }
+
+    /// Run instructions through `fast_step` until one of them needs the general
+    /// dispatch (returned, `pc` still at it), the code ends, or `countdown`
+    /// says the periodic checks are due -- before the instruction it would have
+    /// counted, so each batch is exactly 1024. Kept out of `run_until` on
+    /// purpose: in a function that size, the loop's own counters were spilled
+    /// to memory and reloaded on every instruction.
+    #[inline(never)]
+    fn run_fast<'c>(
+        &mut self,
+        ops: &'c [Instruction],
+        pc: &mut usize,
+        countdown: &mut u32,
+        base_depth: usize,
+    ) -> Fast<'c> {
+        let (mut at, mut left) = (*pc, *countdown);
+        let next = loop {
+            let Some(instruction) = ops.get(at) else {
+                break Fast::End;
+            };
+            if left == 0 {
+                break Fast::Checks;
+            }
+            left -= 1;
+            at += 1;
+            if !self.fast_step(instruction, &mut at, base_depth) {
+                at -= 1;
+                break Fast::Slow(instruction);
+            }
+        };
+        *pc = at;
+        *countdown = left;
+        next
     }
 
     /// The dispatch loop, running until the frame stack shrinks back to
@@ -1522,64 +1665,89 @@ impl VM {
         let isolate = Rc::clone(&self.isolate);
         let _entered = crate::instructions::enter_isolate(&isolate);
 
-        let mut step_count: u64 = 0;
+        // Instructions left before the periodic checks below.
+        let mut countdown: u32 = 1024;
+        // `throw()`/`close()` resume a generator into a raise: `resume_with`
+        // sets `throwing` immediately before calling this, and the first
+        // instruction consumes it, so it is read once here rather than from
+        // memory before every instruction.
+        let mut throw_pending = self.throwing.is_some();
 
         while self.frames.len() > base_depth {
             let mut pc = self.frames.last().unwrap().pc;
-            // Held across instructions rather than cloned per instruction. Code is
-            // only ever *appended* (an import splices its module on the end), so
-            // an older handle is still right for every index it has; reaching
-            // past its end is the one sign it may be stale.
-            let mut code = Rc::clone(&self.instructions);
+            // Held across instructions rather than cloned per instruction, and
+            // as a plain slice, so its length stays in a register. Code is only
+            // ever *appended* (an import splices its module on the end), so an
+            // older handle is still right for every index it has; reaching past
+            // its end is the one sign it may be stale, and then the frame
+            // carries on with a fresh one rather than finishing.
+            let code = Rc::clone(&self.instructions);
+            let ops: &[Instruction] = &code;
+            let mut finished = true;
 
             loop {
-                if pc >= code.len() {
-                    if code.len() == self.instructions.len() {
+                // The commonest instructions, on the operands they almost always
+                // see, run in `run_fast` -- a small function of their own, so
+                // that `pc` and the countdown stay in registers rather than
+                // being spilled by this one's size -- until one needs the
+                // general dispatch below.
+                let next = if throw_pending {
+                    match ops.get(pc) {
+                        Some(instruction) => Fast::Slow(instruction),
+                        None => Fast::End,
+                    }
+                } else {
+                    self.run_fast(ops, &mut pc, &mut countdown, base_depth)
+                };
+                let instruction = match next {
+                    Fast::Slow(instruction) => instruction,
+                    Fast::End => {
+                        if ops.len() != self.instructions.len() {
+                            if let Some(frame) = self.frames.last_mut() {
+                                frame.pc = pc;
+                            }
+                            finished = false;
+                        }
                         break;
                     }
-                    code = Rc::clone(&self.instructions);
-                    continue;
-                }
-                step_count += 1;
-                // Collection is driven by how much has been allocated, not by how
-                // many instructions have run. A loop that allocates nothing never
-                // pays for a collection; the step counter only paces the cheap
-                // length check.
-                if step_count.is_multiple_of(1024) {
-                    let live = self.heap_size();
-                    if live >= self.next_gc {
-                        self.gc_collect();
-                        let remaining = self.heap_size();
-                        // Grow the threshold with the surviving set, so programs
-                        // with a large live heap do not collect continuously.
-                        self.next_gc = remaining.saturating_mul(2).max(GC_MIN_THRESHOLD);
-                    }
-                    // The sandbox's limits, on the same cadence. A violation
-                    // aborts: see `aborting`.
-                    let depth = self.frames.len();
-                    let exceeded = isolate.sandbox.exceeded(1024, depth, |collect| {
-                        if collect {
+                    // Collection is driven by how much has been allocated, not
+                    // by how many instructions have run. A loop that allocates
+                    // nothing never pays for a collection; the countdown only
+                    // paces the cheap length check.
+                    Fast::Checks => {
+                        countdown = 1024;
+                        let live = self.heap_size();
+                        if live >= self.next_gc {
                             self.gc_collect();
+                            let remaining = self.heap_size();
+                            // Grow the threshold with the surviving set, so
+                            // programs with a large live heap do not collect
+                            // continuously.
+                            self.next_gc = remaining.saturating_mul(2).max(GC_MIN_THRESHOLD);
                         }
-                        self.heap_size()
-                    });
-                    if let Some(reason) = exceeded {
-                        if let Some(frame) = self.frames.last_mut() {
-                            frame.pc = pc;
+                        // The sandbox's limits, on the same cadence. A violation
+                        // aborts: see `aborting`.
+                        let depth = self.frames.len();
+                        let exceeded = isolate.sandbox.exceeded(1024, depth, |collect| {
+                            if collect {
+                                self.gc_collect();
+                            }
+                            self.heap_size()
+                        });
+                        if let Some(reason) = exceeded {
+                            if let Some(frame) = self.frames.last_mut() {
+                                frame.pc = pc;
+                            }
+                            self.aborting = Some(reason.clone());
+                            return Err(if base_depth == 0 { self.traceback(&reason) } else { reason });
                         }
-                        self.aborting = Some(reason.clone());
-                        return Err(if base_depth == 0 { self.traceback(&reason) } else { reason });
+                        continue;
                     }
-                }
-
-                let instruction = &code[pc];
+                };
                 pc += 1;
-                // The commonest instructions, on the operands they almost always
-                // see, without entering the dispatch closure below — whose call,
-                // register saves, and stack probe cost more than the work.
-                if self.throwing.is_none() && self.fast_step(instruction, &mut pc, base_depth) {
-                    continue;
-                }
+                // The closure below takes `throwing`, and nothing in this run
+                // sets it again (a resume runs its own, nested, loop).
+                throw_pending = false;
                 // A fused instruction whose fast path did not apply is the
                 // instruction it replaced.
                 let unfused;
@@ -2228,7 +2396,10 @@ impl VM {
                                 self.invalidate_class_caches();
                             }
                         }
-                        Instruction::LoadGlobal(ref name) => {
+                        // A fused call whose fast path did not apply is the
+                        // `LoadGlobal` it replaced (`unfused` leaves it, to
+                        // spare copying the name).
+                        Instruction::LoadGlobal(ref name) | Instruction::CallGlobal(ref name, _) => {
                             if let Some(val) = self.globals.get(name) {
                                 self.stack.push(val.clone());
                             } else if self.functions.contains_key(name) {
@@ -3530,7 +3701,9 @@ impl VM {
             }
             // Module-level bindings live directly in `self.globals`, so there is
             // nothing to snapshot when the outermost frame finishes.
-            self.frames.pop();
+            if finished {
+                self.frames.pop();
+            }
         }
         Ok(())
     }
@@ -3799,7 +3972,7 @@ impl VM {
         let rewritten: Vec<Instruction> = spliced.instructions.iter().map(|instruction| {
             use Instruction::*;
             match instruction {
-                LoadGlobal(n) if owned.contains(n) => LoadModuleGlobal(slot_for(n)),
+                LoadGlobal(n) | CallGlobal(n, _) if owned.contains(n) => LoadModuleGlobal(slot_for(n)),
                 StoreGlobal(n) if owned.contains(n) => StoreModuleGlobal(slot_for(n)),
                 DeclareGlobal(n) if owned.contains(n) => DeclareGlobal(qualify(n)),
                 Instantiate(c, argc, kw) if owned.contains(c) => {
@@ -6897,19 +7070,7 @@ fn fast_next(state: &RefCell<IterState>) -> Option<Option<Value>> {
         return None;
     };
     match source {
-        Value::Range(range) => {
-            let (start, stop, step) = (range.0, range.1, range.2);
-            let value = start as i128 + *index as i128 * step as i128;
-            let inside = match step.cmp(&0) {
-                std::cmp::Ordering::Greater => value < stop as i128,
-                std::cmp::Ordering::Less => value > stop as i128,
-                std::cmp::Ordering::Equal => false,
-            };
-            if inside {
-                *index += 1;
-            }
-            Some(inside.then_some(Value::Int(value as i64)))
-        }
+        Value::Range(range) => Some(range_next(range, index).map(Value::Int)),
         Value::List(items) => {
             let items = items.try_borrow().ok()?;
             let item = items.get(*index).cloned();
@@ -6920,6 +7081,22 @@ fn fast_next(state: &RefCell<IterState>) -> Option<Option<Value>> {
         }
         _ => None,
     }
+}
+
+/// The next value of a range at `index`, advancing it; `None` at the end.
+#[inline(always)]
+fn range_next(range: &(i64, i64, i64), index: &mut usize) -> Option<i64> {
+    let (start, stop, step) = *range;
+    let value = start as i128 + *index as i128 * step as i128;
+    let inside = match step.cmp(&0) {
+        std::cmp::Ordering::Greater => value < stop as i128,
+        std::cmp::Ordering::Less => value > stop as i128,
+        std::cmp::Ordering::Equal => false,
+    };
+    if inside {
+        *index += 1;
+    }
+    inside.then_some(value as i64)
 }
 
 pub(crate) fn int_mod(x: i64, y: i64) -> Result<Option<i64>, String> {

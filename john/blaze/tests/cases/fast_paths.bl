@@ -217,3 +217,49 @@ def fused() {
     return i
 }
 print(fused())
+
+# A call to a global, `f(args)`, is one fused instruction. It enters a plain
+# function directly and must hand everything else to the ordinary call.
+def plain(a, b) { return a - b }
+class Point0 {
+    def plain(self, a, b) { return a - b }
+}
+picked0 = []
+def defaulted(a, b=10) { return a + b }
+def spread(*xs) { return len(xs) }
+def counting(n) {
+    for i in range(n) { yield i }
+}
+def make_adder(k) {
+    def add(x) { return x + k }
+    return add
+}
+adder = make_adder(100)
+loose = getattr(Point0(), "plain")
+if len(picked0) > 0 { unbound = plain }
+class Point {
+    def init(self, x) { self.x = x }
+}
+def first() { return "first" }
+def second() { return "second" }
+def calls() {
+    print(plain(9, 4), defaulted(1), defaulted(1, 2), spread(1, 2, 3))
+    print(list(counting(3)), adder(1), Point(7).x, len([1, 2]), abs(-3))
+    print(plain(b=1, a=5), str(12), max(3, 9))
+    # Both mistakes are deliberate, and hidden from the checker: `loose` is
+    # `plain` under another name, and `unbound` is assigned only on a branch
+    # that never runs.
+    try { loose(1) } catch e { print("arity:", e.kind) }
+    try { unbound(1) } catch e { print("missing:", e.kind) }
+    total = 0
+    for i in range(4) { total = total + plain(i, 1) }
+    print(total)
+}
+calls()
+# Rebinding a global function: every later call sees the new one.
+picked = []
+for i in range(3) {
+    picked.append(first())
+    if i == 0 { first = second }
+}
+print(picked)

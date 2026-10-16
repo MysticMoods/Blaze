@@ -8,3 +8,4 @@ true true
 false
 caught ZeroDivisionError true
 import raised KeyError
+["module helper", 8] importer helper 12
