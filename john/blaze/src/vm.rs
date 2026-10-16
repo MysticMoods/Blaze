@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use crate::fxhash::FastMap;
 use crate::compiler::MethodKind;
-use crate::instructions::{format_value, Args, Instruction, IterState, Key, MatchOp, MethodEntry, StrKey, Value};
+use crate::instructions::{format_value, Args, Instruction, IntOp, IterState, Key, MatchOp, MethodEntry, StrKey, Value};
 use num_bigint::BigInt;
 use crate::compiler::CompiledProgram;
 use std::cell::RefCell;
@@ -1324,6 +1324,21 @@ impl VM {
                 let value = value.clone();
                 self.stack.push(value);
             }
+            // Rebinding a name that exists, with no class on either side -- a
+            // class binding invalidates the class caches, which the general arm
+            // does.
+            Instruction::StoreGlobal(ref name) => {
+                if matches!(self.stack.last(), None | Some(Value::Class(..))) {
+                    return false;
+                }
+                let Some(slot) = self.globals.get_mut(name.as_str()) else {
+                    return false;
+                };
+                if matches!(slot, Value::Class(..)) {
+                    return false;
+                }
+                *slot = self.stack.pop().expect("checked above");
+            }
             // A field that exists. A missing one may be a method or a property.
             Instruction::GetProperty(ref prop) => {
                 let Some(Value::Object(_, fields)) = self.stack.last() else {
@@ -1334,35 +1349,17 @@ impl VM {
                 };
                 *self.stack.last_mut().expect("checked above") = value;
             }
-            // Stepping a range, by the same arithmetic as `advance_iterator`.
+            // Stepping a range or a list; see `fast_next`.
             Instruction::ForIter(target) => {
                 let Some(Value::Iterator(state)) = self.stack.last() else {
                     return false;
                 };
-                let next = {
-                    let Ok(mut st) = state.try_borrow_mut() else {
-                        return false;
-                    };
-                    let IterState::Indexed { source: Value::Range(range), index } =
-                        &mut *st
-                    else {
-                        return false;
-                    };
-                    let (start, stop, step) = (&range.0, &range.1, &range.2);
-                    let value = *start as i128 + *index as i128 * *step as i128;
-                    let inside = match (*step).cmp(&0) {
-                        std::cmp::Ordering::Greater => value < *stop as i128,
-                        std::cmp::Ordering::Less => value > *stop as i128,
-                        std::cmp::Ordering::Equal => false,
-                    };
-                    if inside {
-                        *index += 1;
-                    }
-                    inside.then_some(value as i64)
+                let Some(next) = fast_next(state) else {
+                    return false;
                 };
                 self.stack.pop();
                 match next {
-                    Some(value) => self.stack.push(Value::Int(value)),
+                    Some(value) => self.stack.push(value),
                     None => *pc = target,
                 }
             }
@@ -1378,6 +1375,12 @@ impl VM {
             | Instruction::Sub
             | Instruction::Mul
             | Instruction::Mod
+            | Instruction::FloorDiv
+            | Instruction::BitAnd
+            | Instruction::BitOr
+            | Instruction::BitXor
+            | Instruction::Shl
+            | Instruction::Shr
             | Instruction::Lt
             | Instruction::Gt
             | Instruction::LessEq
@@ -1391,31 +1394,111 @@ impl VM {
                 let (Value::Int(a), Value::Int(b)) = (&self.stack[n - 2], &self.stack[n - 1]) else {
                     return false;
                 };
-                let (a, b) = (*a, *b);
-                let result = match instruction {
-                    Instruction::Add => a.checked_add(b).map(Value::Int),
-                    Instruction::Sub => a.checked_sub(b).map(Value::Int),
-                    Instruction::Mul => a.checked_mul(b).map(Value::Int),
-                    // Zero and overflow both go to the general arm, which raises
-                    // or promotes.
-                    Instruction::Mod => match int_mod(a, b) {
-                        Ok(Some(r)) => Some(Value::Int(r)),
-                        _ => None,
-                    },
-                    Instruction::Lt => Some(Value::Bool(a < b)),
-                    Instruction::Gt => Some(Value::Bool(a > b)),
-                    Instruction::LessEq => Some(Value::Bool(a <= b)),
-                    Instruction::GreaterEq => Some(Value::Bool(a >= b)),
-                    Instruction::Eq => Some(Value::Bool(a == b)),
-                    Instruction::NotEq => Some(Value::Bool(a != b)),
-                    _ => None,
-                };
-                let Some(result) = result else {
+                // Zero, overflow, and a shift that may not fit all go to the
+                // general arm, which raises or promotes.
+                let Some(result) = IntOp::of(instruction).and_then(|op| op.apply(*a, *b)) else {
                     return false;
                 };
                 // Two `Int`s: nothing to drop.
                 self.stack.truncate(n - 1);
                 self.stack[n - 2] = result;
+            }
+            // The fused runs (see `Instruction::LocalConstOp`). Each checks
+            // everything before changing anything, so a `false` leaves the
+            // instruction it replaced to run as written.
+            Instruction::LocalConstOp(slot, value, op) => {
+                let Some(Value::Int(a)) = self.frames.last().and_then(|f| f.slots.get(slot as usize)) else {
+                    return false;
+                };
+                let Some(result) = op.apply(*a, value) else {
+                    return false;
+                };
+                self.stack.push(result);
+                *pc += 2;
+            }
+            Instruction::LocalConstOpStore(slot, value, op, store) => {
+                let Some(frame) = self.frames.last_mut() else {
+                    return false;
+                };
+                let Some(Value::Int(a)) = frame.slots.get(slot as usize) else {
+                    return false;
+                };
+                let Some(result) = op.apply(*a, value) else {
+                    return false;
+                };
+                let Some(target) = frame.slots.get_mut(store as usize) else {
+                    return false;
+                };
+                *target = result;
+                *pc += 3;
+            }
+            Instruction::LocalConstBranch(slot, value, op, target) => {
+                let Some(Value::Int(a)) = self.frames.last().and_then(|f| f.slots.get(slot as usize)) else {
+                    return false;
+                };
+                if op.compare(*a, value) {
+                    *pc += 3;
+                } else {
+                    *pc = target;
+                }
+            }
+            Instruction::LocalLocalOp(a, b, op) => {
+                let Some(frame) = self.frames.last() else {
+                    return false;
+                };
+                let (Some(Value::Int(a)), Some(Value::Int(b))) =
+                    (frame.slots.get(a as usize), frame.slots.get(b as usize))
+                else {
+                    return false;
+                };
+                let Some(result) = op.apply(*a, *b) else {
+                    return false;
+                };
+                self.stack.push(result);
+                *pc += 2;
+            }
+            Instruction::ForLocal(iterator, target, variable) => {
+                let Some(frame) = self.frames.last_mut() else {
+                    return false;
+                };
+                if variable as usize >= frame.slots.len() {
+                    return false;
+                }
+                let Some(Value::Iterator(state)) = frame.slots.get(iterator as usize) else {
+                    return false;
+                };
+                let Some(next) = fast_next(state) else {
+                    return false;
+                };
+                match next {
+                    Some(value) => {
+                        frame.slots[variable as usize] = value;
+                        *pc += 2;
+                    }
+                    None => *pc = target,
+                }
+            }
+            Instruction::LocalProperty(slot, ref name) => {
+                let Some(Value::Object(_, fields)) =
+                    self.frames.last().and_then(|f| f.slots.get(slot as usize))
+                else {
+                    return false;
+                };
+                let Some(value) = fields.borrow().get(StrKey(name).view()).cloned() else {
+                    return false;
+                };
+                self.stack.push(value);
+                *pc += 1;
+            }
+            Instruction::ConstOp(value, op) => {
+                let Some(Value::Int(a)) = self.stack.last() else {
+                    return false;
+                };
+                let Some(result) = op.apply(*a, value) else {
+                    return false;
+                };
+                *self.stack.last_mut().expect("checked above") = result;
+                *pc += 1;
             }
             _ => return false,
         }
@@ -1497,6 +1580,16 @@ impl VM {
                 if self.throwing.is_none() && self.fast_step(instruction, &mut pc, base_depth) {
                     continue;
                 }
+                // A fused instruction whose fast path did not apply is the
+                // instruction it replaced.
+                let unfused;
+                let instruction = match instruction.unfused() {
+                    Some(plain) => {
+                        unfused = plain;
+                        &unfused
+                    }
+                    None => instruction,
+                };
                 // Anything a builtin roots during this instruction is released
                 // at its end; see `VM::root`.
                 let roots_mark = self.native_roots.len();
@@ -1524,6 +1617,13 @@ impl VM {
                         return Err(message);
                     }
                     match *instruction {
+                        Instruction::LocalConstOp(..)
+                        | Instruction::LocalConstOpStore(..)
+                        | Instruction::LocalConstBranch(..)
+                        | Instruction::LocalLocalOp(..)
+                        | Instruction::ConstOp(..)
+                        | Instruction::ForLocal(..)
+                        | Instruction::LocalProperty(..) => unreachable!("replaced by `unfused` above"),
                         Instruction::Push(ref val) => {
                             self.stack.push(val.clone());
                         }
@@ -6664,7 +6764,7 @@ fn float_mod(x: f64, y: f64) -> Result<f64, String> {
 }
 
 /// Floor division matching Python: the quotient rounds toward negative infinity.
-fn int_floor_div(x: i64, y: i64) -> Result<Option<i64>, String> {
+pub(crate) fn int_floor_div(x: i64, y: i64) -> Result<Option<i64>, String> {
     if y == 0 {
         return Err("Division by zero".to_string());
     }
@@ -6785,7 +6885,44 @@ fn int_true_div(a: &BigInt, b: &BigInt) -> Result<f64, String> {
     Ok(sign * value)
 }
 
-fn int_mod(x: i64, y: i64) -> Result<Option<i64>, String> {
+/// One step of a range or list iterator, by the same rules as
+/// `advance_iterator`: `Some(Some(v))` is the next value, `Some(None)` the end,
+/// and `None` anything else -- another kind of iterator, or one already borrowed
+/// -- for the general path to decide. A list's length is read every step, so
+/// one that grows or shrinks during the loop behaves as it does there.
+#[inline]
+fn fast_next(state: &RefCell<IterState>) -> Option<Option<Value>> {
+    let mut st = state.try_borrow_mut().ok()?;
+    let IterState::Indexed { source, index } = &mut *st else {
+        return None;
+    };
+    match source {
+        Value::Range(range) => {
+            let (start, stop, step) = (range.0, range.1, range.2);
+            let value = start as i128 + *index as i128 * step as i128;
+            let inside = match step.cmp(&0) {
+                std::cmp::Ordering::Greater => value < stop as i128,
+                std::cmp::Ordering::Less => value > stop as i128,
+                std::cmp::Ordering::Equal => false,
+            };
+            if inside {
+                *index += 1;
+            }
+            Some(inside.then_some(Value::Int(value as i64)))
+        }
+        Value::List(items) => {
+            let items = items.try_borrow().ok()?;
+            let item = items.get(*index).cloned();
+            if item.is_some() {
+                *index += 1;
+            }
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn int_mod(x: i64, y: i64) -> Result<Option<i64>, String> {
     if y == 0 {
         return Err("Modulo by zero".to_string());
     }

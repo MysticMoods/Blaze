@@ -2041,7 +2041,147 @@ pub enum Instruction {
     /// that `CallDynamic`. Otherwise it is exactly `GetProperty(name)`, and
     /// the `CallDynamic` runs as it always did. CPython's LOAD_METHOD idea.
     CallMethod(String, usize),
+
+    // --- Fused instructions -------------------------------------------------
+    //
+    // Each stands for a short run of ordinary instructions and **replaces only
+    // the first of them**; the rest stay where they were. On two integers the
+    // fast path does the whole run and skips past it. On anything else -- a
+    // float, an overflow, a zero divisor, an object with `__add__` -- it is
+    // exactly the instruction it replaced, and the untouched originals after it
+    // run as they always did. So no jump target moves, the spans stay
+    // parallel, and a jump into the middle of a run lands on correct code.
+    // `compiler::fuse` makes them, after every other pass.
+    /// `LoadLocal(slot); Push(Int(value)); <op>`.
+    LocalConstOp(u16, i64, IntOp),
+    /// `LoadLocal(slot); Push(Int(value)); <op>; StoreLocal(store)` -- `i += 1`.
+    LocalConstOpStore(u16, i64, IntOp, u16),
+    /// `LoadLocal(slot); Push(Int(value)); <comparison>; JumpIfFalse(target)`
+    /// -- a loop's test.
+    LocalConstBranch(u16, i64, IntOp, usize),
+    /// `LoadLocal(a); LoadLocal(b); <op>`.
+    LocalLocalOp(u16, u16, IntOp),
+    /// `Push(Int(value)); <op>`, the left operand already on the stack.
+    ConstOp(i64, IntOp),
+    /// `LoadLocal(iterator); ForIter(target); StoreLocal(variable)` -- the
+    /// head of every `for` loop.
+    ForLocal(u16, usize, u16),
+    /// `LoadLocal(slot); GetProperty(name)` -- `self.x`.
+    LocalProperty(u16, String),
 }
+
+/// An arithmetic or comparison instruction that a fused instruction carries,
+/// for its integer fast path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntOp {
+    Add,
+    Sub,
+    Mul,
+    Mod,
+    FloorDiv,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Lt,
+    Gt,
+    LessEq,
+    GreaterEq,
+    Eq,
+    NotEq,
+}
+
+impl IntOp {
+    #[inline(always)]
+    pub fn of(instruction: &Instruction) -> Option<IntOp> {
+        Some(match instruction {
+            Instruction::Add => IntOp::Add,
+            Instruction::Sub => IntOp::Sub,
+            Instruction::Mul => IntOp::Mul,
+            Instruction::Mod => IntOp::Mod,
+            Instruction::FloorDiv => IntOp::FloorDiv,
+            Instruction::BitAnd => IntOp::BitAnd,
+            Instruction::BitOr => IntOp::BitOr,
+            Instruction::BitXor => IntOp::BitXor,
+            Instruction::Shl => IntOp::Shl,
+            Instruction::Shr => IntOp::Shr,
+            Instruction::Lt => IntOp::Lt,
+            Instruction::Gt => IntOp::Gt,
+            Instruction::LessEq => IntOp::LessEq,
+            Instruction::GreaterEq => IntOp::GreaterEq,
+            Instruction::Eq => IntOp::Eq,
+            Instruction::NotEq => IntOp::NotEq,
+            _ => return None,
+        })
+    }
+
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            IntOp::Lt | IntOp::Gt | IntOp::LessEq | IntOp::GreaterEq | IntOp::Eq | IntOp::NotEq
+        )
+    }
+
+    /// The result on two `i64`s, or `None` where the general instruction must
+    /// decide: an overflow (it promotes), a zero divisor (it raises), or a
+    /// shift that may not fit -- the same cases its own integer path declines.
+    #[inline(always)]
+    pub fn apply(self, a: i64, b: i64) -> Option<Value> {
+        Some(match self {
+            IntOp::Add => Value::Int(a.checked_add(b)?),
+            IntOp::Sub => Value::Int(a.checked_sub(b)?),
+            IntOp::Mul => Value::Int(a.checked_mul(b)?),
+            IntOp::Mod => Value::Int(crate::vm::int_mod(a, b).ok()??),
+            IntOp::FloorDiv => Value::Int(crate::vm::int_floor_div(a, b).ok()??),
+            IntOp::BitAnd => Value::Int(a & b),
+            IntOp::BitOr => Value::Int(a | b),
+            IntOp::BitXor => Value::Int(a ^ b),
+            IntOp::Shr if (0..64).contains(&b) => Value::Int(a >> b),
+            IntOp::Shl if (0..63).contains(&b) => {
+                let shifted = a << b;
+                if shifted >> b != a {
+                    return None;
+                }
+                Value::Int(shifted)
+            }
+            IntOp::Shl | IntOp::Shr => return None,
+            _ => Value::Bool(self.compare(a, b)),
+        })
+    }
+
+    /// A comparison's answer; the arithmetic ones are never asked.
+    #[inline(always)]
+    pub fn compare(self, a: i64, b: i64) -> bool {
+        match self {
+            IntOp::Lt => a < b,
+            IntOp::Gt => a > b,
+            IntOp::LessEq => a <= b,
+            IntOp::GreaterEq => a >= b,
+            IntOp::Eq => a == b,
+            IntOp::NotEq => a != b,
+            _ => false,
+        }
+    }
+}
+
+impl Instruction {
+    /// The instruction a fused one replaced, which is what it does whenever its
+    /// fast path does not apply. `None` for an ordinary instruction.
+    pub fn unfused(&self) -> Option<Instruction> {
+        Some(match *self {
+            Instruction::LocalConstOp(slot, ..)
+            | Instruction::LocalConstOpStore(slot, ..)
+            | Instruction::LocalConstBranch(slot, ..)
+            | Instruction::LocalLocalOp(slot, ..)
+            | Instruction::ForLocal(slot, ..)
+            | Instruction::LocalProperty(slot, _) => Instruction::LoadLocal(slot),
+            Instruction::ConstOp(value, _) => Instruction::Push(Value::Int(value)),
+            _ => return None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod key_tests {
     #[test]

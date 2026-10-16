@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use crate::ast::{Expr, Operator, Pattern, Statement, StatementNode, Program};
-use crate::instructions::{Args, Instruction, Key, MatchOp, Value};
+use crate::instructions::{Args, Instruction, IntOp, Key, MatchOp, Value};
 use crate::resolver::FnScope;
 
 /// Where the code being compiled stores its variables.
@@ -475,6 +475,7 @@ pub fn compile_to_bytecode(program: Program, offset: usize) -> CompiledProgram {
     );
 
     optimize_bytecode(&mut instructions, &mut instruction_spans, &mut functions, &mut classes, offset);
+    fuse(&mut instructions);
 
     CompiledProgram {
         instructions,
@@ -483,6 +484,40 @@ pub fn compile_to_bytecode(program: Program, offset: usize) -> CompiledProgram {
         function_params,
         classes,
         method_kinds,
+    }
+}
+
+/// Replace the first instruction of each common run with a fused instruction
+/// standing for the whole run (see `Instruction::LocalConstOp`). Only the first
+/// is replaced, so nothing moves: every index, jump target, and span is as the
+/// peephole pass left it, which is why this runs after it. Where runs overlap,
+/// each start is fused on its own, and either reading is correct.
+pub fn fuse(code: &mut [Instruction]) {
+    use Instruction as I;
+    for k in 0..code.len() {
+        let fused = match &code[k..] {
+            [I::LoadLocal(a), I::ForIter(target), I::StoreLocal(v), ..] => I::ForLocal(*a, *target, *v),
+            [I::LoadLocal(a), I::GetProperty(name), ..] => I::LocalProperty(*a, name.clone()),
+            [I::LoadLocal(a), I::Push(Value::Int(c)), op, I::JumpIfFalse(target), ..]
+                if IntOp::of(op).is_some_and(IntOp::is_comparison) =>
+            {
+                I::LocalConstBranch(*a, *c, IntOp::of(op).expect("checked"), *target)
+            }
+            [I::LoadLocal(a), I::Push(Value::Int(c)), op, I::StoreLocal(d), ..] if IntOp::of(op).is_some() => {
+                I::LocalConstOpStore(*a, *c, IntOp::of(op).expect("checked"), *d)
+            }
+            [I::LoadLocal(a), I::Push(Value::Int(c)), op, ..] if IntOp::of(op).is_some() => {
+                I::LocalConstOp(*a, *c, IntOp::of(op).expect("checked"))
+            }
+            [I::LoadLocal(a), I::LoadLocal(b), op, ..] if IntOp::of(op).is_some() => {
+                I::LocalLocalOp(*a, *b, IntOp::of(op).expect("checked"))
+            }
+            [I::Push(Value::Int(c)), op, ..] if IntOp::of(op).is_some() => {
+                I::ConstOp(*c, IntOp::of(op).expect("checked"))
+            }
+            _ => continue,
+        };
+        code[k] = fused;
     }
 }
 

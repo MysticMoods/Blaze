@@ -150,3 +150,70 @@ try { "a".zfill("x") } catch e { print(e.kind) }
 # Reached through getattr, so the checker cannot see the deliberate typo.
 unknown = getattr(Tool, "make")()
 try { unknown.nope(1) } catch e { print(e.kind) }
+
+# Fused instructions: one stands for a short run of instructions on locals,
+# and must be exactly that run whenever its operands are not two plain
+# integers. Inside a function, because only locals fuse.
+class Meters {
+    def init(self, n) { self.n = n }
+    def __add__(self, k) { return Meters(self.n + k) }
+    def __lt__(self, k) { return self.n < k }
+    def __str__(self) { return f"{self.n}m" }
+}
+class Crate {
+    def init(self) { self.w = 2 }
+    @property
+    def area(self) { return self.w * 3 }
+    def grow(self) { return self.w + 1 }
+}
+def fused() {
+    top = 9223372036854775807
+    print(top + 1, top * 2, top - -1)
+    top += 1
+    print(top)
+    f = 2.5
+    print(f + 1, f * 2, f % 2, f < 3, f // 2)
+    m = Meters(4)
+    print(m + 1, m < 5, m < 3)
+    flag = true
+    print(flag + 1, flag == 1, flag < 2)
+    s = "ab"
+    print(s * 2, s == "ab")
+    n = 7
+    print(n // 2, -n // 2, n & 3, n | 8, n ^ 1, n << 2, n >> 1, n << 62, 1 << 70, -n >> 1)
+    zero = 0
+    try { print(n % zero) } catch e { print("mod:", e.kind) }
+    try { print(n // zero) } catch e { print("floordiv:", e.kind) }
+    try { print(n % 0) } catch e { print("modconst:", e.kind) }
+    try { print(n << -1) } catch e { print("shift:", e.kind) }
+    print(n >> 100000000000, -n >> 100000000000, 0 << 100000000000)
+    try { print(n << 100000000000) } catch e { print("bigshift:", e.kind) }
+    a = 3
+    b = 4
+    print(a + b, a - b, a * b, a < b, a == b, a % b, b // a)
+    # A loop whose test changes type part-way: an int, then a float.
+    i = 0
+    while i < 3 {
+        print("while", i)
+        i = i + 1.5
+    }
+    # A list that grows and shrinks while a loop walks it.
+    xs = [1, 2, 3]
+    for x in xs {
+        if x == 2 { xs.append(9) }
+        if x == 3 { xs.pop(0) }
+        print("walk", x)
+    }
+    for c in "hé!" { print("char", c) }
+    for k in {"p": 1, "q": 2} { print("key", k) }
+    for t in (5, 6) { print("tuple", t) }
+    for j in range(2) { for j2 in range(j, 3) { print("nest", j, j2) } }
+    box = Crate()
+    print(box.w, box.area, box.grow())
+    # Blaze reads a dict's key as an attribute -- deliberately, unlike
+    # Python -- so the fused `local.name` must hand a dict over to it.
+    d = {"w": 1}
+    print("dict:", d.w)
+    return i
+}
+print(fused())
