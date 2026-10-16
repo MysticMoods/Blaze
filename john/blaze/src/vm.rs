@@ -235,7 +235,7 @@ impl VM {
             }
 
             // Lazy: the values are computed on access, never stored.
-            Ok(Value::Range(start, end, step))
+            Ok(Value::Range(Rc::new((start, end, step))))
         }));
 
         // `print` and `str` are `NativeVm` builtins in callbacks.rs, since running
@@ -316,8 +316,8 @@ impl VM {
                 Value::List(l) => Ok(Value::Int(l.borrow().len() as i64)),
                 Value::Tuple(t) => Ok(Value::Int(t.len() as i64)),
                 Value::Set(set) => Ok(Value::Int(set.borrow().len() as i64)),
-                Value::Range(a, b, c) => {
-                    Ok(Value::Int(crate::instructions::range_len(*a, *b, *c) as i64))
+                Value::Range(r) => {
+                    Ok(Value::Int(crate::instructions::range_len(r.0, r.1, r.2) as i64))
                 }
                 Value::Dict(d) => Ok(Value::Int(d.borrow().len() as i64)),
                 other => Err(format!("len() called on invalid type: {:?}", other)),
@@ -730,7 +730,7 @@ impl VM {
             _ => None,
         };
         let mut positional = match values {
-            Value::Tuple(items) => items,
+            Value::Tuple(items) => items.to_vec(),
             other => vec![other],
         }
         .into_iter();
@@ -976,11 +976,11 @@ impl VM {
             if let Some((method, implementation)) =
                 crate::builtins::method_for(&obj, prop)
             {
-                self.stack.push(Value::BoundNative(
-                    Rc::new(obj),
+                self.stack.push(Value::BoundNative(Rc::new((
+                    obj,
                     method,
                     implementation,
-                ));
+                ))));
                 return Ok(());
             }
             // The generic helpers are still ordinary globals.
@@ -991,11 +991,11 @@ impl VM {
                 };
                 match found.cloned() {
                     Some(Value::NativeFunction(f)) => {
-                        self.stack.push(Value::BoundNative(
-                            Rc::new(obj),
+                        self.stack.push(Value::BoundNative(Rc::new((
+                            obj,
                             method,
                             f,
-                        ));
+                        ))));
                     }
                     // `sorted`, `min`, and `max` take a
                     // callback, so they arrive as this shape.
@@ -1144,7 +1144,7 @@ impl VM {
                 let sample = match kind {
                     "str" => Value::Str(crate::text::Text::from(String::new())),
                     "list" => Value::new_list(Vec::new()),
-                    "tuple" => Value::Tuple(Vec::new()),
+                    "tuple" => Value::Tuple(Rc::from(Vec::new())),
                     "set" => Value::new_set(Vec::new())?,
                     _ => Value::new_dict(crate::instructions::FieldMap::default()),
                 };
@@ -1223,11 +1223,12 @@ impl VM {
                     let Ok(mut st) = state.try_borrow_mut() else {
                         return false;
                     };
-                    let IterState::Indexed { source: Value::Range(start, stop, step), index } =
+                    let IterState::Indexed { source: Value::Range(range), index } =
                         &mut *st
                     else {
                         return false;
                     };
+                    let (start, stop, step) = (&range.0, &range.1, &range.2);
                     let value = *start as i128 + *index as i128 * *step as i128;
                     let inside = match (*step).cmp(&0) {
                         std::cmp::Ordering::Greater => value < *stop as i128,
@@ -1441,9 +1442,9 @@ impl VM {
                                     Value::new_list(out)
                                 }
                                 (Value::Tuple(x), Value::Tuple(y)) => {
-                                    let mut out = x.clone();
+                                    let mut out = x.to_vec();
                                     out.extend(y.iter().cloned());
-                                    Value::Tuple(out)
+                                    Value::Tuple(out.into())
                                 }
                                 _ => numeric_binop(a, b, "+",
                                     |x, y| Ok(x.checked_add(y)),
@@ -1728,7 +1729,8 @@ impl VM {
                                 },
                                 // Solved arithmetically: membership in a range
                                 // must not depend on its length.
-                                (Value::Int(n), Value::Range(start, stop, step)) => {
+                                (Value::Int(n), Value::Range(range)) => {
+                                    let (start, stop, step) = (&range.0, &range.1, &range.2);
                                     let offset = n - start;
                                     let in_bounds = if *step > 0 {
                                         n >= start && n < stop
@@ -2161,8 +2163,8 @@ impl VM {
                                 Value::List(l) => l.borrow().len() as i64,
                                 Value::Tuple(t) => t.len() as i64,
                                 Value::Set(ref set) => set.borrow().len() as i64,
-                                Value::Range(a, b, c) => {
-                                    crate::instructions::range_len(a, b, c) as i64
+                                Value::Range(r) => {
+                                    crate::instructions::range_len(r.0, r.1, r.2) as i64
                                 }
                                 Value::Dict(d) => d.borrow().len() as i64,
                                 _ => return Err(format!("Len called on invalid type: {:?}", val)),
@@ -2334,7 +2336,9 @@ impl VM {
                                     let result = (def.func)(self, bound)?;
                                     self.stack.push(result);
                                 }
-                                Value::BoundNative(receiver, _, func) => {
+                                Value::BoundNative(bound) => {
+                                    let (receiver, _, func) = &*bound;
+                                    let func = *func;
                                     if let Some(names) = kw {
                                         return Err(format!(
                                             "Builtin methods do not accept keyword arguments (got '{}')",
@@ -2488,7 +2492,7 @@ impl VM {
                                 tuple.push(self.stack.pop().ok_or("Stack underflow")?);
                             }
                             tuple.reverse();
-                            self.stack.push(Value::Tuple(tuple));
+                            self.stack.push(Value::Tuple((tuple).into()));
                         }
                         Instruction::MakeSet(count) => {
                             // Restore source order *before* deduplicating, so the
@@ -2652,7 +2656,8 @@ impl VM {
                                         return Err(index_error(&index_val, "Tuple"));
                                     }
                                 }
-                                Value::Range(start, stop, step) => {
+                                Value::Range(range) => {
+                                    let (start, stop, step) = *range;
                                     if let Value::Int(idx) = index_val {
                                         let len = crate::instructions::range_len(start, stop, step);
                                         let item = resolve_index(idx, len, "Range")?;
@@ -2981,7 +2986,8 @@ impl VM {
                                         .collect();
                                     self.stack.push(Value::Tuple(picked));
                                 }
-                                Value::Range(rstart, rstop, rstep) => {
+                                Value::Range(range) => {
+                                    let (rstart, rstop, rstep) = *range;
                                     let len = crate::instructions::range_len(rstart, rstop, rstep);
                                     let picked = slice_indices(start, end, step, len)?
                                         .into_iter()
@@ -3066,9 +3072,9 @@ impl VM {
                             let (kind, payload) = match reason {
                                 // Fallen into from the end of the `try`.
                                 Value::Nil => return Ok(()),
-                                Value::Tuple(mut parts) if parts.len() == 2 => {
-                                    let payload = parts.pop().unwrap_or(Value::Nil);
-                                    match parts.pop() {
+                                Value::Tuple(parts) if parts.len() == 2 => {
+                                    let payload = parts[1].clone();
+                                    match parts.first().cloned() {
                                         Some(Value::Int(kind)) => (kind, payload),
                                         _ => return Err("Corrupt finally state".to_string()),
                                     }
@@ -4102,7 +4108,7 @@ impl VM {
                 })))
             }
             Value::Tuple(items) if items.iter().any(|i| matches!(i, Value::Object(..) | Value::Tuple(_))) => {
-                Ok(Key::Tuple(items.into_iter().map(|i| self.key_of(i)).collect::<Result<_, _>>()?))
+                Ok(Key::Tuple(items.iter().cloned().map(|i| self.key_of(i)).collect::<Result<_, _>>()?))
             }
             other => Key::from_owned(other),
         }
@@ -4170,12 +4176,12 @@ impl VM {
                     }
                 }
                 Value::Tuple(items) => {
-                    for child in items {
+                    for child in items.iter() {
                         mark(child, seen);
                     }
                 }
 
-                Value::BoundNative(receiver, _, _) => mark(receiver, seen),
+                Value::BoundNative(bound) => mark(&bound.0, seen),
                 // A bound receiver is a root: `xs.sort` holds the list alive.
                 Value::NativeVm(_, Some(receiver)) => mark(receiver, seen),
                 // A live `for` holds its sequence only through here, so an
@@ -5060,7 +5066,8 @@ impl VM {
                 // A range's next element is arithmetic, and the general path
                 // below would compute its whole length (a 128-bit division)
                 // on every step to compare against.
-                IterState::Indexed { source: Value::Range(start, stop, step), index } => {
+                IterState::Indexed { source: Value::Range(range), index } => {
+                    let (start, stop, step) = (&range.0, &range.1, &range.2);
                     let value = *start as i128 + *index as i128 * *step as i128;
                     let inside = match (*step).cmp(&0) {
                         std::cmp::Ordering::Greater => value < *stop as i128,
@@ -5133,10 +5140,10 @@ impl VM {
             }
             Step::Enumerate(source, at) => match self.next_of(&source)? {
                 None => Ok(None),
-                Some(v) => Ok(Some(Value::Tuple(vec![Value::Int(at), v]))),
+                Some(v) => Ok(Some(Value::Tuple((vec![Value::Int(at), v]).into()))),
             },
             Step::Zip(sources) => match self.next_row(&sources)? {
-                Some(row) => Ok(Some(Value::Tuple(row))),
+                Some(row) => Ok(Some(Value::Tuple((row).into()))),
                 None => Ok(None),
             },
             Step::Ask(obj) => match self.call_dunder_value(&obj, "__next__", Vec::new()) {
@@ -5236,7 +5243,7 @@ impl VM {
             Value::Tuple(t) => t.len(),
             Value::Str(s) => s.chars().count(),
             Value::Bytes(b) => b.len(),
-            Value::Range(a, b, c) => crate::instructions::range_len(*a, *b, *c),
+            Value::Range(r) => crate::instructions::range_len(r.0, r.1, r.2),
             Value::Object(..) => match self.call_dunder_value(source, "__len__", Vec::new())? {
                 Value::Int(n) if n >= 0 => n as usize,
                 other => {
@@ -5267,7 +5274,8 @@ impl VM {
             ),
             // O(1) arithmetic, which is what keeps a huge range from ever being
             // materialized.
-            Value::Range(a, b, c) => {
+            Value::Range(r) => {
+                let (a, b, c) = (&r.0, &r.1, &r.2);
                 if at >= crate::instructions::range_len(*a, *b, *c) {
                     return Err("range index out of range".to_string());
                 }
@@ -5365,9 +5373,10 @@ impl VM {
         }
         match callee {
             Value::NativeFunction(f) => self.call_native(*f, args),
-            Value::BoundNative(receiver, _, f) => {
+            Value::BoundNative(bound) => {
+                let (receiver, _, f) = &**bound;
                 let mut full = Vec::with_capacity(args.len() + 1);
-                full.push((**receiver).clone());
+                full.push(receiver.clone());
                 full.extend(args);
                 self.call_native(*f, full)
             }
@@ -5513,7 +5522,7 @@ pub(crate) fn resolve_index(idx: i64, len: usize, kind: &str) -> Result<usize, S
 pub(crate) fn sequence_items(v: &Value) -> Option<Vec<Value>> {
     match v {
         Value::List(l) => Some(l.borrow().clone()),
-        Value::Tuple(t) => Some(t.clone()),
+        Value::Tuple(t) => Some(t.clone().to_vec()),
         // Sorted, so iterating a set is reproducible. Python's order is an
         // implementation detail; a language with golden tests cannot afford one.
         Value::Set(set) => {
@@ -5521,7 +5530,7 @@ pub(crate) fn sequence_items(v: &Value) -> Option<Vec<Value>> {
             keys.sort();
             Some(keys.iter().map(Key::to_value).collect())
         }
-        Value::Range(a, b, c) => Some(Value::range_to_vec(*a, *b, *c)),
+        Value::Range(r) => Some(Value::range_to_vec(r.0, r.1, r.2)),
         // A string iterates as its characters, as in Python. This belongs here
         // rather than at each call site: `list`, `set`, and slice assignment each
         // carried their own copy of it, which is why `sorted("banana")` and
@@ -5600,7 +5609,7 @@ fn repeat_sequence(sequence: &Value, count: &Value) -> Option<Result<Value, Stri
             for _ in 0..n {
                 out.extend(items.iter().cloned());
             }
-            Value::Tuple(out)
+            Value::Tuple((out).into())
         }
         _ => unreachable!("length matched only the three sequence types"),
     }))
@@ -5934,7 +5943,7 @@ pub(crate) fn compare_values(a: &Value, b: &Value, op: &str) -> Result<std::cmp:
     // order by a computed value, since a builtin cannot take `key=`.
     let pair = match (a, b) {
         (Value::List(x), Value::List(y)) => Some((x.borrow().clone(), y.borrow().clone())),
-        (Value::Tuple(x), Value::Tuple(y)) => Some((x.clone(), y.clone())),
+        (Value::Tuple(x), Value::Tuple(y)) => Some((x.to_vec(), y.to_vec())),
         _ => None,
     };
     if let Some((left, right)) = pair {
@@ -6365,7 +6374,7 @@ fn is_identical(a: &Value, b: &Value) -> bool {
         // `==` called `([1], 2) is ([1], 2)` true although the two lists inside
         // are different objects — and `[1] is [1]` is false.
         (Value::Tuple(x), Value::Tuple(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| is_identical(a, b))
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| is_identical(a, b))
         }
         (Value::Nil, Value::Nil) => true,
         // Two values of different types are never identical, which is what keeps
@@ -7087,7 +7096,7 @@ mod tests {
         let mut vm = VM::new(&program);
         let before = crate::instructions::with_isolate(|i| i.lists.borrow().len());
         let iter = vm
-            .make_iterator(Value::Range(0, 10_000_000, 1))
+            .make_iterator(Value::Range(Rc::new((0, 10_000_000, 1))))
             .expect("a range is iterable");
         assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(0)));
         assert_eq!(vm.next_of(&iter).unwrap(), Some(Value::Int(1)));

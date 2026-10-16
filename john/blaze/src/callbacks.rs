@@ -71,7 +71,8 @@ fn iterators_of(vm: &mut VM, packed: Value, who: &str) -> Result<Vec<Value>, Str
         return Err(format!("{}() expected its arguments as a tuple", who));
     };
     items
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|v| {
             vm.make_iterator(v)
                 .map_err(|e| format!("{}() requires iterables: {}", who, e))
@@ -235,7 +236,7 @@ fn extremum(vm: &mut VM, args: Vec<Value>, want_max: bool, who: &str) -> Result<
     // compared against each other. `max([1, 2])` is 2 and `max(1, 2)` is also 2,
     // and `max([1, 2], [3])` compares the two *lists*.
     let more = match &args[1] {
-        Value::Tuple(rest) => rest.clone(),
+        Value::Tuple(rest) => rest.to_vec(),
         _ => Vec::new(),
     };
     let items = if more.is_empty() {
@@ -539,8 +540,8 @@ pub static TUPLE: NativeVmDef = NativeVmDef {
     name: "tuple",
     params: &["iterable"],
     func: |vm, args| match optional(&args[0]) {
-        None => Ok(Value::Tuple(Vec::new())),
-        Some(v) => Ok(Value::Tuple(items_of(vm, v, "tuple")?)),
+        None => Ok(Value::Tuple(Rc::from(Vec::new()))),
+        Some(v) => Ok(Value::Tuple((items_of(vm, v, "tuple")?).into())),
     },
 };
 
@@ -582,7 +583,7 @@ pub static DICT: NativeVmDef = NativeVmDef {
                         Err(message)
                     };
                     let pair = match &item {
-                        Value::Tuple(items) => items.clone(),
+                        Value::Tuple(items) => items.to_vec(),
                         Value::List(items) => items.borrow().clone(),
                         other => {
                             let message = format!(
@@ -709,12 +710,12 @@ fn add_any(vm: &mut VM, a: Value, b: Value) -> Result<Value, String> {
             Ok(Value::new_list(out))
         }
         (Value::Tuple(x), Value::Tuple(y)) => {
-            let mut out = x.clone();
+            let mut out = x.to_vec();
             out.extend(y.iter().cloned());
-            Ok(Value::Tuple(out))
+            Ok(Value::Tuple(out.into()))
         }
         _ => {
-            let pair = Value::Tuple(vec![a, b]);
+            let pair = Value::Tuple((vec![a, b]).into());
             (SUM.func)(vm, vec![pair, Value::Nil]).map_err(|_| {
                 let message = "unsupported operand types for + in sum()".to_string();
                 vm.pending_error = Some(crate::vm::typed_error("TypeError", &message));
@@ -783,7 +784,7 @@ pub static PRINT: NativeVmDef = NativeVmDef {
             return Err("print() expected its arguments as a tuple".to_string());
         };
         let mut parts = Vec::with_capacity(items.len());
-        for v in &items {
+        for v in items.iter() {
             parts.push(vm.render(v, false)?);
         }
         // Through the sandbox's sink: standard output, unless a host
@@ -888,7 +889,7 @@ fn is_instance_named(vm: &VM, value: &Value, name: &str) -> bool {
 fn classinfo_names(vm: &VM, info: &Value, who: &str) -> Result<Vec<String>, String> {
     let infos = match info {
         Value::Tuple(items) => items.clone(),
-        other => vec![other.clone()],
+        other => (vec![other.clone()]).into(),
     };
     infos
         .iter()
@@ -934,7 +935,7 @@ pub static DICT_MERGE: NativeVmDef = NativeVmDef {
             return Err("dict#merge expects its parts".into());
         };
         let mut out = crate::instructions::FieldMap::default();
-        for part in parts {
+        for part in parts.iter() {
             match part {
                 Value::Dict(d) => {
                     for (k, v) in d.borrow().iter() {
@@ -1016,7 +1017,7 @@ pub static DIVMOD: NativeVmDef = NativeVmDef {
     func: |_, args| {
         let quotient = crate::vm::floor_div_values(args[0].clone(), args[1].clone())?;
         let remainder = crate::vm::mod_values(args[0].clone(), args[1].clone())?;
-        Ok(Value::Tuple(vec![quotient, remainder]))
+        Ok(Value::Tuple((vec![quotient, remainder]).into()))
     },
 };
 

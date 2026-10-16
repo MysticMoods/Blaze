@@ -862,14 +862,14 @@ fn load_math() -> Value {
         Value::NativeFunction(|args| {
             let x = num(&args, 0, "frexp")?;
             if x == 0.0 || !x.is_finite() {
-                return Ok(Value::Tuple(vec![Value::Float(x), Value::Int(0)]));
+                return Ok(Value::Tuple((vec![Value::Float(x), Value::Int(0)]).into()));
             }
             let exp = x.abs().log2().floor() as i32 + 1;
             let mantissa = x / (2f64).powi(exp);
-            Ok(Value::Tuple(vec![
+            Ok(Value::Tuple((vec![
                 Value::Float(mantissa),
                 Value::Int(exp as i64),
-            ]))
+            ]).into()))
         }),
     );
     dict.insert(
@@ -877,10 +877,10 @@ fn load_math() -> Value {
         Value::NativeFunction(|args| {
             let x = num(&args, 0, "modf")?;
             // Fractional part first, matching Python's ordering.
-            Ok(Value::Tuple(vec![
+            Ok(Value::Tuple((vec![
                 Value::Float(x.fract()),
                 Value::Float(x.trunc()),
-            ]))
+            ]).into()))
         }),
     );
     dict.insert(

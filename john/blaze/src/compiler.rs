@@ -254,7 +254,7 @@ pub fn const_value(expr: &Expr) -> Option<Value> {
             .iter()
             .map(const_value)
             .collect::<Option<Vec<_>>>()
-            .map(Value::Tuple),
+            .map(|items| Value::Tuple(items.into())),
         _ => fold_expr(expr),
     }
 }

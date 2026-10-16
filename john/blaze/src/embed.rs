@@ -540,7 +540,8 @@ fn to_host(value: &Inner, seen: &mut Vec<usize>) -> Result<Value, Error> {
             Value::List(out)
         }
         Inner::Tuple(items) => Value::Tuple(items.iter().map(|v| to_host(v, seen)).collect::<Result<_, _>>()?),
-        Inner::Range(start, stop, step) => {
+        Inner::Range(range) => {
+            let (start, stop, step) = (&range.0, &range.1, &range.2);
             let mut out = Vec::new();
             let mut i = *start;
             while (*step > 0 && i < *stop) || (*step < 0 && i > *stop) {

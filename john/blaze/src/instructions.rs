@@ -168,7 +168,8 @@ impl Key {
             Value::Type(name) => Key::Type(name),
             Value::Tuple(items) => Key::Tuple(
                 items
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(Key::from_owned)
                     .collect::<Result<_, _>>()?,
             ),
@@ -679,7 +680,9 @@ pub enum Value {
     /// name aliases it rather than copying, which is what makes in-place
     /// mutation (`xs[0] = 1`, `append`) observable.
     List(Rc<RefCell<Vec<Value>>>),
-    Tuple(Vec<Value>),
+    /// Immutable, so shared: copying a tuple is a reference-count increment,
+    /// where it used to copy every element.
+    Tuple(Rc<[Value]>),
     /// A hashed set, with reference semantics and in-place mutation like
     /// Python's.
     ///
@@ -694,7 +697,9 @@ pub enum Value {
     /// `range` returns this rather than a list, so `for i in range(10000000)`
     /// allocates nothing. Length and indexing are both O(1) arithmetic, which is
     /// all the index-based `for` loop needs.
-    Range(i64, i64, i64),
+    /// `range(start, stop, step)`, behind an `Rc` to keep `Value` small: a
+    /// range is made once per loop, while every value is copied constantly.
+    Range(Rc<(i64, i64, i64)>),
     Dict(Rc<RefCell<FieldMap>>),
     /// The class name is shared, not owned: every load of an object clones
     /// its `Value`, and an owned `String` made that an allocation.
@@ -708,7 +713,9 @@ pub enum Value {
     BoundMethod(Rc<BoundMethodValue>),
     /// A builtin function with its receiver already bound, so `xs.append(1)`
     /// dispatches to the same implementation as `append(xs, 1)`.
-    BoundNative(Rc<Value>, &'static str, fn(Vec<Value>) -> Result<Value, String>),
+    /// A built-in method with its receiver: (receiver, method name, function).
+    /// One `Rc`, which keeps `Value` small; it was three fields inline.
+    BoundNative(Rc<(Value, &'static str, crate::builtins::Native)>),
     /// A function value together with the variables it captured. Captures are
     /// shared cells, so mutation is visible to the enclosing scope and to any
     /// sibling closure over the same variable.
@@ -1027,7 +1034,7 @@ impl NativeVmDef {
             } else {
                 args.split_off(at)
             };
-            args.push(Value::Tuple(tail));
+            args.push(Value::Tuple((tail).into()));
             // Everything else may still be filled by keyword: the parameters
             // ahead of the vararg, and the keyword-only ones behind it.
             args.resize(self.params.len(), Value::Nil);
@@ -1118,7 +1125,7 @@ pub mod finally_reason {
     pub const JUMP: i64 = 2;
 
     pub fn marker(reason: i64, payload: super::Value) -> super::Value {
-        super::Value::Tuple(vec![super::Value::Int(reason), payload])
+        super::Value::Tuple((vec![super::Value::Int(reason), payload]).into())
     }
 }
 
@@ -1436,7 +1443,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
         }
         Value::Tuple(t) => {
             let mut items = Vec::with_capacity(t.len());
-            for i in t {
+            for i in t.iter() {
                 items.push(format_with(i, true, obj)?);
             }
             if items.len() == 1 {
@@ -1464,7 +1471,8 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
         }
         // Shown by its bounds rather than its contents: printing a lazy range
         // should not be what materializes ten million values.
-        Value::Range(start, stop, step) => {
+        Value::Range(range) => {
+            let (start, stop, step) = (&range.0, &range.1, &range.2);
             if *step == 1 {
                 format!("range({}, {})", start, stop)
             } else {
@@ -1519,7 +1527,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
             }
         }
         Value::BoundMethod(b) => format!("<method {}.{}>", b.class, b.method()),
-        Value::BoundNative(_, n, _) => format!("<method {}>", n),
+        Value::BoundNative(b) => format!("<method {}>", b.1),
         Value::Closure(c) => format!("<closure {}>", c.function.name),
         Value::Class(c) => class_repr(&c.name),
         Value::Type(name) => format!("<class '{}'>", name),
@@ -1796,11 +1804,11 @@ impl std::fmt::Debug for Value {
             Value::List(l) => write!(f, "{:?}", l.borrow()),
             Value::Tuple(t) => write!(f, "({:?})", t),
             Value::Set(s) => write!(f, "{{{:?}}}", s),
-            Value::Range(a, b, c) => write!(f, "range({}, {}, {})", a, b, c),
+            Value::Range(r) => write!(f, "range({}, {}, {})", r.0, r.1, r.2),
             Value::Dict(d) => write!(f, "{:?}", d.borrow()),
             Value::Object(n, _) => write!(f, "<object {}>", n),
             Value::BoundMethod(b) => write!(f, "<method {}.{}>", b.class, b.method()),
-            Value::BoundNative(_, n, _) => write!(f, "<method {}>", n),
+            Value::BoundNative(b) => write!(f, "<method {}>", b.1),
             Value::Closure(c) => write!(f, "<closure {}>", c.function.name),
             Value::Class(c) => write!(f, "{}", class_repr(&c.name)),
             Value::Type(name) => write!(f, "<class '{}'>", name),
@@ -2310,17 +2318,17 @@ mod key_tests {
 
     #[test]
     fn tuple_keys_nest_and_compare_elementwise() {
-        let a = key(Value::Tuple(vec![Value::Int(1), Value::Str("x".into())]));
-        let b = key(Value::Tuple(vec![Value::Int(1), Value::Str("x".into())]));
+        let a = key(Value::Tuple((vec![Value::Int(1), Value::Str("x".into())]).into()));
+        let b = key(Value::Tuple((vec![Value::Int(1), Value::Str("x".into())]).into()));
         assert_same_key(a, b);
         // A tuple of an int and one of a float unify, element by element.
         assert_same_key(
-            key(Value::Tuple(vec![Value::Int(1)])),
-            key(Value::Tuple(vec![Value::Float(1.0)])),
+            key(Value::Tuple((vec![Value::Int(1)]).into())),
+            key(Value::Tuple((vec![Value::Float(1.0)]).into())),
         );
         assert_distinct(
-            key(Value::Tuple(vec![Value::Int(1)])),
-            key(Value::Tuple(vec![Value::Int(1), Value::Int(2)])),
+            key(Value::Tuple((vec![Value::Int(1)]).into())),
+            key(Value::Tuple((vec![Value::Int(1), Value::Int(2)]).into())),
         );
     }
 
@@ -2336,7 +2344,7 @@ mod key_tests {
             assert!(Key::of(&v).is_err(), "{:?} must not be hashable", v);
         }
         // ...and so is a tuple that contains one.
-        assert!(Key::of(&Value::Tuple(vec![Value::new_list(vec![])])).is_err());
+        assert!(Key::of(&Value::Tuple((vec![Value::new_list(vec![])]).into())).is_err());
     }
 
     #[test]
@@ -2355,7 +2363,7 @@ mod key_tests {
             key(Value::Int(2)),
             key(Value::Nil),
             key(Value::Float(1.5)),
-            key(Value::Tuple(vec![Value::Int(1)])),
+            key(Value::Tuple((vec![Value::Int(1)]).into())),
             key(Value::Int(-1)),
         ];
         keys.sort();
@@ -2368,7 +2376,7 @@ mod key_tests {
                 key(Value::Float(1.5)),
                 key(Value::Int(2)),
                 key(Value::Str("a".into())),
-                key(Value::Tuple(vec![Value::Int(1)])),
+                key(Value::Tuple((vec![Value::Int(1)]).into())),
             ]
         );
     }

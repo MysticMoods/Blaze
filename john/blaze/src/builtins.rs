@@ -699,23 +699,23 @@ fn partition_at(args: &[Value], name: &str, from_end: bool) -> Result<Value, Str
     }
     let found = if from_end { s.rfind(&sep) } else { s.find(&sep) };
     Ok(Value::Tuple(match found {
-        Some(at) => vec![
+        Some(at) => (vec![
             Value::Str(crate::text::Text::from(s[..at].to_string())),
             Value::Str(crate::text::Text::from(sep.clone())),
             Value::Str(crate::text::Text::from(s[at + sep.len()..].to_string())),
-        ],
+        ]).into(),
         // Python pads on the right for `partition` and on the left for
         // `rpartition`, so the separator always lands in the middle slot.
-        None if from_end => vec![
+        None if from_end => (vec![
             Value::Str(crate::text::Text::from(String::new())),
             Value::Str(crate::text::Text::from(String::new())),
             Value::Str(crate::text::Text::from(s)),
-        ],
-        None => vec![
+        ]).into(),
+        None => (vec![
             Value::Str(crate::text::Text::from(s)),
             Value::Str(crate::text::Text::from(String::new())),
             Value::Str(crate::text::Text::from(String::new())),
-        ],
+        ]).into(),
     }))
 }
 
@@ -1032,7 +1032,7 @@ fn dict_items(args: Vec<Value>) -> Result<Value, String> {
             .map(|k| {
                 let v = borrowed[&k].clone();
                 // A tuple per pair, as Python's `items()` yields.
-                Value::Tuple(vec![k.to_value(), v])
+                Value::Tuple((vec![k.to_value(), v]).into())
             })
             .collect(),
     ))
@@ -1098,7 +1098,7 @@ fn dict_popitem(args: Vec<Value>) -> Result<Value, String> {
         .borrow_mut()
         .pop_last()
         .ok_or_else(|| "popitem(): dictionary is empty".to_string())?;
-    Ok(Value::Tuple(vec![key.to_value(), value]))
+    Ok(Value::Tuple((vec![key.to_value(), value]).into()))
 }
 
 fn dict_fromkeys(args: Vec<Value>) -> Result<Value, String> {
