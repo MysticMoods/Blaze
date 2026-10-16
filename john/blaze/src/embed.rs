@@ -171,7 +171,7 @@ impl Error {
                 // No traceback: classify the message as the VM would.
                 let kind = match crate::vm::error_value(&text) {
                     Inner::Object(_, fields) => match fields.borrow().get(&Key::from("kind")) {
-                        Some(Inner::Str(kind)) => kind.clone(),
+                        Some(Inner::Str(kind)) => kind.to_string(),
                         _ => "RuntimeError".to_string(),
                     },
                     _ => "RuntimeError".to_string(),
@@ -530,7 +530,7 @@ fn to_host(value: &Inner, seen: &mut Vec<usize>) -> Result<Value, Error> {
         Inner::Int(n) => Value::Int(*n),
         Inner::BigInt(n) => Value::BigInt((**n).clone()),
         Inner::Float(f) => Value::Float(*f),
-        Inner::Str(s) => Value::Str(s.clone()),
+        Inner::Str(s) => Value::Str(String::from(s.clone())),
         Inner::Bytes(b) => Value::Bytes(b.to_vec()),
         Inner::List(items) => {
             guard(Rc::as_ptr(items) as usize, seen)?;
@@ -578,7 +578,7 @@ fn to_inner(value: &Value) -> Result<Inner, Error> {
         Value::Int(n) => Inner::Int(*n),
         Value::BigInt(n) => Inner::integer(n.clone()),
         Value::Float(f) => Inner::Float(*f),
-        Value::Str(s) => Inner::Str(s.clone()),
+        Value::Str(s) => Inner::Str(crate::text::Text::from(s.clone())),
         Value::Bytes(b) => Inner::Bytes(Rc::new(b.clone())),
         Value::List(items) => Inner::new_list(items.iter().map(to_inner).collect::<Result<_, _>>()?),
         Value::Tuple(items) => Inner::Tuple(items.iter().map(to_inner).collect::<Result<_, _>>()?),

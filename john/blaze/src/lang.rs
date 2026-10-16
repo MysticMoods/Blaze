@@ -84,7 +84,7 @@ pub fn load() -> Value {
                         "ranges".to_string(),
                         Value::new_list(ranges.iter().map(|r| range_value(source, r)).collect()),
                     ),
-                    Err(why) => fields.insert("error".to_string(), Value::Str(why)),
+                    Err(why) => fields.insert("error".to_string(), Value::Str(crate::text::Text::from(why))),
                 };
                 Ok(dict_from_strings(fields))
             }
@@ -110,7 +110,7 @@ pub fn load() -> Value {
                         fields.insert(
                             "path".to_string(),
                             match &found.file {
-                                Some(file) => Value::Str(file.display().to_string()),
+                                Some(file) => Value::Str(crate::text::Text::from(file.display().to_string())),
                                 None => Value::Nil,
                             },
                         );
@@ -618,8 +618,8 @@ struct Symbol {
 impl Symbol {
     fn to_value(&self, source: &str) -> Value {
         let mut fields = HashMap::new();
-        fields.insert("name".to_string(), Value::Str(self.name.clone()));
-        fields.insert("kind".to_string(), Value::Str(self.kind.to_string()));
+        fields.insert("name".to_string(), Value::Str(crate::text::Text::from(self.name.clone())));
+        fields.insert("kind".to_string(), Value::Str(crate::text::Text::from(self.kind.to_string())));
         fields.insert("range".to_string(), range_value(source, &self.span));
         fields.insert("selectionRange".to_string(), range_value(source, &self.name_span));
         fields.insert(
@@ -741,8 +741,8 @@ impl Diagnostic {
         fields.insert("character".to_string(), Value::Int(character as i64));
         fields.insert("end_line".to_string(), Value::Int(end_line as i64));
         fields.insert("end_character".to_string(), Value::Int(end_character as i64));
-        fields.insert("severity".to_string(), Value::Str(self.severity.to_string()));
-        fields.insert("message".to_string(), Value::Str(self.message.clone()));
+        fields.insert("severity".to_string(), Value::Str(crate::text::Text::from(self.severity.to_string())));
+        fields.insert("message".to_string(), Value::Str(crate::text::Text::from(self.message.clone())));
         dict_from_strings(fields)
     }
 }
@@ -844,10 +844,10 @@ pub struct CompletionItem {
 impl CompletionItem {
     fn to_value(&self) -> Value {
         let mut fields = HashMap::new();
-        fields.insert("label".to_string(), Value::Str(self.label.clone()));
+        fields.insert("label".to_string(), Value::Str(crate::text::Text::from(self.label.clone())));
         fields.insert("kind".to_string(), Value::Int(self.kind as i64));
         if let Some(detail) = &self.detail {
-            fields.insert("detail".to_string(), Value::Str(detail.clone()));
+            fields.insert("detail".to_string(), Value::Str(crate::text::Text::from(detail.clone())));
         }
         dict_from_strings(fields)
     }
@@ -1018,13 +1018,13 @@ fn scan_self_fields(
 
 fn module_exports(module: &str, path: Option<&std::path::Path>) -> Vec<CompletionItem> {
     let mut items = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::new();
 
     if crate::stdlib::NATIVE_MODULES.contains(&module) {
         if let Some(Value::Dict(dict)) = crate::stdlib::load_module(module) {
             for (k, v) in dict.borrow().iter() {
                 if let crate::instructions::Key::Str(name) = k {
-                    if seen.insert(name.clone()) {
+                    if seen.insert(name.to_string()) {
                         let (kind, detail) = match v {
                             Value::NativeFunction(_) | Value::Function(_) | Value::NativeVm(..) => {
                                 (KIND_FUNCTION, Some(format!("{}.{}(...)", module, name)))
@@ -1034,7 +1034,7 @@ fn module_exports(module: &str, path: Option<&std::path::Path>) -> Vec<Completio
                             }
                             _ => (KIND_VARIABLE, Some(format!("{}.{}", module, name))),
                         };
-                        items.push(CompletionItem { label: name.clone(), kind, detail });
+                        items.push(CompletionItem { label: name.to_string(), kind, detail });
                     }
                 }
             }

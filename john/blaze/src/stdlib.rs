@@ -222,12 +222,12 @@ fn load_sys() -> Value {
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .map(Value::Str)
+        .map(|s| Value::Str(s.into()))
         .collect();
     dict.insert("argv".to_string(), Value::new_list(args));
 
-    dict.insert("platform".to_string(), Value::Str(std::env::consts::OS.to_string()));
-    dict.insert("version".to_string(), Value::Str(env!("CARGO_PKG_VERSION").to_string()));
+    dict.insert("platform".to_string(), Value::Str(crate::text::Text::from(std::env::consts::OS.to_string())));
+    dict.insert("version".to_string(), Value::Str(crate::text::Text::from(env!("CARGO_PKG_VERSION").to_string())));
 
     dict.insert("getenv".to_string(), Value::NativeFunction(|args| {
         crate::sandbox::require(crate::sandbox::Capability::Environment, "sys.getenv")?;
@@ -235,7 +235,7 @@ fn load_sys() -> Value {
             return Err("sys.getenv expects (name: string, [default])".to_string());
         };
         match std::env::var(name.as_str()) {
-            Ok(value) => Ok(Value::Str(value)),
+            Ok(value) => Ok(Value::Str(crate::text::Text::from(value))),
             // Absent variables yield the caller's default, or nil.
             Err(_) => Ok(args.get(1).cloned().unwrap_or(Value::Nil)),
         }
@@ -254,14 +254,14 @@ fn load_sys() -> Value {
 
     dict.insert("environ".to_string(), Value::NativeFunction(|_args| {
         crate::sandbox::require(crate::sandbox::Capability::Environment, "sys.environ")?;
-        let vars = std::env::vars().map(|(k, v)| (k, Value::Str(v))).collect();
+        let vars = std::env::vars().map(|(k, v)| (k, Value::Str(crate::text::Text::from(v)))).collect();
         Ok(crate::instructions::dict_from_strings(vars))
     }));
 
     dict.insert("cwd".to_string(), Value::NativeFunction(|_args| {
         crate::sandbox::require(crate::sandbox::Capability::Environment, "sys.cwd")?;
         std::env::current_dir()
-            .map(|p| Value::Str(p.to_string_lossy().into_owned()))
+            .map(|p| Value::Str(crate::text::Text::from(p.to_string_lossy().into_owned())))
             .map_err(|e| e.to_string())
     }));
 
@@ -299,7 +299,7 @@ fn load_sys() -> Value {
         std::io::stdin()
             .read_line(&mut line)
             .map_err(|e| format!("sys.read_line: {}", e))?;
-        Ok(Value::Str(line))
+        Ok(Value::Str(crate::text::Text::from(line)))
     }));
 
     dict.insert("read_bytes".to_string(), Value::NativeFunction(|args| {
@@ -334,7 +334,7 @@ fn load_sys() -> Value {
             for arg in &args {
                 let text = match arg {
                     Value::Str(s) => s.clone(),
-                    Value::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+                    Value::Bytes(b) => crate::text::Text::from(String::from_utf8_lossy(b).into_owned()),
                     other => {
                         return Err(format!(
                             "sys.write expects str or bytes, got {}",
@@ -1243,10 +1243,10 @@ fn load_time() -> Value {
         let total = secs.floor() as i64;
         let (y, m, d) = civil_from_days(total.div_euclid(86_400));
         let rest = total.rem_euclid(86_400);
-        Ok(Value::Str(format!(
+        Ok(Value::Str(crate::text::Text::from(format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
             y, m, d, rest / 3600, rest % 3600 / 60, rest % 60
-        )))
+        ))))
     });
 
     crate::instructions::dict_from_strings(dict)
@@ -1399,7 +1399,7 @@ fn load_fs() -> Value {
     /// Every entry takes a path first, so this is the one place that check lives.
     fn path_arg(args: &[Value], i: usize, name: &str) -> Result<String, String> {
         match args.get(i) {
-            Some(Value::Str(p)) => Ok(p.clone()),
+            Some(Value::Str(p)) => Ok(String::from(p.clone())),
             Some(other) => Err(format!(
                 "fs.{}() argument {} must be a string path, got {}",
                 name,
@@ -1423,7 +1423,7 @@ fn load_fs() -> Value {
         // Reported rather than lossily decoded: a caller asking for text and
         // silently getting replacement characters is worse than an error.
         std::fs::read_to_string(&path)
-            .map(Value::Str)
+            .map(|s| Value::Str(s.into()))
             .map_err(|e| format!("fs.read_file({}): {}", path, e))
     });
 
@@ -1434,7 +1434,7 @@ fn load_fs() -> Value {
         // Line endings stripped, and no trailing empty line — what a caller
         // iterating lines almost always wants.
         Ok(Value::new_list(
-            text.lines().map(|l| Value::Str(l.to_string())).collect(),
+            text.lines().map(|l| Value::Str(crate::text::Text::from(l.to_string()))).collect(),
         ))
     });
 
@@ -1442,7 +1442,7 @@ fn load_fs() -> Value {
         let path = path_arg(&args, 0, "write_file")?;
         let body = match args.get(1) {
             Some(Value::Str(s)) => s.clone(),
-            Some(other) => crate::instructions::format_value(other, false),
+            Some(other) => crate::text::Text::from(crate::instructions::format_value(other, false)),
             None => return Err("fs.write_file() requires text".to_string()),
         };
         std::fs::write(&path, body)
@@ -1455,7 +1455,7 @@ fn load_fs() -> Value {
         let path = path_arg(&args, 0, "append_file")?;
         let body = match args.get(1) {
             Some(Value::Str(s)) => s.clone(),
-            Some(other) => crate::instructions::format_value(other, false),
+            Some(other) => crate::text::Text::from(crate::instructions::format_value(other, false)),
             None => return Err("fs.append_file() requires text".to_string()),
         };
         let mut file = std::fs::OpenOptions::new()
@@ -1505,7 +1505,7 @@ fn load_fs() -> Value {
         // Sorted: a directory's order is filesystem-dependent, and a script
         // whose output changes between machines is not reproducible.
         names.sort();
-        Ok(Value::new_list(names.into_iter().map(Value::Str).collect()))
+        Ok(Value::new_list(names.into_iter().map(|s| Value::Str(s.into())).collect()))
     });
 
     entry!("walk", |args| {
@@ -1532,7 +1532,7 @@ fn load_fs() -> Value {
             }
         }
         found.sort();
-        Ok(Value::new_list(found.into_iter().map(Value::Str).collect()))
+        Ok(Value::new_list(found.into_iter().map(|s| Value::Str(s.into())).collect()))
     });
 
     entry!("mkdir", |args| {
@@ -1595,26 +1595,26 @@ fn load_fs() -> Value {
                 }
             }
         }
-        Ok(Value::Str(out.to_string_lossy().into_owned()))
+        Ok(Value::Str(crate::text::Text::from(out.to_string_lossy().into_owned())))
     });
 
     entry!("basename", |args| {
         let path = path_arg(&args, 0, "basename")?;
         Ok(Value::Str(
-            std::path::Path::new(&path)
+            crate::text::Text::from(std::path::Path::new(&path)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .unwrap_or_default()),
         ))
     });
 
     entry!("dirname", |args| {
         let path = path_arg(&args, 0, "dirname")?;
         Ok(Value::Str(
-            std::path::Path::new(&path)
+            crate::text::Text::from(std::path::Path::new(&path)
                 .parent()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .unwrap_or_default()),
         ))
     });
 
@@ -1623,20 +1623,20 @@ fn load_fs() -> Value {
         // Without the dot, and empty when there is none — `Path::extension`'s
         // convention, not `os.path.splitext`'s ".txt".
         Ok(Value::Str(
-            std::path::Path::new(&path)
+            crate::text::Text::from(std::path::Path::new(&path)
                 .extension()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .unwrap_or_default()),
         ))
     });
 
     entry!("stem", |args| {
         let path = path_arg(&args, 0, "stem")?;
         Ok(Value::Str(
-            std::path::Path::new(&path)
+            crate::text::Text::from(std::path::Path::new(&path)
                 .file_stem()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .unwrap_or_default()),
         ))
     });
 
@@ -1673,7 +1673,7 @@ fn load_fs() -> Value {
                     stack.push(path);
                 }
                 if glob_matches(&pattern.replace('\\', "/"), &trimmed) {
-                    found.push(Value::Str(trimmed));
+                    found.push(Value::Str(crate::text::Text::from(trimmed)));
                 }
             }
         }
@@ -1708,7 +1708,7 @@ fn load_fs() -> Value {
     });
 
     entry!("temp_dir", |_args| {
-        Ok(Value::Str(std::env::temp_dir().to_string_lossy().into_owned()))
+        Ok(Value::Str(crate::text::Text::from(std::env::temp_dir().to_string_lossy().into_owned())))
     });
 
     // A path in the temp directory that does not exist yet. It is not created,
@@ -1717,13 +1717,13 @@ fn load_fs() -> Value {
     entry!("temp_path", |args| {
         let suffix = match args.first() {
             Some(Value::Str(s)) => s.clone(),
-            _ => String::new(),
+            _ => crate::text::Text::from(String::new()),
         };
         let mut bytes = [0u8; 8];
         rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
         let name = format!("blaze_{}{}", hex_encode(&bytes), suffix);
         Ok(Value::Str(
-            std::env::temp_dir().join(name).to_string_lossy().into_owned(),
+            crate::text::Text::from(std::env::temp_dir().join(name).to_string_lossy().into_owned()),
         ))
     });
 
@@ -1775,7 +1775,7 @@ fn load_fs() -> Value {
         // Lexical only, like `os.path.abspath`: it does not resolve symlinks and
         // does not require the path to exist.
         std::path::absolute(&path)
-            .map(|p| Value::Str(p.to_string_lossy().into_owned()))
+            .map(|p| Value::Str(crate::text::Text::from(p.to_string_lossy().into_owned())))
             .map_err(|e| format!("fs.absolute({}): {}", path, e))
     });
 
@@ -1798,7 +1798,7 @@ fn value_to_json(v: &Value) -> serde_json::Value {
         Value::BigInt(n) => serde_json::from_str::<serde_json::Value>(&n.to_string())
             .unwrap_or_else(|_| serde_json::Value::String(n.to_string())),
         Value::Float(f) => serde_json::Number::from_f64(*f).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null),
-        Value::Str(s) => serde_json::Value::String(s.clone()),
+        Value::Str(s) => serde_json::Value::String(String::from(s.clone())),
         Value::Bool(b) => serde_json::Value::Bool(*b),
         Value::List(l) => {
             let arr = l.borrow().iter().map(value_to_json).collect();
@@ -1876,7 +1876,7 @@ fn json_to_value(jv: &serde_json::Value) -> Value {
                 Value::Int(0)
             }
         }
-        serde_json::Value::String(s) => Value::Str(s.clone()),
+        serde_json::Value::String(s) => Value::Str(crate::text::Text::from(s.clone())),
         serde_json::Value::Array(arr) => {
             let v = arr.iter().map(json_to_value).collect();
             Value::new_list(v)
@@ -1906,7 +1906,7 @@ fn load_json() -> Value {
     dict.insert("stringify".to_string(), Value::NativeFunction(|args| {
         if let Some(val) = args.first() {
             let jv = value_to_json(val);
-            Ok(Value::Str(jv.to_string()))
+            Ok(Value::Str(crate::text::Text::from(jv.to_string())))
         } else {
             Err("json.stringify expects an argument".to_string())
         }
@@ -1919,7 +1919,7 @@ fn load_json() -> Value {
         let value = args.first().ok_or("json.dumps expects an argument")?;
         let mut out = String::new();
         write_python_json(&value_to_json(value), &mut out);
-        Ok(Value::Str(out))
+        Ok(Value::Str(crate::text::Text::from(out)))
     }));
     crate::instructions::dict_from_strings(dict)
 }
@@ -2034,7 +2034,7 @@ fn load_tkinter() -> Value {
             let txt = TEXT_INPUTS.with(|inputs| {
                 inputs.borrow()[*id as usize].text()
             });
-            Ok(Value::Str(txt))
+            Ok(Value::Str(txt.into()))
         } else {
             Err("tkinter.get_text expects (input_id)".to_string())
         }
@@ -2092,7 +2092,7 @@ fn load_net() -> Value {
             match ureq::get(url).call() {
                 Ok(resp) => {
                     match resp.into_body().read_to_string() {
-                        Ok(body_str) => Ok(Value::Str(body_str)),
+                        Ok(body_str) => Ok(Value::Str(crate::text::Text::from(body_str))),
                         Err(e) => Err(format!("Failed to read HTTP body: {}", e)),
                     }
                 }
@@ -2153,7 +2153,7 @@ fn load_net() -> Value {
                     match s.read(&mut buf) {
                         Ok(n) => {
                             let s = String::from_utf8_lossy(&buf[..n]).into_owned();
-                            Ok(Value::Str(s))
+                            Ok(Value::Str(crate::text::Text::from(s)))
                         }
                         Err(e) => Err(e.to_string()),
                     }
@@ -2198,7 +2198,7 @@ fn load_net() -> Value {
 
         let body = match args.get(2) {
             None | Some(Value::Nil) => String::new(),
-            Some(Value::Str(text)) => text.clone(),
+            Some(Value::Str(text)) => String::from(text.clone()),
             Some(other) => crate::instructions::format_value(other, true),
         };
 
@@ -2212,7 +2212,7 @@ fn load_net() -> Value {
         for (name, value) in response.headers().iter() {
             headers.insert(
                 name.as_str().to_string(),
-                Value::Str(value.to_str().unwrap_or("").to_string()),
+                Value::Str(crate::text::Text::from(value.to_str().unwrap_or("").to_string())),
             );
         }
         let text = response
@@ -2223,7 +2223,7 @@ fn load_net() -> Value {
         let mut out = HashMap::new();
         out.insert("status".to_string(), Value::Int(status));
         out.insert("ok".to_string(), Value::Bool((200..300).contains(&status)));
-        out.insert("body".to_string(), Value::Str(text));
+        out.insert("body".to_string(), Value::Str(crate::text::Text::from(text)));
         out.insert("headers".to_string(), crate::instructions::dict_from_strings(headers));
         Ok(crate::instructions::dict_from_strings(out))
     }));
@@ -2243,7 +2243,7 @@ fn load_net() -> Value {
             Some(Value::Str(h)) => h.clone(),
             // Loopback by default: a server that is reachable from the network
             // should have to say so.
-            _ => "127.0.0.1".to_string(),
+            _ => crate::text::Text::from("127.0.0.1".to_string()),
         };
         let listener = std::net::TcpListener::bind(format!("{}:{}", host, port))
             .map_err(|e| format!("net.tcp_listen on {}:{}: {}", host, port, e))?;
@@ -2297,7 +2297,7 @@ fn load_net() -> Value {
                 handle
                     .read_to_end(&mut buffer)
                     .map_err(|e| format!("net.tcp_read_all: {}", e))?;
-                Ok(Value::Str(String::from_utf8_lossy(&buffer).into_owned()))
+                Ok(Value::Str(crate::text::Text::from(String::from_utf8_lossy(&buffer).into_owned())))
             }
             None => Err(format!("Socket {} not found", id)),
         })
@@ -2329,7 +2329,7 @@ fn load_net() -> Value {
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
-                Ok(Value::Str(String::from_utf8_lossy(&line).into_owned()))
+                Ok(Value::Str(crate::text::Text::from(String::from_utf8_lossy(&line).into_owned())))
             }
             None => Err(format!("Socket {} not found", id)),
         })
@@ -2378,7 +2378,7 @@ fn load_net() -> Value {
             })
         });
         match address {
-            Some(text) => Ok(Value::Str(text)),
+            Some(text) => Ok(Value::Str(crate::text::Text::from(text))),
             None => Err(format!("no such socket or listener: {}", id)),
         }
     }));
@@ -2402,7 +2402,7 @@ fn load_thread() -> Value {
         // looks the function up in its own tables.
         let named = match args.first() {
             Some(Value::Function(function)) => Some(function.name.to_string()),
-            Some(Value::Str(name)) => Some(name.clone()),
+            Some(Value::Str(name)) => Some(name.to_string()),
             _ => None,
         };
         if let Some(func_name) = named {
@@ -2877,7 +2877,7 @@ fn load_crypto() -> Value {
                 let data = digest_input(&args, $name)?;
                 let mut hasher = <$algorithm>::new();
                 hasher.update(&data);
-                Ok(Value::Str(hex_encode(&hasher.finalize())))
+                Ok(Value::Str(crate::text::Text::from(hex_encode(&hasher.finalize()))))
             }));
         };
     }
@@ -2907,7 +2907,7 @@ fn load_crypto() -> Value {
                 let mut mac = <hmac::Hmac<$algorithm>>::new_from_slice(key.as_bytes())
                     .map_err(|e| format!("crypto.{}: {}", $name, e))?;
                 mac.update(message.as_bytes());
-                Ok(Value::Str(hex_encode(&mac.finalize().into_bytes())))
+                Ok(Value::Str(crate::text::Text::from(hex_encode(&mac.finalize().into_bytes()))))
             }));
         };
     }
@@ -2919,7 +2919,7 @@ fn load_crypto() -> Value {
         let Some(Value::Str(text)) = args.first() else {
             return Err("crypto.base64_encode expects a string".to_string());
         };
-        Ok(Value::Str(base64_encode(text.as_bytes())))
+        Ok(Value::Str(crate::text::Text::from(base64_encode(text.as_bytes()))))
     }));
 
     dict.insert("base64_decode".to_string(), Value::NativeFunction(|args| {
@@ -2928,7 +2928,7 @@ fn load_crypto() -> Value {
         };
         let bytes = base64_decode(text)?;
         String::from_utf8(bytes)
-            .map(Value::Str)
+            .map(|s| Value::Str(s.into()))
             .map_err(|_| "base64 decoded to bytes that are not valid UTF-8".to_string())
     }));
 
@@ -2936,7 +2936,7 @@ fn load_crypto() -> Value {
         let Some(Value::Str(text)) = args.first() else {
             return Err("crypto.hex_encode expects a string".to_string());
         };
-        Ok(Value::Str(hex_encode(text.as_bytes())))
+        Ok(Value::Str(crate::text::Text::from(hex_encode(text.as_bytes()))))
     }));
 
     dict.insert("hex_decode".to_string(), Value::NativeFunction(|args| {
@@ -2945,7 +2945,7 @@ fn load_crypto() -> Value {
         };
         let bytes = hex_decode(text)?;
         String::from_utf8(bytes)
-            .map(Value::Str)
+            .map(|s| Value::Str(s.into()))
             .map_err(|_| "hex decoded to bytes that are not valid UTF-8".to_string())
     }));
 
@@ -2960,7 +2960,7 @@ fn load_crypto() -> Value {
         };
         let mut bytes = vec![0u8; count];
         rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
-        Ok(Value::Str(hex_encode(&bytes)))
+        Ok(Value::Str(crate::text::Text::from(hex_encode(&bytes))))
     }));
 
     dict.insert("uuid4".to_string(), Value::NativeFunction(|_args| {
@@ -2970,14 +2970,14 @@ fn load_crypto() -> Value {
         bytes[6] = (bytes[6] & 0x0F) | 0x40;
         bytes[8] = (bytes[8] & 0x3F) | 0x80;
         let hex = hex_encode(&bytes);
-        Ok(Value::Str(format!(
+        Ok(Value::Str(crate::text::Text::from(format!(
             "{}-{}-{}-{}-{}",
             &hex[0..8],
             &hex[8..12],
             &hex[12..16],
             &hex[16..20],
             &hex[20..32]
-        )))
+        ))))
     }));
 
     // Compare two secrets without leaking, through timing, how much of the
@@ -3057,8 +3057,8 @@ fn load_sqlite() -> Value {
                                 rusqlite::types::Value::Null => Value::Nil,
                                 rusqlite::types::Value::Integer(i) => Value::Int(i),
                                 rusqlite::types::Value::Real(f) => Value::Float(f),
-                                rusqlite::types::Value::Text(t) => Value::Str(t),
-                                rusqlite::types::Value::Blob(_) => Value::Str("<blob>".to_string()),
+                                rusqlite::types::Value::Text(t) => Value::Str(crate::text::Text::from(t)),
+                                rusqlite::types::Value::Blob(_) => Value::Str(crate::text::Text::from("<blob>".to_string())),
                             };
                             row_dict.insert(name.clone(), blaze_val);
                         }
@@ -3106,7 +3106,7 @@ fn load_ffi() -> Value {
                 let mut typs = Vec::new();
                 for val in l.borrow().iter() {
                     if let Value::Str(s) = val {
-                        typs.push(s.clone());
+                        typs.push(s.to_string());
                     } else {
                         return Err("ffi.call arg_types list must contain only strings".to_string());
                     }
@@ -3165,7 +3165,7 @@ fn first_line(error: &regex::Error) -> String {
 
 fn str_arg(args: &[Value], index: usize, who: &str) -> Result<String, String> {
     match args.get(index) {
-        Some(Value::Str(s)) => Ok(s.clone()),
+        Some(Value::Str(s)) => Ok(String::from(s.clone())),
         _ => Err(format!("{} expects a string as argument {}", who, index + 1)),
     }
 }
@@ -3183,14 +3183,14 @@ fn match_value(haystack: &str, captures: &regex::Captures) -> Value {
         .iter()
         .skip(1)
         .map(|group| match group {
-            Some(m) => Value::Str(m.as_str().to_string()),
+            Some(m) => Value::Str(crate::text::Text::from(m.as_str().to_string())),
             // A group that did not participate is nil, not "".
             None => Value::Nil,
         })
         .collect();
 
     let mut out = HashMap::new();
-    out.insert("text".to_string(), Value::Str(whole.as_str().to_string()));
+    out.insert("text".to_string(), Value::Str(crate::text::Text::from(whole.as_str().to_string())));
     out.insert("start".to_string(), Value::Int(char_index(whole.start())));
     out.insert("end".to_string(), Value::Int(char_index(whole.end())));
     out.insert("groups".to_string(), Value::new_list(groups));
@@ -3210,7 +3210,7 @@ fn match_value_named(haystack: &str, re: &regex::Regex, captures: &regex::Captur
         named.insert(
             name.to_string(),
             match captures.name(name) {
-                Some(m) => Value::Str(m.as_str().to_string()),
+                Some(m) => Value::Str(crate::text::Text::from(m.as_str().to_string())),
                 None => Value::Nil,
             },
         );
@@ -3270,7 +3270,7 @@ fn load_regex() -> Value {
         compiled(&pattern, |re| {
             Value::new_list(
                 re.find_iter(&text)
-                    .map(|m| Value::Str(m.as_str().to_string()))
+                    .map(|m| Value::Str(crate::text::Text::from(m.as_str().to_string())))
                     .collect(),
             )
         })
@@ -3284,7 +3284,7 @@ fn load_regex() -> Value {
                 caps.iter()
                     .skip(1)
                     .map(|g| match g {
-                        Some(m) => Value::Str(m.as_str().to_string()),
+                        Some(m) => Value::Str(crate::text::Text::from(m.as_str().to_string())),
                         None => Value::Nil,
                     })
                     .collect(),
@@ -3306,9 +3306,9 @@ fn load_regex() -> Value {
         };
         compiled(&pattern, |re| {
             Value::Str(if limit == 0 {
-                re.replace_all(&text, replacement.as_str()).into_owned()
+                crate::text::Text::from(re.replace_all(&text, replacement.as_str()).into_owned())
             } else {
-                re.replacen(&text, limit, replacement.as_str()).into_owned()
+                crate::text::Text::from(re.replacen(&text, limit, replacement.as_str()).into_owned())
             })
         })
     }));
@@ -3319,7 +3319,7 @@ fn load_regex() -> Value {
         compiled(&pattern, |re| {
             Value::new_list(
                 re.split(&text)
-                    .map(|piece| Value::Str(piece.to_string()))
+                    .map(|piece| Value::Str(crate::text::Text::from(piece.to_string())))
                     .collect(),
             )
         })
@@ -3334,7 +3334,7 @@ fn load_regex() -> Value {
     // Quote every metacharacter, so user input can be matched literally.
     dict.insert("escape".to_string(), Value::NativeFunction(|args| {
         let text = str_arg(&args, 0, "regex.escape")?;
-        Ok(Value::Str(regex::escape(&text)))
+        Ok(Value::Str(crate::text::Text::from(regex::escape(&text))))
     }));
 
     // Check a pattern without running it, for validating user-supplied input.
@@ -3351,7 +3351,7 @@ fn load_regex() -> Value {
                 re.capture_names()
                     .skip(1)
                     .map(|n| match n {
-                        Some(name) => Value::Str(name.to_string()),
+                        Some(name) => Value::Str(crate::text::Text::from(name.to_string())),
                         None => Value::Nil,
                     })
                     .collect(),
@@ -3388,8 +3388,8 @@ fn load_process() -> Value {
         
         let mut ret = HashMap::new();
         ret.insert("exit_code".to_string(), Value::Int(output.status.code().unwrap_or(-1) as i64));
-        ret.insert("stdout".to_string(), Value::Str(String::from_utf8_lossy(&output.stdout).into_owned()));
-        ret.insert("stderr".to_string(), Value::Str(String::from_utf8_lossy(&output.stderr).into_owned()));
+        ret.insert("stdout".to_string(), Value::Str(crate::text::Text::from(String::from_utf8_lossy(&output.stdout).into_owned())));
+        ret.insert("stderr".to_string(), Value::Str(crate::text::Text::from(String::from_utf8_lossy(&output.stderr).into_owned())));
         
         Ok(crate::instructions::dict_from_strings(ret))
     }));

@@ -95,7 +95,7 @@ fn content(vm: &mut VM, binary: bool, bytes: Vec<u8>) -> Result<Value, String> {
         return Ok(Value::Bytes(Rc::new(bytes)));
     }
     match String::from_utf8(bytes) {
-        Ok(text) => Ok(Value::Str(text)),
+        Ok(text) => Ok(Value::Str(crate::text::Text::from(text))),
         Err(_) => raise(vm, "ValueError", "file is not valid UTF-8; open it with mode 'rb'".into()),
     }
 }
@@ -117,7 +117,7 @@ pub static OPEN_DEF: NativeVmDef = NativeVmDef {
         };
         let mode = match &args[1] {
             Value::Nil => "r".to_string(),
-            Value::Str(m) => m.clone(),
+            Value::Str(m) => String::from(m.clone()),
             _ => return raise(vm, "TypeError", "open() mode must be a string".into()),
         };
         let binary = mode.contains('b');
@@ -155,7 +155,7 @@ pub static OPEN_DEF: NativeVmDef = NativeVmDef {
         });
         let mut fields = crate::instructions::FieldMap::default();
         fields.insert(Key::from("name"), Value::Str(path));
-        fields.insert(Key::from("mode"), Value::Str(mode));
+        fields.insert(Key::from("mode"), Value::Str(crate::text::Text::from(mode)));
         fields.insert(Key::from("closed"), Value::Bool(false));
         fields.insert(Key::from(HANDLE), Value::Int(id));
         Ok(Value::new_object(FILE_CLASS.to_string(), fields))

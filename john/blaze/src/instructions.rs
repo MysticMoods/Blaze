@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::collections::{HashMap, HashSet};
 pub use crate::fieldmap::FieldMap;
+pub use crate::text::Text;
 
 /// A dict key.
 ///
@@ -28,7 +29,7 @@ pub enum Key {
     /// retain the first key inserted while replacing its value, exactly as
     /// CPython does: `{1.0: "a", 1: "b"}` is `{1.0: "b"}`.
     Float(u64),
-    Str(String),
+    Str(crate::text::Text),
     /// Kept apart from `Str` for the reason the values are: `b"a"` and `"a"` are
     /// different types, so they must be different keys.
     Bytes(Vec<u8>),
@@ -442,7 +443,7 @@ impl PartialOrd for Key {
 /// where a non-string key is not merely unsupported but meaningless, so they
 /// keep working in `String` and convert here.
 pub fn dict_from_strings(map: HashMap<String, Value>) -> Value {
-    Value::new_dict(map.into_iter().map(|(k, v)| (Key::Str(k), v)).collect::<FieldMap>())
+    Value::new_dict(map.into_iter().map(|(k, v)| (Key::Str(crate::text::Text::from(k)), v)).collect::<FieldMap>())
 }
 
 /// A key as a map lookup sees it, so a field can be found by `&str` without
@@ -527,13 +528,13 @@ impl Eq for dyn KeyView + '_ {}
 
 impl From<&str> for Key {
     fn from(s: &str) -> Key {
-        Key::Str(s.to_string())
+        Key::Str(crate::text::Text::from(s.to_string()))
     }
 }
 
 impl From<String> for Key {
     fn from(s: String) -> Key {
-        Key::Str(s)
+        Key::Str(crate::text::Text::from(s))
     }
 }
 
@@ -658,7 +659,7 @@ pub enum Value {
     /// slot store — and a `BigInt` owns a heap buffer.
     BigInt(Rc<num_bigint::BigInt>),
     Float(f64),
-    Str(String),
+    Str(crate::text::Text),
     /// An immutable sequence of bytes, written `b"..."`.
     ///
     /// A separate type from `Str` because `Value::Str` holds a Rust `String`,
@@ -1416,7 +1417,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
             if nested {
                 quote_str(s)
             } else {
-                s.clone()
+                String::from(s.clone())
             }
         }
         Value::List(l) => {
@@ -1495,7 +1496,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
             // while `e.kind` and `e.message` stay available.
             if &**n == "Error" {
                 if let Some(Value::Str(m)) = fields.borrow().get(&Key::from("message")) {
-                    return Ok(m.clone());
+                    return Ok(String::from(m.clone()));
                 }
             }
             // A cycle guard is needed here too, and for the same reason: a
@@ -1511,7 +1512,7 @@ pub fn format_with(v: &Value, nested: bool, obj: ObjRender) -> Result<String, St
                 None => {
                     let fields = fields.borrow();
                     match (fields.get(&Key::from("kind")), fields.get(&Key::from("message"))) {
-                        (Some(Value::Str(_)), Some(Value::Str(message))) => message.clone(),
+                        (Some(Value::Str(_)), Some(Value::Str(message))) => String::from(message.clone()),
                         _ => format!("<object {}>", n),
                     }
                 }
@@ -2139,8 +2140,8 @@ mod key_tests {
             Value::Float(0.0),
             Value::Float(1.0),
             Value::Float(1.5),
-            Value::Str("1".to_string()),
-            Value::Str("a".to_string()),
+            Value::Str(crate::text::Text::from("1".to_string())),
+            Value::Str(crate::text::Text::from("a".to_string())),
             // A byte string and the text of the same characters are different
             // types, so they must be different keys -- and `Hash` has to agree,
             // or one of them becomes unreachable in a dict.

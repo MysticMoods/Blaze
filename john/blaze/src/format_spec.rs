@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn strings_and_bools_match_cpython() {
-        let s = |t: &str| Value::Str(t.to_string());
+        let s = |t: &str| Value::Str(crate::text::Text::from(t.to_string()));
         assert_eq!(f(s("abc"), "<6"), "abc   ");
         assert_eq!(f(s("abc"), ">6"), "   abc");
         assert_eq!(f(s("abc"), "^7"), "  abc  ");

@@ -43,6 +43,8 @@ pub mod files;
 pub mod dataclass;
 #[doc(hidden)]
 pub mod sandbox;
+#[doc(hidden)]
+pub mod text;
 /// The supported interface for programs that embed Blaze.
 pub mod embed;
 #[doc(hidden)]

@@ -108,11 +108,11 @@ pub fn call_ffi(
                     let f: unsafe extern "C" fn(usize, usize, usize, usize) -> *const c_char = std::mem::transmute(raw_func);
                     let ptr = f(u_args[0], u_args[1], u_args[2], u_args[3]);
                     if ptr.is_null() {
-                        Ok(Value::Str("\"\"".to_string()))
+                        Ok(Value::Str(crate::text::Text::from("\"\"".to_string())))
                     } else {
                         let c_str = CStr::from_ptr(ptr);
                         let s = c_str.to_string_lossy().into_owned();
-                        Ok(Value::Str(s))
+                        Ok(Value::Str(crate::text::Text::from(s)))
                     }
                 }
                 _ => { // default "int"

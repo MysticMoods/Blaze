@@ -39,7 +39,7 @@ pub type Native = fn(Vec<Value>) -> Result<Value, String>;
 
 fn want_str(args: &[Value], i: usize, name: &str) -> Result<String, String> {
     match args.get(i) {
-        Some(Value::Str(s)) => Ok(s.clone()),
+        Some(Value::Str(s)) => Ok(String::from(s.clone())),
         Some(other) => Err(format!(
             "{}() argument {} must be a string, got {}",
             name,
@@ -198,7 +198,7 @@ fn strip_set(args: &[Value], name: &str) -> Result<Option<Vec<char>>, String> {
 /// `str()`, rather than the quoted form used inside a collection.
 pub(crate) fn as_text(v: &Value) -> String {
     match v {
-        Value::Str(s) => s.clone(),
+        Value::Str(s) => String::from(s.clone()),
         Value::Int(n) => n.to_string(),
         Value::Float(f) => format_float(*f),
         other => format_value(other, false),
@@ -221,13 +221,13 @@ fn str_capitalize(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "capitalize")?;
     let mut chars = s.chars();
     Ok(Value::Str(match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase(),
-        None => String::new(),
+        Some(first) => crate::text::Text::from(first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase()),
+        None => crate::text::Text::from(String::new()),
     }))
 }
 
 fn str_casefold(args: Vec<Value>) -> Result<Value, String> {
-    Ok(Value::Str(want_str(&args, 0, "casefold")?.to_lowercase()))
+    Ok(Value::Str(crate::text::Text::from(want_str(&args, 0, "casefold")?.to_lowercase())))
 }
 
 fn str_center(args: Vec<Value>) -> Result<Value, String> {
@@ -236,7 +236,7 @@ fn str_center(args: Vec<Value>) -> Result<Value, String> {
     let fill = fill_char(&args, 2, "center")?;
     let len = s.chars().count() as i64;
     if width <= len {
-        return Ok(Value::Str(s));
+        return Ok(Value::Str(crate::text::Text::from(s)));
     }
     let total = width - len;
     // CPython's rule verbatim (`stringobject.c`): the odd character goes left
@@ -247,7 +247,7 @@ fn str_center(args: Vec<Value>) -> Result<Value, String> {
     let mut out: String = std::iter::repeat_n(fill, left).collect();
     out.push_str(&s);
     out.extend(std::iter::repeat_n(fill, right));
-    Ok(Value::Str(out))
+    Ok(Value::Str(crate::text::Text::from(out)))
 }
 
 fn str_count(args: Vec<Value>) -> Result<Value, String> {
@@ -269,7 +269,7 @@ fn affixes(args: &[Value], name: &str) -> Result<Vec<String>, String> {
         Some(Value::Tuple(items)) => items
             .iter()
             .map(|v| match v {
-                Value::Str(s) => Ok(s.clone()),
+                Value::Str(s) => Ok(s.to_string()),
                 other => Err(format!(
                     "tuple for {}() must only contain str, not {}",
                     name,
@@ -323,7 +323,7 @@ fn str_expandtabs(args: Vec<Value>) -> Result<Value, String> {
             }
         }
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(crate::text::Text::from(out)))
 }
 
 fn str_find(args: Vec<Value>) -> Result<Value, String> {
@@ -424,7 +424,7 @@ fn interpolate(
                 } else {
                     match named {
                         Some(map) => map
-                            .get(&Key::Str(field.clone()))
+                            .get(&Key::Str(crate::text::Text::from(field.clone())))
                             .cloned()
                             .ok_or_else(|| format!("{}(): no key '{}'", name, field))?,
                         None => {
@@ -437,8 +437,8 @@ fn interpolate(
                 };
                 let value = match conversion.as_deref() {
                     None => value,
-                    Some("r") | Some("a") => Value::Str(crate::instructions::format_value(&value, true)),
-                    Some("s") => Value::Str(as_text(&value)),
+                    Some("r") | Some("a") => Value::Str(crate::text::Text::from(crate::instructions::format_value(&value, true))),
+                    Some("s") => Value::Str(crate::text::Text::from(as_text(&value))),
                     Some(other) => {
                         return Err(format!("{}(): unknown conversion specifier {}", name, other))
                     }
@@ -460,24 +460,24 @@ fn interpolate(
 
 fn str_format(args: Vec<Value>) -> Result<Value, String> {
     let template = want_str(&args, 0, "format")?;
-    Ok(Value::Str(interpolate(
+    Ok(Value::Str(crate::text::Text::from(interpolate(
         &template,
         &args[1..],
         None,
         "format",
-    )?))
+    )?)))
 }
 
 fn str_format_map(args: Vec<Value>) -> Result<Value, String> {
     let template = want_str(&args, 0, "format_map")?;
     let map = want_dict(&args, 1, "format_map")?;
     let borrowed = map.borrow();
-    Ok(Value::Str(interpolate(
+    Ok(Value::Str(crate::text::Text::from(interpolate(
         &template,
         &[],
         Some(&borrowed),
         "format_map",
-    )?))
+    )?)))
 }
 
 /// Shared by the `is*` predicates: every character must satisfy `pred`, and the
@@ -583,7 +583,7 @@ fn str_title(args: Vec<Value>) -> Result<Value, String> {
             start_of_word = true;
         }
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(crate::text::Text::from(out)))
 }
 
 fn str_swapcase(args: Vec<Value>) -> Result<Value, String> {
@@ -598,7 +598,7 @@ fn str_swapcase(args: Vec<Value>) -> Result<Value, String> {
             out.push(c);
         }
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(crate::text::Text::from(out)))
 }
 
 fn str_ljust(args: Vec<Value>) -> Result<Value, String> {
@@ -607,7 +607,7 @@ fn str_ljust(args: Vec<Value>) -> Result<Value, String> {
     let fill = fill_char(&args, 2, "ljust")?;
     let pad = (width - s.chars().count() as i64).max(0) as usize;
     Ok(Value::Str(
-        s + &std::iter::repeat_n(fill, pad).collect::<String>(),
+        crate::text::Text::from(s + &std::iter::repeat_n(fill, pad).collect::<String>()),
     ))
 }
 
@@ -617,7 +617,7 @@ fn str_rjust(args: Vec<Value>) -> Result<Value, String> {
     let fill = fill_char(&args, 2, "rjust")?;
     let pad = (width - s.chars().count() as i64).max(0) as usize;
     Ok(Value::Str(
-        std::iter::repeat_n(fill, pad).collect::<String>() + &s,
+        crate::text::Text::from(std::iter::repeat_n(fill, pad).collect::<String>() + &s),
     ))
 }
 
@@ -626,58 +626,58 @@ fn str_zfill(args: Vec<Value>) -> Result<Value, String> {
     let width = want_int(&args, 1, "zfill")?;
     let pad = (width - s.chars().count() as i64).max(0) as usize;
     if pad == 0 {
-        return Ok(Value::Str(s));
+        return Ok(Value::Str(crate::text::Text::from(s)));
     }
     let zeros: String = std::iter::repeat_n('0', pad).collect();
     // A leading sign stays in front of the padding: "-5".zfill(4) is "-005".
     Ok(Value::Str(match s.chars().next() {
-        Some(sign @ ('+' | '-')) => format!("{}{}{}", sign, zeros, &s[1..]),
-        _ => zeros + &s,
+        Some(sign @ ('+' | '-')) => crate::text::Text::from(format!("{}{}{}", sign, zeros, &s[1..])),
+        _ => crate::text::Text::from(zeros + &s),
     }))
 }
 
 fn str_lower(args: Vec<Value>) -> Result<Value, String> {
-    Ok(Value::Str(want_str(&args, 0, "lower")?.to_lowercase()))
+    Ok(Value::Str(crate::text::Text::from(want_str(&args, 0, "lower")?.to_lowercase())))
 }
 
 fn str_upper(args: Vec<Value>) -> Result<Value, String> {
-    Ok(Value::Str(want_str(&args, 0, "upper")?.to_uppercase()))
+    Ok(Value::Str(crate::text::Text::from(want_str(&args, 0, "upper")?.to_uppercase())))
 }
 
 fn str_strip(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "strip")?;
     Ok(Value::Str(match strip_set(&args, "strip")? {
-        Some(set) => s.trim_matches(|c| set.contains(&c)).to_string(),
-        None => s.trim().to_string(),
+        Some(set) => crate::text::Text::from(s.trim_matches(|c| set.contains(&c)).to_string()),
+        None => crate::text::Text::from(s.trim().to_string()),
     }))
 }
 
 fn str_lstrip(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "lstrip")?;
     Ok(Value::Str(match strip_set(&args, "lstrip")? {
-        Some(set) => s.trim_start_matches(|c| set.contains(&c)).to_string(),
-        None => s.trim_start().to_string(),
+        Some(set) => crate::text::Text::from(s.trim_start_matches(|c| set.contains(&c)).to_string()),
+        None => crate::text::Text::from(s.trim_start().to_string()),
     }))
 }
 
 fn str_rstrip(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "rstrip")?;
     Ok(Value::Str(match strip_set(&args, "rstrip")? {
-        Some(set) => s.trim_end_matches(|c| set.contains(&c)).to_string(),
-        None => s.trim_end().to_string(),
+        Some(set) => crate::text::Text::from(s.trim_end_matches(|c| set.contains(&c)).to_string()),
+        None => crate::text::Text::from(s.trim_end().to_string()),
     }))
 }
 
 fn str_removeprefix(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "removeprefix")?;
     let prefix = want_str(&args, 1, "removeprefix")?;
-    Ok(Value::Str(s.strip_prefix(&prefix).unwrap_or(&s).to_string()))
+    Ok(Value::Str(crate::text::Text::from(s.strip_prefix(&prefix).unwrap_or(&s).to_string())))
 }
 
 fn str_removesuffix(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "removesuffix")?;
     let suffix = want_str(&args, 1, "removesuffix")?;
-    Ok(Value::Str(s.strip_suffix(&suffix).unwrap_or(&s).to_string()))
+    Ok(Value::Str(crate::text::Text::from(s.strip_suffix(&suffix).unwrap_or(&s).to_string())))
 }
 
 fn str_replace(args: Vec<Value>) -> Result<Value, String> {
@@ -686,8 +686,8 @@ fn str_replace(args: Vec<Value>) -> Result<Value, String> {
     let to = want_str(&args, 2, "replace")?;
     Ok(Value::Str(match opt_int(&args, 3, "replace")? {
         // A negative count means "all", as in Python.
-        Some(n) if n >= 0 => s.replacen(&from, &to, n as usize),
-        _ => s.replace(&from, &to),
+        Some(n) if n >= 0 => crate::text::Text::from(s.replacen(&from, &to, n as usize)),
+        _ => crate::text::Text::from(s.replace(&from, &to)),
     }))
 }
 
@@ -700,21 +700,21 @@ fn partition_at(args: &[Value], name: &str, from_end: bool) -> Result<Value, Str
     let found = if from_end { s.rfind(&sep) } else { s.find(&sep) };
     Ok(Value::Tuple(match found {
         Some(at) => vec![
-            Value::Str(s[..at].to_string()),
-            Value::Str(sep.clone()),
-            Value::Str(s[at + sep.len()..].to_string()),
+            Value::Str(crate::text::Text::from(s[..at].to_string())),
+            Value::Str(crate::text::Text::from(sep.clone())),
+            Value::Str(crate::text::Text::from(s[at + sep.len()..].to_string())),
         ],
         // Python pads on the right for `partition` and on the left for
         // `rpartition`, so the separator always lands in the middle slot.
         None if from_end => vec![
-            Value::Str(String::new()),
-            Value::Str(String::new()),
-            Value::Str(s),
+            Value::Str(crate::text::Text::from(String::new())),
+            Value::Str(crate::text::Text::from(String::new())),
+            Value::Str(crate::text::Text::from(s)),
         ],
         None => vec![
-            Value::Str(s),
-            Value::Str(String::new()),
-            Value::Str(String::new()),
+            Value::Str(crate::text::Text::from(s)),
+            Value::Str(crate::text::Text::from(String::new())),
+            Value::Str(crate::text::Text::from(String::new())),
         ],
     }))
 }
@@ -778,7 +778,7 @@ fn split_str(args: &[Value], name: &str, from_end: bool) -> Result<Value, String
             }
         }
     };
-    Ok(Value::new_list(parts.into_iter().map(Value::Str).collect()))
+    Ok(Value::new_list(parts.into_iter().map(|s| Value::Str(s.into())).collect()))
 }
 
 fn str_split(args: Vec<Value>) -> Result<Value, String> {
@@ -807,14 +807,14 @@ fn str_splitlines(args: Vec<Value>) -> Result<Value, String> {
                     current.push(lf);
                 }
             }
-            lines.push(Value::Str(std::mem::take(&mut current)));
+            lines.push(Value::Str(std::mem::take(&mut current).into()));
         } else {
             current.push(c);
         }
     }
     // A trailing break does not produce an extra empty line.
     if !current.is_empty() {
-        lines.push(Value::Str(current));
+        lines.push(Value::Str(crate::text::Text::from(current)));
     }
     Ok(Value::new_list(lines))
 }
@@ -833,7 +833,7 @@ fn str_maketrans(args: Vec<Value>) -> Result<Value, String> {
     }
     let mut table = crate::instructions::FieldMap::default();
     for (a, b) in from.chars().zip(to.chars()) {
-        table.insert(Key::Str(a.to_string()), Value::Str(b.to_string()));
+        table.insert(Key::Str(crate::text::Text::from(a.to_string())), Value::Str(crate::text::Text::from(b.to_string())));
     }
     Ok(Value::new_dict(table))
 }
@@ -844,14 +844,14 @@ fn str_translate(args: Vec<Value>) -> Result<Value, String> {
     let borrowed = table.borrow();
     let mut out = String::new();
     for c in s.chars() {
-        match borrowed.get(&Key::Str(c.to_string())) {
+        match borrowed.get(&Key::Str(crate::text::Text::from(c.to_string()))) {
             // Mapping to nil deletes the character, as `None` does in Python.
             Some(Value::Nil) => {}
             Some(v) => out.push_str(&as_text(v)),
             None => out.push(c),
         }
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(crate::text::Text::from(out)))
 }
 
 /// Accepts both spellings: CPython's `", ".join(xs)` and the free function
@@ -869,7 +869,7 @@ fn str_join(args: Vec<Value>) -> Result<Value, String> {
         _ => return Err("join() requires a separator and a sequence".to_string()),
     };
     let parts: Vec<String> = items.iter().map(as_text).collect();
-    Ok(Value::Str(parts.join(&sep)))
+    Ok(Value::Str(crate::text::Text::from(parts.join(&sep))))
 }
 
 // --- list -------------------------------------------------------------------
@@ -1554,7 +1554,7 @@ fn bytes_arg(args: &[Value], who: &str) -> Result<std::rc::Rc<Vec<u8>>, String> 
 fn bytes_decode(args: Vec<Value>) -> Result<Value, String> {
     let bytes = bytes_arg(&args, "decode")?;
     match std::str::from_utf8(&bytes) {
-        Ok(text) => Ok(Value::Str(text.to_string())),
+        Ok(text) => Ok(Value::Str(crate::text::Text::from(text.to_string()))),
         Err(e) => Err(format!("cannot decode as UTF-8: {}", e)),
     }
 }
@@ -1566,7 +1566,7 @@ fn bytes_hex(args: Vec<Value>) -> Result<Value, String> {
     for byte in bytes.iter() {
         out.push_str(&format!("{:02x}", byte));
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(crate::text::Text::from(out)))
 }
 
 /// Occurrences of a sub-sequence, or of a single byte given as an integer.
@@ -1725,7 +1725,7 @@ mod tests {
     ];
 
     fn a_str() -> Value {
-        Value::Str(String::new())
+        Value::Str(crate::text::Text::from(String::new()))
     }
     fn a_list() -> Value {
         Value::new_list(Vec::new())
@@ -1748,7 +1748,7 @@ mod tests {
 
     #[test]
     fn text_round_trips_through_its_bytes() {
-        let text = Value::Str("héllo".to_string());
+        let text = Value::Str(crate::text::Text::from("héllo".to_string()));
         let encoded = str_encode(vec![text.clone()]).unwrap();
         // Six bytes for five characters: the point of keeping the two apart.
         let Value::Bytes(raw) = &encoded else {
@@ -1848,7 +1848,7 @@ mod tests {
         f(args).expect("call should succeed")
     }
     fn s(v: &str) -> Value {
-        Value::Str(v.to_string())
+        Value::Str(crate::text::Text::from(v.to_string()))
     }
 
     #[test]

@@ -236,7 +236,7 @@ pub fn const_value(expr: &Expr) -> Option<Value> {
         Expr::Int(n) => Some(Value::Int(*n)),
         Expr::BigInt(text) => Some(big_literal(text)),
         Expr::Float(f) => Some(Value::Float(*f)),
-        Expr::String(s) => Some(Value::Str(s.clone())),
+        Expr::String(s) => Some(Value::Str(crate::text::Text::from(s.clone()))),
         Expr::Bytes(b) => Some(Value::Bytes(std::rc::Rc::new(b.clone()))),
         Expr::Bool(b) => Some(Value::Bool(*b)),
         Expr::Nil => Some(Value::Nil),
@@ -1712,7 +1712,7 @@ pub fn compile_expr(
             spans.push(current_span.clone());
         }
         Expr::String(s) => {
-            program.push(Instruction::Push(Value::Str(s.clone())));
+            program.push(Instruction::Push(Value::Str(crate::text::Text::from(s.clone()))));
             spans.push(current_span.clone());
         }
         Expr::Bytes(b) => {

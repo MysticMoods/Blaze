@@ -333,7 +333,7 @@ impl VM {
             }
             let mut input = String::new();
             io::stdin().read_line(&mut input).map_err(|e| e.to_string())?;
-            Ok(Value::Str(input.trim().to_string()))
+            Ok(Value::Str(crate::text::Text::from(input.trim().to_string())))
         }));
 
         globals.insert("int".to_string(), Value::NativeFunction(|args| {
@@ -417,7 +417,7 @@ impl VM {
             u32::try_from(code)
                 .ok()
                 .and_then(char::from_u32)
-                .map(|c| Value::Str(c.to_string()))
+                .map(|c| Value::Str(crate::text::Text::from(c.to_string())))
                 .ok_or_else(|| format!("chr() argument is not a Unicode code point: {}", code))
         }));
 
@@ -432,12 +432,12 @@ impl VM {
             };
             let negative = value.sign() == num_bigint::Sign::Minus;
             let digits = value.magnitude().to_str_radix(base);
-            Ok(Value::Str(format!(
+            Ok(Value::Str(crate::text::Text::from(format!(
                 "{}{}{}",
                 if negative { "-" } else { "" },
                 prefix,
                 digits
-            )))
+            ))))
         }
 
         globals.insert("hex".to_string(), Value::NativeFunction(|args| {
@@ -572,7 +572,7 @@ impl VM {
                     Value::NativeFunction(|args| {
                         let message = match args.first() {
                             None | Some(Value::Nil) => $name.to_string(),
-                            Some(Value::Str(text)) => text.clone(),
+                            Some(Value::Str(text)) => String::from(text.clone()),
                             Some(other) => crate::instructions::format_value(other, false),
                         };
                         Ok(typed_error($name, &message))
@@ -830,8 +830,8 @@ impl VM {
                 spec.push_str(if p.is_empty() { "0" } else { p });
             }
             let (value, kind) = match kind {
-                's' => (Value::Str(self.render(&value, false)?), None),
-                'r' | 'a' => (Value::Str(self.render(&value, true)?), None),
+                's' => (Value::Str(crate::text::Text::from(self.render(&value, false)?)), None),
+                'r' | 'a' => (Value::Str(crate::text::Text::from(self.render(&value, true)?)), None),
                 // `%d` truncates a float, as in Python.
                 'd' | 'i' | 'u' => {
                     let as_int = match value {
@@ -1020,7 +1020,7 @@ impl VM {
             let class_name = &class.name;
             if prop == "__name__" {
                 let short = class_name.rsplit('.').next().unwrap_or(class_name);
-                self.stack.push(Value::Str(short.to_string()));
+                self.stack.push(Value::Str(crate::text::Text::from(short.to_string())));
                 return Ok(());
             }
             if let Some(value) = self.class_attribute(class_name, prop) {
@@ -1137,12 +1137,12 @@ impl VM {
             // free function taking its receiver first. So
             // `sorted(words, key=str.lower)` works, as in Python.
             Value::Type(name) if prop == "__name__" => {
-                self.stack.push(Value::Str(name.to_string()));
+                self.stack.push(Value::Str(crate::text::Text::from(name.to_string())));
             }
             Value::Type(name) if matches!(&**name, "str" | "list" | "tuple" | "set" | "dict") => {
                 let kind: &str = name;
                 let sample = match kind {
-                    "str" => Value::Str(String::new()),
+                    "str" => Value::Str(crate::text::Text::from(String::new())),
                     "list" => Value::new_list(Vec::new()),
                     "tuple" => Value::Tuple(Vec::new()),
                     "set" => Value::new_set(Vec::new())?,
@@ -1420,7 +1420,12 @@ impl VM {
                             // is touched, which is what keeps it distinct from
                             // `extend`.
                             let res = match (&a, &b) {
-                                (Value::Str(x), Value::Str(y)) => Value::Str(x.clone() + y),
+                                (Value::Str(x), Value::Str(y)) => {
+                                    let mut joined = String::with_capacity(x.len() + y.len());
+                                    joined.push_str(x);
+                                    joined.push_str(y);
+                                    Value::Str(joined.into())
+                                }
                                 (Value::Bytes(x), Value::Bytes(y)) => {
                                     let mut out = Vec::with_capacity(x.len() + y.len());
                                     out.extend_from_slice(x);
@@ -1547,7 +1552,7 @@ impl VM {
                             // `"%s is %d" % (name, n)`: printf-style formatting.
                             if let Value::Str(template) = &a {
                                 let text = self.percent_format(template, b)?;
-                                self.stack.push(Value::Str(text));
+                                self.stack.push(Value::Str(crate::text::Text::from(text)));
                                 return Ok(());
                             }
                             let res = mod_values(a, b)?;
@@ -2202,7 +2207,7 @@ impl VM {
                                             key
                                         ));
                                     };
-                                    extra.push((name.clone(), value.clone()));
+                                    extra.push((String::from(name.clone()), value.clone()));
                                 }
                             }
 
@@ -2675,7 +2680,7 @@ impl VM {
                                             .chars()
                                             .nth(item)
                                             .ok_or("String index out of range")?;
-                                        self.stack.push(Value::Str(c.to_string()));
+                                        self.stack.push(Value::Str(crate::text::Text::from(c.to_string())));
                                     } else {
                                         return Err(index_error(&index_val, "String"));
                                     }
@@ -3001,7 +3006,7 @@ impl VM {
                                         .into_iter()
                                         .map(|i| chars[i])
                                         .collect();
-                                    self.stack.push(Value::Str(picked));
+                                    self.stack.push(Value::Str(crate::text::Text::from(picked)));
                                 }
                                 other => {
                                     return Err(format!("Cannot slice {}", type_name(&other)))
@@ -3279,7 +3284,7 @@ impl VM {
             Some(thrown) => error_lineage_of(self, thrown).into_iter().next(),
             None => match make_error_value(err_msg) {
                 Value::Object(_, fields) => match fields.borrow().get(&Key::from("kind")) {
-                    Some(Value::Str(kind)) => Some(kind.clone()),
+                    Some(Value::Str(kind)) => Some(kind.to_string()),
                     _ => None,
                 },
                 _ => None,
@@ -4714,7 +4719,7 @@ impl VM {
         }
         let message = match args {
             [] => class_name.to_string(),
-            [Value::Str(text)] => text.clone(),
+            [Value::Str(text)] => String::from(text.clone()),
             [other] => self.render(other, false)?,
             _ => {
                 return Err(format!(
@@ -4725,8 +4730,8 @@ impl VM {
             }
         };
         let mut fields = fields.borrow_mut();
-        fields.insert(Key::from("kind"), Value::Str(class_name.to_string()));
-        fields.insert(Key::from("message"), Value::Str(message));
+        fields.insert(Key::from("kind"), Value::Str(crate::text::Text::from(class_name.to_string())));
+        fields.insert(Key::from("message"), Value::Str(crate::text::Text::from(message)));
         Ok(true)
     }
 
@@ -4970,7 +4975,7 @@ impl VM {
             .globals
             .get("GeneratorExit")
             .cloned()
-            .unwrap_or_else(|| Value::Str("GeneratorExit".to_string()));
+            .unwrap_or_else(|| Value::Str(crate::text::Text::from("GeneratorExit".to_string())));
         let outcome = self.resume_with(state, Resume::Throw(exit));
 
         let mut gen = state.borrow_mut();
@@ -5255,10 +5260,10 @@ impl VM {
                 Value::Int(*b.get(at).ok_or("bytes index out of range")? as i64)
             }
             Value::Str(s) => Value::Str(
-                s.chars()
+                crate::text::Text::from(s.chars()
                     .nth(at)
                     .map(|c| c.to_string())
-                    .ok_or("string index out of range")?,
+                    .ok_or("string index out of range")?),
             ),
             // O(1) arithmetic, which is what keeps a huge range from ever being
             // materialized.
@@ -5331,7 +5336,7 @@ impl VM {
             return Ok(Some(match rendered {
                 // Used verbatim, unquoted, even nested: an object's rendering is
                 // its own, not a string that happens to be inside a list.
-                Value::Str(s) => s,
+                Value::Str(s) => String::from(s),
                 // Anything else is rendered as usual. A `__str__` returning the
                 // object itself terminates on the cycle guard `format_with`
                 // entered before calling here, rather than recursing.
@@ -5521,7 +5526,7 @@ pub(crate) fn sequence_items(v: &Value) -> Option<Vec<Value>> {
         // rather than at each call site: `list`, `set`, and slice assignment each
         // carried their own copy of it, which is why `sorted("banana")` and
         // `min("hello")` — iterating a string anywhere else — did not work.
-        Value::Str(s) => Some(s.chars().map(|c| Value::Str(c.to_string())).collect()),
+        Value::Str(s) => Some(s.chars().map(|c| Value::Str(crate::text::Text::from(c.to_string()))).collect()),
         // Bytes iterate as *integers*, not one-byte strings. Python 3's rule,
         // and the point of the type: `b"ab"[0]` is 97, so a byte cannot be
         // mistaken for a character.
@@ -5580,7 +5585,7 @@ fn repeat_sequence(sequence: &Value, count: &Value) -> Option<Result<Value, Stri
     let n = times.max(0) as usize;
 
     Some(Ok(match sequence {
-        Value::Str(s) => Value::Str(s.repeat(n)),
+        Value::Str(s) => Value::Str(crate::text::Text::from(s.repeat(n))),
         Value::Bytes(b) => Value::Bytes(Rc::new(b.repeat(n))),
         Value::List(items) => {
             let source = items.borrow();
@@ -6174,8 +6179,8 @@ fn obj_ref_value(name: &Rc<str>, fields: &Rc<RefCell<crate::instructions::FieldM
 
 pub(crate) fn typed_error(kind: &str, message: &str) -> Value {
     let mut fields = crate::instructions::FieldMap::default();
-    fields.insert(Key::from("kind"), Value::Str(kind.to_string()));
-    fields.insert(Key::from("message"), Value::Str(message.to_string()));
+    fields.insert(Key::from("kind"), Value::Str(crate::text::Text::from(kind.to_string())));
+    fields.insert(Key::from("message"), Value::Str(crate::text::Text::from(message.to_string())));
     Value::new_object("Error".to_string(), fields)
 }
 
@@ -6240,9 +6245,9 @@ pub(crate) fn error_lineage_of(vm: &VM, value: &Value) -> Vec<String> {
         // everything.
         let kind = match fields.borrow().get(&Key::from("kind")) {
             Some(Value::Str(kind)) => kind.clone(),
-            _ => class.to_string(),
+            _ => crate::text::Text::from(class.to_string()),
         };
-        return with_error_parents(vec![kind]);
+        return with_error_parents(vec![String::from(kind)]);
     }
     class_lineage(vm, class)
 }
@@ -6338,8 +6343,8 @@ pub(crate) fn make_error_value(message: &str) -> Value {
     };
 
     let mut fields = crate::instructions::FieldMap::default();
-    fields.insert(Key::from("kind"), Value::Str(kind.to_string()));
-    fields.insert(Key::from("message"), Value::Str(message.to_string()));
+    fields.insert(Key::from("kind"), Value::Str(crate::text::Text::from(kind.to_string())));
+    fields.insert(Key::from("message"), Value::Str(crate::text::Text::from(message.to_string())));
     Value::new_object("Error".to_string(), fields)
 }
 
@@ -6941,7 +6946,7 @@ mod tests {
     fn truthiness_covers_empty_collections() {
         assert!(!is_truthy(&Value::Nil));
         assert!(!is_truthy(&Value::Int(0)));
-        assert!(!is_truthy(&Value::Str(String::new())));
+        assert!(!is_truthy(&Value::Str(crate::text::Text::from(String::new()))));
         assert!(!is_truthy(&Value::new_list(vec![])));
         assert!(is_truthy(&Value::Int(1)));
         assert!(is_truthy(&Value::new_list(vec![Value::Int(1)])));

@@ -431,7 +431,7 @@ pub static NEXT: NativeVmDef = NativeVmDef {
 
 fn attribute_name(value: &Value, function: &str) -> Result<String, String> {
     match value {
-        Value::Str(name) => Ok(name.clone()),
+        Value::Str(name) => Ok(String::from(name.clone())),
         other => Err(format!(
             "{}(): attribute name must be a string, not {}",
             function,
@@ -774,7 +774,7 @@ pub static PRINT: NativeVmDef = NativeVmDef {
         let flush = is_truthy(&args.pop().unwrap_or(Value::Nil));
         let text_arg = |v: Value, default: &str, name: &str| match v {
             Value::Nil => Ok(default.to_string()),
-            Value::Str(s) => Ok(s),
+            Value::Str(s) => Ok(s.to_string()),
             other => Err(format!("{} must be None or a string, not {}", name, type_name(&other))),
         };
         let end = text_arg(args.pop().unwrap_or(Value::Nil), "\n", "end")?;
@@ -808,7 +808,7 @@ pub static FORMAT: NativeVmDef = NativeVmDef {
     func: |vm, args| {
         let spec = match &args[1] {
             Value::Nil => String::new(),
-            Value::Str(spec) => spec.clone(),
+            Value::Str(spec) => String::from(spec.clone()),
             other => {
                 return Err(format!(
                     "format() argument 2 must be str, not {}",
@@ -817,7 +817,7 @@ pub static FORMAT: NativeVmDef = NativeVmDef {
             }
         };
         let text = vm.render(&args[0], false)?;
-        crate::format_spec::format_value_with(&args[0], &spec, &text).map(Value::Str)
+        crate::format_spec::format_value_with(&args[0], &spec, &text).map(|s| Value::Str(s.into()))
     },
 };
 
@@ -841,7 +841,7 @@ pub static JOIN: NativeVmDef = NativeVmDef {
         };
         let items = items_of(vm, source, "join")?;
         let parts: Vec<String> = items.iter().map(crate::builtins::as_text).collect();
-        Ok(Value::Str(parts.join(&sep)))
+        Ok(Value::Str(crate::text::Text::from(parts.join(&sep))))
     },
 };
 
@@ -853,7 +853,7 @@ fn type_name_of_classinfo(vm: &VM, info: &Value) -> Option<String> {
     match info {
         Value::Class(class) => Some(class.name.clone()),
         Value::Type(name) => Some(name.to_string()),
-        Value::Str(name) => Some(name.clone()),
+        Value::Str(name) => Some(String::from(name.clone())),
         Value::NativeVm(def, None) => Some(def.name.to_string()),
         Value::NativeFunction(f) => vm.globals.iter().find_map(|(name, v)| match v {
             Value::NativeFunction(g) if std::ptr::fn_addr_eq(*g, *f) => Some(name.clone()),
@@ -1142,7 +1142,7 @@ pub static DIR: NativeVmDef = NativeVmDef {
         match &args[0] {
             Value::Object(class, fields) => {
                 names.extend(fields.borrow().keys().filter_map(|k| match k {
-                    crate::instructions::Key::Str(s) => Some(s.clone()),
+                    crate::instructions::Key::Str(s) => Some(s.to_string()),
                     _ => None,
                 }));
                 for owner in vm.mro(class) {
@@ -1162,7 +1162,7 @@ pub static DIR: NativeVmDef = NativeVmDef {
             }
             Value::Dict(d) if vm.is_module_namespace(d) => {
                 names.extend(d.borrow().keys().filter_map(|k| match k {
-                    crate::instructions::Key::Str(s) => Some(s.clone()),
+                    crate::instructions::Key::Str(s) => Some(s.to_string()),
                     _ => None,
                 }));
             }
@@ -1171,7 +1171,7 @@ pub static DIR: NativeVmDef = NativeVmDef {
         names.retain(|n| !n.contains('#'));
         names.sort();
         names.dedup();
-        Ok(Value::new_list(names.into_iter().map(Value::Str).collect()))
+        Ok(Value::new_list(names.into_iter().map(|s| Value::Str(s.into())).collect()))
     },
 };
 
@@ -1213,7 +1213,7 @@ pub static GLOBALS: NativeVmDef = NativeVmDef {
 pub static REPR: NativeVmDef = NativeVmDef {
     name: "repr",
     params: &["value"],
-    func: |vm, args| Ok(Value::Str(vm.render(&args[0], true)?)),
+    func: |vm, args| Ok(Value::Str(crate::text::Text::from(vm.render(&args[0], true)?))),
 };
 
 pub static STR: NativeVmDef = NativeVmDef {
@@ -1222,8 +1222,8 @@ pub static STR: NativeVmDef = NativeVmDef {
     // from `str(nil)`.
     params: &["*value"],
     func: |vm, args| match &args[0] {
-        Value::Tuple(items) if items.is_empty() => Ok(Value::Str(String::new())),
-        Value::Tuple(items) if items.len() == 1 => Ok(Value::Str(vm.render(&items[0], false)?)),
+        Value::Tuple(items) if items.is_empty() => Ok(Value::Str(crate::text::Text::from(String::new()))),
+        Value::Tuple(items) if items.len() == 1 => Ok(Value::Str(crate::text::Text::from(vm.render(&items[0], false)?))),
         _ => Err("str() takes at most 1 argument".to_string()),
     },
 };
