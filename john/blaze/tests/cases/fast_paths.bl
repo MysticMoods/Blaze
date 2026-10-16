@@ -75,3 +75,40 @@ if [] or 0 or "" {
 } else {
     print("all falsy")
 }
+
+# --- calls and returns ------------------------------------------------------
+# The fast call takes only a positional call with exactly as many arguments as
+# a plain function has parameters; the fast return only a return that stays in
+# the run and that no `finally` or constructor needs. Each line below sits on
+# one side of an edge, and must answer exactly as the general path does.
+def two(a, b) { return a * 10 + b }
+def with_default(a, b=5) { return a + b }
+def gathers(a, *rest) { return [a, rest] }
+def named(a, *, b=1) { return a - b }
+print(two(1, 2), with_default(1), with_default(1, 2), gathers(1, 2, 3), named(5, b=2))
+def make_adder(n) {
+    def add(x) { return x + n }
+    return add
+}
+print(make_adder(3)(4))
+class Box {
+    def __init__(self, v) { self.v = v; return 99 }
+    def get(self) { return self.v }
+    def plus(self, k, extra=0) { return self.v + k + extra }
+}
+b = Box(7)
+print(b.v, b.get(), b.plus(1), b.plus(1, 2))
+def guarded() {
+    try { return "from try" } finally { print("finally ran") }
+}
+print(guarded())
+def nested_return(x) { return [y * 2 for y in [x]] }
+print(sorted([3, 1, 2], key=lambda v: nested_return(v)[0]))
+def counter(n) {
+    i = 0
+    while i < n { yield i; i += 1 }
+    return "done"
+}
+print(list(counter(3)))
+def deep(n) { return 0 if n == 0 else 1 + deep(n - 1) }
+print(deep(500))

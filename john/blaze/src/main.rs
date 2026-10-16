@@ -330,6 +330,10 @@ fn run_source(code: &str, file_path: &str) -> bool {
     }
 
     let bytecode = compiler::compile_to_bytecode(ast_tree, 0);
+    // A developer's view of what the compiler produced, for work on the VM.
+    if env::var_os("BLAZE_DUMP_BYTECODE").is_some() {
+        dump_bytecode(&bytecode);
+    }
 
     let mut my_vm = vm::VM::new(&bytecode);
     if let Err(e) = my_vm.run() {
@@ -337,6 +341,23 @@ fn run_source(code: &str, file_path: &str) -> bool {
         return false;
     }
     true
+}
+
+/// Print every instruction with its index, marking where each function and
+/// method begins, to stderr. Set `BLAZE_DUMP_BYTECODE` to see it.
+fn dump_bytecode(program: &compiler::CompiledProgram) {
+    let mut starts: Vec<(usize, &str)> = program
+        .functions
+        .iter()
+        .map(|(name, start)| (*start, name.as_str()))
+        .collect();
+    starts.sort();
+    for (pc, instruction) in program.instructions.iter().enumerate() {
+        for (_, name) in starts.iter().filter(|(start, _)| *start == pc) {
+            eprintln!("--- {}", name);
+        }
+        eprintln!("{:5}  {:?}", pc, instruction);
+    }
 }
 
 /// Whether `code` parses, reporting the errors if it does not.

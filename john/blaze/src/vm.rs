@@ -1173,8 +1173,79 @@ impl VM {
     /// the general arm it shortcuts; it is never the definition of an
     /// instruction.
     #[inline(always)]
-    fn fast_step(&mut self, instruction: &Instruction, pc: &mut usize) -> bool {
+    fn fast_step(&mut self, instruction: &Instruction, pc: &mut usize, base_depth: usize) -> bool {
         match *instruction {
+            // A plain call: positional arguments, exactly as many as a plain
+            // function's parameters -- no defaults to fill, no `*args`,
+            // `**kwargs`, or keyword-only parameters, not a generator or a
+            // coroutine. The arguments move straight into the new frame's
+            // slots. Anything else takes `CallDynamic`'s general arm, which this
+            // must agree with exactly.
+            Instruction::CallDynamic(Args::Fixed(count), None) => {
+                // A function, a closure, or a method bound to its receiver --
+                // which takes the first slot, so the method has one more
+                // parameter than the call has arguments.
+                let (name, start, sig, captured, receiver) = match self.stack.last() {
+                    Some(Value::Function(f)) => {
+                        (Rc::clone(&f.name), f.start, Rc::clone(&f.sig), Vec::new(), None)
+                    }
+                    Some(Value::Closure(c)) => {
+                        let f = &c.function;
+                        (Rc::clone(&f.name), f.start, Rc::clone(&f.sig), c.captured.clone(), None)
+                    }
+                    Some(Value::BoundMethod(bound)) => {
+                        let Some(sig) = bound.entry.sig.clone() else { return false };
+                        let receiver = Value::Object(bound.class.clone(), bound.fields.clone());
+                        (Rc::clone(&bound.entry.mangled), bound.entry.start, sig, Vec::new(), Some(receiver))
+                    }
+                    _ => return false,
+                };
+                let params = count + usize::from(receiver.is_some());
+                if sig.params.len() != params
+                    || sig.kwonly != 0
+                    || sig.vararg.is_some()
+                    || sig.kwarg.is_some()
+                    || sig.is_generator
+                    || sig.is_async
+                    || sig.slot_count < params
+                    || self.stack.len() < count + 1
+                {
+                    return false;
+                }
+                self.stack.pop();
+                let mut slots = Vec::with_capacity(sig.slot_count);
+                slots.extend(receiver);
+                let first = self.stack.len() - count;
+                slots.extend(self.stack.drain(first..));
+                slots.resize(sig.slot_count, Value::Nil);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.pc = *pc;
+                }
+                self.frames.push(Frame {
+                    pc: start,
+                    slots,
+                    cells: FastMap::default(),
+                    captured,
+                    func_name: Some(name),
+                    discard_return: false,
+                });
+                *pc = start;
+            }
+            // A return that stays inside this run (the caller's frame is above
+            // `base_depth`) from a frame that owns no `try` handler -- so no
+            // `finally` can intercept it -- and is not a constructor's.
+            // `perform_return` decides everything else.
+            Instruction::Return => {
+                let depth = self.frames.len();
+                if depth <= base_depth + 1
+                    || self.try_handlers.last().is_some_and(|h| h.0 >= depth)
+                    || self.frames.last().is_none_or(|f| f.discard_return)
+                {
+                    return false;
+                }
+                self.frames.pop();
+                *pc = self.frames.last().expect("checked above").pc;
+            }
             Instruction::LoadLocal(slot) => {
                 let Some(value) = self.frames.last().and_then(|f| f.slots.get(slot as usize)) else {
                     return false;
@@ -1374,7 +1445,7 @@ impl VM {
                 // The commonest instructions, on the operands they almost always
                 // see, without entering the dispatch closure below — whose call,
                 // register saves, and stack probe cost more than the work.
-                if self.throwing.is_none() && self.fast_step(instruction, &mut pc) {
+                if self.throwing.is_none() && self.fast_step(instruction, &mut pc, base_depth) {
                     continue;
                 }
                 // Anything a builtin roots during this instruction is released
