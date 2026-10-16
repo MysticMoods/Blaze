@@ -901,6 +901,29 @@ fn list_count(args: Vec<Value>) -> Result<Value, String> {
     Ok(Value::Int(n as i64))
 }
 
+/// `count` for any sequence that is not a list -- a tuple, a range, a set.
+/// These used to share the list's implementation, which refused anything
+/// else, so `(1, 2, 1).count(1)` was a TypeError.
+fn seq_count(args: Vec<Value>) -> Result<Value, String> {
+    let receiver = args.first().ok_or("count() requires a receiver")?;
+    let needle = args.get(1).ok_or("count() requires a value")?;
+    let items = sequence_items(receiver)
+        .ok_or_else(|| format!("count() is not defined on {}", type_name(receiver)))?;
+    Ok(Value::Int(items.iter().filter(|v| *v == needle).count() as i64))
+}
+
+/// `index` for a tuple or a range, with Python's message.
+fn seq_index(args: Vec<Value>) -> Result<Value, String> {
+    let receiver = args.first().ok_or("index() requires a receiver")?;
+    let needle = args.get(1).ok_or("index() requires a value")?;
+    let kind = type_name(receiver);
+    let items = sequence_items(receiver).ok_or_else(|| format!("index() is not defined on {}", kind))?;
+    match items.iter().position(|v| v == needle) {
+        Some(i) => Ok(Value::Int(i as i64)),
+        None => Err(format!("ValueError: {}.index(x): x not in {}", kind, kind)),
+    }
+}
+
 fn list_extend(args: Vec<Value>) -> Result<Value, String> {
     let l = want_list(&args, 0, "extend")?;
     let extra = args
@@ -1617,8 +1640,8 @@ fn bytes_needle(arg: Option<&Value>, who: &str) -> Result<Vec<u8>, String> {
 }
 
 const SEQ_METHODS: &[(&str, Native)] = &[
-    ("count", list_count),
-    ("index", list_index),
+    ("count", seq_count),
+    ("index", seq_index),
     ("join", str_join),
 ];
 
