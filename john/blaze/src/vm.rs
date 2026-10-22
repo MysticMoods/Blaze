@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use crate::fxhash::FastMap;
 use crate::compiler::MethodKind;
 use crate::compiler::FunctionSignature;
-use crate::instructions::{format_value, Args, Instruction, IntOp, IterState, Key, MatchOp, MethodEntry, StrKey, Value};
+use crate::instructions::{format_value, Args, Instruction, IntOp, IterState, Key, MatchOp, MethodEntry, Value};
 use num_bigint::BigInt;
 use crate::compiler::CompiledProgram;
 use std::cell::RefCell;
@@ -895,13 +895,19 @@ impl VM {
 
     /// `obj.prop = value`: a property's setter if it has one, otherwise the
     /// field. The whole of `SetProperty`, shared with `setattr`.
-    pub(crate) fn set_attribute(&mut self, obj: Value, prop: &String, value: Value) -> Result<(), String> {
-        self.set_attribute_at(obj, prop, value, None)
+    pub(crate) fn set_attribute(&mut self, obj: Value, prop: &str, value: Value) -> Result<(), String> {
+        self.set_attribute_at(obj, &crate::text::Text::from(prop), value, None)
     }
 
     /// `set_attribute`, from the instruction at `site`, whose inline cache
     /// answers the property check without a lookup; see `method_entry_at`.
-    fn set_attribute_at(&mut self, obj: Value, prop: &String, value: Value, site: Option<usize>) -> Result<(), String> {
+    fn set_attribute_at(
+        &mut self,
+        obj: Value,
+        prop: &crate::text::Text,
+        value: Value,
+        site: Option<usize>,
+    ) -> Result<(), String> {
         match obj {
             Value::Object(ref class_name, ref d) => {
                 // A property is looked up before the field
@@ -934,10 +940,10 @@ impl VM {
                     // Overwriting an existing field is the
                     // common case, and needs no new key.
                     let mut fields = d.borrow_mut();
-                    match fields.get_mut(StrKey(prop).view()) {
+                    match fields.get_str_mut(prop) {
                         Some(slot) => *slot = value,
                         None => {
-                            fields.insert(Key::from(prop.as_str()), value);
+                            fields.insert(Key::Str(prop.clone()), value);
                         }
                     }
                 }
@@ -950,7 +956,7 @@ impl VM {
                     let mut fields = class.fields.borrow_mut();
                     match fields.iter_mut().find(|(name, _)| name == prop) {
                         Some(slot) => slot.1 = value,
-                        None => fields.push((prop.clone(), value)),
+                        None => fields.push((prop.to_string(), value)),
                     }
                 }
                 self.instance_templates.borrow_mut().clear();
@@ -984,14 +990,11 @@ impl VM {
 
     /// `push_attribute`, from the instruction at `site`; see `method_entry_at`.
     fn push_attribute_at(&mut self, obj: Value, prop: &String, site: Option<usize>) -> Result<(), String> {
-        // Field names and string dict keys are the same shape,
-        // so one borrowed key serves both, with no allocation.
-        let prop_key = StrKey(prop);
-        let prop_key = prop_key.view();
-
+        // Field names and string dict keys are the same shape, so one
+        // lookup by name serves both, with no allocation.
         // Builtin method call: `xs.append`, `s.upper`, and so on.
         // Dict keys win over methods so data access is never shadowed.
-        let is_dict_key = matches!(&obj, Value::Dict(d) if d.borrow().contains_key(prop_key));
+        let is_dict_key = matches!(&obj, Value::Dict(d) if d.borrow().contains_str(prop));
         if !is_dict_key {
             // A method of a primitive type resolves straight to
             // its implementation, so shadowing the free function
@@ -1080,7 +1083,7 @@ impl VM {
 
         match &obj {
             Value::Dict(d) => {
-                let found = d.borrow().get(prop_key).cloned();
+                let found = d.borrow().get_str(prop).cloned();
                 match found {
                     Some(val) => self.stack.push(val),
                     None => {
@@ -1089,7 +1092,7 @@ impl VM {
                 }
             }
             Value::Object(class_name, d) => {
-                let field = d.borrow().get(prop_key).cloned();
+                let field = d.borrow().get_str(prop).cloned();
                 if let Some(val) = field {
                     self.stack.push(val);
                 } else {
@@ -1331,7 +1334,7 @@ impl VM {
                 let Some(Value::Object(class, fields)) = self.stack.last() else {
                     return false;
                 };
-                if fields.borrow().contains_key(StrKey(prop).view()) {
+                if fields.borrow().contains_str(prop) {
                     return false;
                 }
                 let (class, fields) = (Rc::clone(class), Rc::clone(fields));
@@ -1472,7 +1475,7 @@ impl VM {
                 let Some(Value::Object(_, fields)) = self.stack.last() else {
                     return false;
                 };
-                let Some(value) = fields.borrow().get(StrKey(prop).view()).cloned() else {
+                let Some(value) = fields.borrow().get_str(prop).cloned() else {
                     return false;
                 };
                 *self.stack.last_mut().expect("checked above") = value;
@@ -1612,7 +1615,7 @@ impl VM {
                 let Some(Value::Object(_, fields)) = self.fast_local(slot) else {
                     return false;
                 };
-                let Some(value) = fields.borrow().get(StrKey(name).view()).cloned() else {
+                let Some(value) = fields.borrow().get_str(name).cloned() else {
                     return false;
                 };
                 self.stack.push(value);
@@ -3290,7 +3293,7 @@ impl VM {
                                     type_name(source)
                                 ));
                             };
-                            let member = d.borrow().get(StrKey(name).view()).cloned();
+                            let member = d.borrow().get_str(name).cloned();
                             match member {
                                 Some(v) => self.stack.push(v),
                                 None => {
@@ -3633,7 +3636,7 @@ impl VM {
                                 ) => true,
                                 // A key of that name wins over the method, as
                                 // `GetProperty` decides.
-                                Some(Value::Dict(d)) => !d.borrow().contains_key(StrKey(prop).view()),
+                                Some(Value::Dict(d)) => !d.borrow().contains_str(prop),
                                 _ => false,
                             };
                             let native = if direct && self.stack.len() > count {

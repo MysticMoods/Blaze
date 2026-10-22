@@ -529,7 +529,7 @@ impl Eq for dyn KeyView + '_ {}
 
 impl From<&str> for Key {
     fn from(s: &str) -> Key {
-        Key::Str(crate::text::Text::from(s.to_string()))
+        Key::Str(crate::text::Text::from(s))
     }
 }
 
@@ -2030,7 +2030,9 @@ pub enum Instruction {
     ExitTry,
     /// Class name and the number of constructor arguments on the stack.
     Instantiate(String, usize, Option<Rc<Vec<String>>>),
-    SetProperty(String),
+    /// The name as a `Text`, so a new field's key is a reference-count bump
+    /// rather than an allocation: `init` adds every field it sets.
+    SetProperty(crate::text::Text),
     Import(String),
     GetProperty(String),
     /// `obj.name(args)` with `count` positional arguments: the receiver is on

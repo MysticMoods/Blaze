@@ -143,6 +143,36 @@ impl FieldMap {
         self.len() == 0
     }
 
+    /// The field called `name`. The same answer as `get(StrKey(name).view())`,
+    /// without the comparison going through `dyn KeyView` for every pair --
+    /// two virtual calls each, on every `self.x`.
+    #[inline]
+    pub fn get_str(&self, name: &str) -> Option<&Value> {
+        match self {
+            FieldMap::Small(pairs) => pairs
+                .iter()
+                .find(|(k, _)| matches!(k, Key::Str(s) if s.as_str() == name))
+                .map(|(_, v)| v),
+            FieldMap::Hashed(_) => self.get(crate::instructions::StrKey(name).view()),
+        }
+    }
+
+    #[inline]
+    pub fn get_str_mut(&mut self, name: &str) -> Option<&mut Value> {
+        match self {
+            FieldMap::Small(pairs) => pairs
+                .iter_mut()
+                .find(|(k, _)| matches!(k, Key::Str(s) if s.as_str() == name))
+                .map(|(_, v)| v),
+            FieldMap::Hashed(_) => self.get_mut(crate::instructions::StrKey(name).view()),
+        }
+    }
+
+    #[inline]
+    pub fn contains_str(&self, name: &str) -> bool {
+        self.get_str(name).is_some()
+    }
+
     pub fn get<Q>(&self, key: &Q) -> Option<&Value>
     where
         Key: Borrow<Q>,
@@ -410,6 +440,27 @@ impl std::ops::Index<&Key> for FieldMap {
 mod tests {
     use super::*;
     use crate::instructions::StrKey;
+
+    /// `get_str` skips `dyn KeyView`, so it must still find exactly what
+    /// `get` finds -- in the list form and the hashed one, and never a key of
+    /// another type that happens to print alike.
+    #[test]
+    fn a_lookup_by_name_agrees_with_get() {
+        for size in [3, 40] {
+            let mut map = FieldMap::default();
+            for i in 0..size {
+                map.insert(Key::from(format!("f{i}").as_str()), Value::Int(i));
+            }
+            map.insert(Key::Int(7), Value::Int(-1));
+            for name in ["f0", "f2", "f39", "7", "", "missing"] {
+                let general = map.get(StrKey(name).view()).cloned();
+                assert_eq!(map.get_str(name).cloned(), general, "{name} in {size}");
+                assert_eq!(map.contains_str(name), general.is_some());
+            }
+            *map.get_str_mut("f1").expect("present") = Value::Int(100);
+            assert_eq!(map.get(StrKey("f1").view()), Some(&Value::Int(100)));
+        }
+    }
 
     #[test]
     fn behaves_alike_in_both_forms() {

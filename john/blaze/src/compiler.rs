@@ -1071,7 +1071,7 @@ pub fn compile_statement_in(
         StatementNode::SetProperty { obj, property, value } => {
             compile_expr(&obj, program, spans, &span, scope, pending);
             compile_expr(&value, program, spans, &span, scope, pending);
-            program.push(Instruction::SetProperty(property.clone()));
+            program.push(Instruction::SetProperty(property.as_str().into()));
             spans.push(span.clone());
         }
         StatementNode::CompoundAssign { target, operator, value } => {
@@ -1094,7 +1094,7 @@ pub fn compile_statement_in(
                     spans.push(span.clone());
                     compile_expr(&value, program, spans, &span, scope, pending);
                     emit_binary_op(&operator, program, spans, &span);
-                    program.push(Instruction::SetProperty(property));
+                    program.push(Instruction::SetProperty(property.as_str().into()));
                     spans.push(span.clone());
                 }
                 Expr::Index { array, index } => {
