@@ -1470,6 +1470,39 @@ impl VM {
                 }
                 *slot = self.stack.pop().expect("checked above");
             }
+            // `obj.name = value` on an object whose class has no property of
+            // that name: overwrite the field, or add it -- what
+            // `set_attribute_at` does there, with the same per-site lookup
+            // deciding. A property, a class, a module, or a borrowed object is
+            // the general arm's.
+            Instruction::SetProperty(ref prop) => {
+                let n = self.stack.len();
+                if n < 2 {
+                    return false;
+                }
+                let Value::Object(class, fields) = &self.stack[n - 2] else {
+                    return false;
+                };
+                let (class, fields) = (Rc::clone(class), Rc::clone(fields));
+                if self
+                    .method_entry_at(Some(*pc - 1), &class, prop)
+                    .is_some_and(|entry| entry.kind == Some(MethodKind::Property))
+                {
+                    return false;
+                }
+                let Ok(mut map) = fields.try_borrow_mut() else {
+                    return false;
+                };
+                let value = self.stack.pop().expect("checked above");
+                match map.get_str_mut(prop) {
+                    Some(slot) => crate::instructions::overwrite(slot, value),
+                    None => {
+                        map.insert(Key::Str(prop.clone()), value);
+                    }
+                }
+                drop(map);
+                self.stack.pop();
+            }
             // A field that exists. A missing one may be a method or a property.
             Instruction::GetProperty(ref prop) => {
                 let Some(Value::Object(_, fields)) = self.stack.last() else {
