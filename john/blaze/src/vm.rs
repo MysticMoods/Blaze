@@ -57,6 +57,9 @@ enum Fast<'c> {
     Checks,
 }
 
+/// See `VM::native_sites`: a receiver kind, and the method it reached.
+type NativeSite = (u8, Option<crate::builtins::Native>);
+
 /// One attribute instruction's inline cache: the class it last saw, and what
 /// looking the attribute up as a method found for that class.
 type SiteEntry = (Rc<str>, Option<Rc<MethodEntry>>);
@@ -171,6 +174,12 @@ pub struct VM {
     /// instruction's position: see `method_entry_at`. Cleared with the other
     /// class caches.
     site_cache: RefCell<Vec<Option<SiteEntry>>>,
+    /// `obj.name(..)` on a built-in value: per instruction, the receiver kind
+    /// last seen (`builtin_kind`) and the method that answered for it -- or
+    /// `None` when the call is not a plain built-in one. A built-in type's
+    /// methods never change, so nothing ever invalidates it; it spares a
+    /// linear search of the method table (47 names for `str`) on every call.
+    native_sites: RefCell<Vec<Option<NativeSite>>>,
     /// `mro`'s answers. C3 linearization allocates on every call.
     mro_cache: RefCell<FastMap<String, Rc<Vec<String>>>>,
     /// Each class's seeded fields, base-first, once `check_bases` has passed
@@ -720,6 +729,7 @@ impl VM {
             modules_by_name: HashMap::new(),
             method_cache: RefCell::new(FastMap::default()),
             site_cache: RefCell::new(Vec::new()),
+            native_sites: RefCell::new(Vec::new()),
             mro_cache: RefCell::new(FastMap::default()),
             instance_templates: RefCell::new(FastMap::default()),
             isolate,
@@ -1668,6 +1678,29 @@ impl VM {
             _ => return false,
         }
         true
+    }
+
+    /// The built-in method a plain call of `prop` on `receiver` reaches -- not
+    /// one taking a callback (`callbacks::method_for`), which goes the general
+    /// way -- remembered for the instruction at `site`; see `native_sites`.
+    fn builtin_method_at(&self, site: usize, receiver: &Value, prop: &str) -> Option<crate::builtins::Native> {
+        let kind = builtin_kind(receiver)?;
+        if let Some(Some((seen, answer))) = self.native_sites.borrow().get(site) {
+            if *seen == kind {
+                return *answer;
+            }
+        }
+        let answer = if crate::callbacks::method_for(receiver, prop).is_some() {
+            None
+        } else {
+            crate::builtins::method_for(receiver, prop).map(|(_, f)| f)
+        };
+        let mut cache = self.native_sites.borrow_mut();
+        if cache.len() <= site {
+            cache.resize(site + 1, None);
+        }
+        cache[site] = Some((kind, answer));
+        answer
     }
 
     /// Local `slot` of the running frame, for the fast paths: only the stack's
@@ -3674,11 +3707,7 @@ impl VM {
                             };
                             let native = if direct && self.stack.len() > count {
                                 let receiver = self.stack.last().expect("checked above");
-                                if crate::callbacks::method_for(receiver, prop).is_some() {
-                                    None
-                                } else {
-                                    crate::builtins::method_for(receiver, prop).map(|(_, f)| f)
-                                }
+                                self.builtin_method_at(pc - 1, receiver, prop)
                             } else {
                                 None
                             };
@@ -7196,6 +7225,21 @@ fn int_true_div(a: &BigInt, b: &BigInt) -> Result<f64, String> {
         return Err("integer division result too large for a float".to_string());
     }
     Ok(sign * value)
+}
+
+/// Which built-in type a value is, for `VM::native_sites`: a method lookup
+/// depends on nothing else. `None` for a value with no built-in methods.
+fn builtin_kind(value: &Value) -> Option<u8> {
+    Some(match value {
+        Value::Str(_) => 1,
+        Value::Bytes(_) => 2,
+        Value::List(_) => 3,
+        Value::Dict(_) => 4,
+        Value::Tuple(_) => 5,
+        Value::Range(_) => 6,
+        Value::Set(_) => 7,
+        _ => return None,
+    })
 }
 
 /// One step of a range or list iterator, by the same rules as
