@@ -922,9 +922,26 @@ function body is local to it unless it appears in a `global` declaration.
 
 Two storage classes, and the compiler picks between them via `compiler::Scope`:
 
-- **Function locals** → `Frame::slots: Vec<Value>`, reached by `LoadLocal(u16)` /
-  `StoreLocal(u16)`. Parameters occupy slots `0..params.len()` (then the vararg), so
-  `bind_arguments` fills them positionally.
+- **Function locals** → **the operand stack itself**, `VM::stack[base..base +
+  locals]` for the running frame (`Frame::base`, `Frame::locals`), reached by
+  `LoadLocal(u16)` / `StoreLocal(u16)`. Parameters occupy slots `0..params.len()`
+  (then the vararg), so `bind_arguments` fills them positionally. This is
+  CPython's layout: a call's arguments are already where the callee's first
+  slots belong, so the fast call paths allocate and move nothing, and a return
+  pops its result, truncates the stack to `base`, and pushes the result back.
+  Three rules hold it together. **`VM::frame_base` caches the running frame's
+  base** and every change to `frames` must be followed by `sync_base` -- the
+  fast reads `debug_assert` that the two agree, so a missed one fails the test
+  suite (deleting one sync fails the goldens). **A suspended generator's frame
+  is detached**: its locals are the start of `GenState::stack` and its `base` is
+  relative to that slice; `resume_with` makes it absolute and suspension makes
+  it relative again. And **an error path that drops frames must drop their part
+  of the stack too** -- every one restores a saved stack length or reaches a
+  handler that truncates to its own depth. The fast paths check a slot only
+  against the stack's bounds, not the frame's count of locals (`fast_local`);
+  checking both cost 5% on a tight loop, and the general arm still reports a
+  slot past the count as an error. Measured: a call costs 21% fewer machine
+  instructions, fib runs 29% faster.
 - **Module-level bindings** → `VM::globals`, reached by `LoadGlobal(name)` /
   `StoreGlobal(name)`. Module level stays name-keyed on purpose: `import` enumerates a
   module's globals by name, and the REPL adds bindings one entry at a time.
@@ -1337,7 +1354,8 @@ Four rules:
 
 1. **A suspended generator is a GC root of its own kind.** Its frame is not on the
    frame stack, which is all the collector walks, so `mark_generator` walks the
-   frame's slots, cells, captures, pending return, and saved operands. Without it,
+   frame's cells and captures, its pending return, and its saved stack -- which
+   begins with its locals. Without it,
    every local of every suspended generator is collectable — a silent wrong answer.
    The `seen` insert on the `GenState` pointer is the cycle guard: a generator can
    reach itself through one of its own locals.
@@ -1640,10 +1658,10 @@ is forbidden by `perf_event_paranoid`):
   Blaze that called it. Samples land on stalled instructions, so a hot
   `write<Value>` is often a wait on something earlier, not the write.
 
-Two measured dead ends, so nobody repeats them: pooling `Frame::slots`
-buffers (glibc's per-thread cache already makes that malloc nearly free), and
-boxing `Frame`'s closure fields to shrink it from 112 bytes to 64. Neither
-moved a benchmark.
+Two measured dead ends, so nobody repeats them: pooling the per-call locals
+buffers that frames had before locals moved onto the stack (glibc's per-thread
+cache made that malloc nearly free -- moving the locals was what paid), and
+boxing `Frame`'s closure fields to shrink it. Neither moved a benchmark.
 
 The rules the speedups rest on:
 
@@ -1815,8 +1833,9 @@ clears a container that is still in use.** The symptom is an emptied list or a
 missing key, far from the cause; every entry below was once exactly that bug:
 
 - the operand stack, the globals (classes live there, and marking a class marks
-  its constant field defaults), and every running frame's slots, cells, and
-  captures — which include a `finally` block's entry reason, error and all;
+  its constant field defaults) -- which holds every running frame's locals,
+  including a `finally` block's entry reason, error and all -- and every
+  running frame's cells and captures;
 - `pending_error`, the module cache, and every function's parameter defaults,
   which are built once and deep-copied into each call;
 - `native_roots` — values a builtin holds in Rust across a callback (see the

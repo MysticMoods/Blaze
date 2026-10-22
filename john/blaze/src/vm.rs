@@ -19,9 +19,19 @@ pub fn set_main_source(code: &str, file: &str) {
 
 pub struct Frame {
     pub pc: usize,
-    /// Function locals, indexed by the slot the resolver assigned at compile
-    /// time. Empty for the module-level frame, whose bindings are globals.
-    pub slots: Vec<Value>,
+    /// Where this frame's locals begin on the operand stack. A running frame's
+    /// locals -- indexed by the slot the resolver assigned at compile time --
+    /// are `VM::stack[base..base + locals]`, and its operands sit above them,
+    /// as in CPython: a call's arguments are already in place as the callee's
+    /// first slots, so entering a function allocates nothing and moves
+    /// nothing, and a return truncates the stack back to `base`. A suspended
+    /// generator's frame is detached, and then `base` is relative to the
+    /// generator's own saved slice of the stack (`GenState::stack`), whose first
+    /// `locals` values are its locals. See `VM::local`, `enter_frame`.
+    pub base: usize,
+    /// How many locals the frame has: none for the module-level frame, whose
+    /// bindings are globals.
+    pub locals: usize,
     /// Locals that a nested function closes over, kept in shared cells so the
     /// closure and this frame see each other's writes.
     /// `FastMap` rather than `HashMap`: every call builds one, and the
@@ -76,6 +86,12 @@ struct SourceRegion {
 
 pub struct VM {
     pub stack: Vec<Value>,
+    /// The running frame's `Frame::base`, kept here so that reading a local
+    /// is one addition, not a walk to the last frame first. **Every change to
+    /// `frames` must be followed by `sync_base`**; `fast_local` checks the two
+    /// agree in debug builds, which the test suite runs, so a missed one fails
+    /// the tests instead of reading the wrong local.
+    pub(crate) frame_base: usize,
     pub frames: Vec<Frame>,
     pub functions: FastMap<String, usize>,
     /// Behind an `Rc`, because every call needs its callee's signature and
@@ -678,10 +694,12 @@ impl VM {
 
         let vm = Self {
             stack: Vec::new(),
+            frame_base: 0,
             // The module-level frame holds no slots; its bindings are globals.
             frames: vec![Frame {
                 pc: 0,
-                slots: Vec::new(),
+                base: 0,
+                locals: 0,
                 cells: FastMap::default(),
                 captured: Vec::new(),
                 func_name: Some(Rc::from("<main>")),
@@ -1213,22 +1231,27 @@ impl VM {
             return false;
         }
         self.stack.truncate(self.stack.len() - callee);
-        let mut slots = Vec::with_capacity(sig.slot_count);
-        slots.extend(receiver);
+        // The arguments are already in place as the callee's first slots; a
+        // bound receiver goes beneath them as slot 0, and the rest of the
+        // locals start as nil.
         let first = self.stack.len() - count;
-        slots.extend(self.stack.drain(first..));
-        slots.resize(sig.slot_count, Value::Nil);
+        if let Some(receiver) = receiver {
+            self.stack.insert(first, receiver);
+        }
+        self.stack.resize(first + sig.slot_count, Value::Nil);
         if let Some(frame) = self.frames.last_mut() {
             frame.pc = resume;
         }
         self.frames.push(Frame {
             pc: start,
-            slots,
+            base: first,
+            locals: sig.slot_count,
             cells: FastMap::default(),
             captured,
             func_name: Some(name),
             discard_return: false,
         });
+        self.sync_base();
         *pc = start;
         true
     }
@@ -1328,24 +1351,25 @@ impl VM {
                 {
                     return false;
                 }
+                // The receiver, on top, becomes slot 0 beneath the arguments.
                 self.stack.pop();
-                let mut slots = Vec::with_capacity(sig.slot_count);
-                slots.push(Value::Object(class, fields));
                 let first = self.stack.len() - count;
-                slots.extend(self.stack.drain(first..));
-                slots.resize(sig.slot_count, Value::Nil);
+                self.stack.insert(first, Value::Object(class, fields));
+                self.stack.resize(first + sig.slot_count, Value::Nil);
                 // Resume after the `CallDynamic` this call replaces.
                 if let Some(frame) = self.frames.last_mut() {
                     frame.pc = *pc + 1;
                 }
                 self.frames.push(Frame {
                     pc: entry.start,
-                    slots,
+                    base: first,
+                    locals: sig.slot_count,
                     cells: FastMap::default(),
                     captured: Vec::new(),
                     func_name: Some(Rc::clone(&entry.mangled)),
                     discard_return: false,
                 });
+                self.sync_base();
                 *pc = entry.start;
             }
             // A return that stays inside this run (the caller's frame is above
@@ -1360,27 +1384,36 @@ impl VM {
                 {
                     return false;
                 }
+                // The value on top of the frame's own part of the stack is the
+                // result; everything from the frame's base up is its own.
+                let base = self.frames.last().expect("checked above").base;
+                if self.stack.len() <= base {
+                    return false;
+                }
+                let result = self.stack.pop().expect("checked above");
+                self.stack.truncate(base);
+                self.stack.push(result);
                 self.frames.pop();
+                self.sync_base();
                 *pc = self.frames.last().expect("checked above").pc;
             }
             Instruction::LoadLocal(slot) => {
-                let Some(value) = self.frames.last().and_then(|f| f.slots.get(slot as usize)) else {
+                let Some(value) = self.fast_local(slot) else {
                     return false;
                 };
                 let value = value.clone();
                 self.stack.push(value);
             }
             Instruction::StoreLocal(slot) => {
-                let Some(frame) = self.frames.last_mut() else {
+                // The slot must lie below the value being stored.
+                let Some(frame) = self.frames.last() else {
                     return false;
                 };
-                let Some(target) = frame.slots.get_mut(slot as usize) else {
+                if frame.base + (slot as usize) + 1 >= self.stack.len() {
                     return false;
-                };
-                let Some(value) = self.stack.pop() else {
-                    return false;
-                };
-                crate::instructions::overwrite(target, value);
+                }
+                let value = self.stack.pop().expect("checked above");
+                crate::instructions::overwrite(self.fast_local_mut(slot).expect("checked above"), value);
             }
             Instruction::Push(ref value) => self.stack.push(value.clone()),
             Instruction::Jump(target) => *pc = target,
@@ -1505,7 +1538,7 @@ impl VM {
             // everything before changing anything, so a `false` leaves the
             // instruction it replaced to run as written.
             Instruction::LocalConstOp(slot, value, op) => {
-                let Some(Value::Int(a)) = self.frames.last().and_then(|f| f.slots.get(slot as usize)) else {
+                let Some(Value::Int(a)) = self.fast_local(slot) else {
                     return false;
                 };
                 let Some(result) = op.apply(*a, value) else {
@@ -1515,23 +1548,20 @@ impl VM {
                 *pc += 2;
             }
             Instruction::LocalConstOpStore(slot, value, op, store) => {
-                let Some(frame) = self.frames.last_mut() else {
-                    return false;
-                };
-                let Some(Value::Int(a)) = frame.slots.get(slot as usize) else {
+                let Some(Value::Int(a)) = self.fast_local(slot) else {
                     return false;
                 };
                 let Some(result) = op.apply(*a, value) else {
                     return false;
                 };
-                let Some(target) = frame.slots.get_mut(store as usize) else {
+                let Some(target) = self.fast_local_mut(store) else {
                     return false;
                 };
                 crate::instructions::overwrite(target, result);
                 *pc += 3;
             }
             Instruction::LocalConstBranch(slot, value, op, target) => {
-                let Some(Value::Int(a)) = self.frames.last().and_then(|f| f.slots.get(slot as usize)) else {
+                let Some(Value::Int(a)) = self.fast_local(slot) else {
                     return false;
                 };
                 if op.compare(*a, value) {
@@ -1541,12 +1571,7 @@ impl VM {
                 }
             }
             Instruction::LocalLocalOp(a, b, op) => {
-                let Some(frame) = self.frames.last() else {
-                    return false;
-                };
-                let (Some(Value::Int(a)), Some(Value::Int(b))) =
-                    (frame.slots.get(a as usize), frame.slots.get(b as usize))
-                else {
+                let (Some(Value::Int(a)), Some(Value::Int(b))) = (self.fast_local(a), self.fast_local(b)) else {
                     return false;
                 };
                 let Some(result) = op.apply(*a, *b) else {
@@ -1556,13 +1581,10 @@ impl VM {
                 *pc += 2;
             }
             Instruction::ForLocal(iterator, target, variable) => {
-                let Some(frame) = self.frames.last_mut() else {
-                    return false;
-                };
-                if variable as usize >= frame.slots.len() {
+                if self.fast_local(variable).is_none() {
                     return false;
                 }
-                let Some(Value::Iterator(state)) = frame.slots.get(iterator as usize) else {
+                let Some(Value::Iterator(state)) = self.fast_local(iterator) else {
                     return false;
                 };
                 // A range, the commonest loop, steps as a bare integer. Its
@@ -1580,16 +1602,14 @@ impl VM {
                 };
                 match next {
                     Some(value) => {
-                        crate::instructions::overwrite(&mut frame.slots[variable as usize], value);
+                        crate::instructions::overwrite(self.fast_local_mut(variable).expect("checked above"), value);
                         *pc += 2;
                     }
                     None => *pc = target,
                 }
             }
             Instruction::LocalProperty(slot, ref name) => {
-                let Some(Value::Object(_, fields)) =
-                    self.frames.last().and_then(|f| f.slots.get(slot as usize))
-                else {
+                let Some(Value::Object(_, fields)) = self.fast_local(slot) else {
                     return false;
                 };
                 let Some(value) = fields.borrow().get(StrKey(name).view()).cloned() else {
@@ -1612,6 +1632,61 @@ impl VM {
             _ => return false,
         }
         true
+    }
+
+    /// Local `slot` of the running frame, for the fast paths: only the stack's
+    /// own bounds are checked, not the frame's count of locals. The resolver
+    /// numbers slots below that count, so the two differ only for bytecode the
+    /// compiler never emits -- and `local`, which the general arm uses, still
+    /// reports that as an error. Checking both cost 5% on a tight loop.
+    #[inline(always)]
+    fn fast_local(&self, slot: u16) -> Option<&Value> {
+        debug_assert_eq!(Some(self.frame_base), self.frames.last().map(|f| f.base), "frame_base out of sync");
+        self.stack.get(self.frame_base + slot as usize)
+    }
+
+    #[inline(always)]
+    fn fast_local_mut(&mut self, slot: u16) -> Option<&mut Value> {
+        debug_assert_eq!(Some(self.frame_base), self.frames.last().map(|f| f.base), "frame_base out of sync");
+        self.stack.get_mut(self.frame_base + slot as usize)
+    }
+
+    /// Refresh `frame_base` after `frames` changed.
+    #[inline(always)]
+    pub(crate) fn sync_base(&mut self) {
+        self.frame_base = self.frames.last().map_or(0, |f| f.base);
+    }
+
+    /// Local `slot` of the running frame.
+    #[inline(always)]
+    pub(crate) fn local(&self, slot: u16) -> Option<&Value> {
+        let frame = self.frames.last()?;
+        if (slot as usize) < frame.locals {
+            self.stack.get(frame.base + slot as usize)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn local_mut(&mut self, slot: u16) -> Option<&mut Value> {
+        let frame = self.frames.last()?;
+        if (slot as usize) < frame.locals {
+            let at = frame.base + slot as usize;
+            self.stack.get_mut(at)
+        } else {
+            None
+        }
+    }
+
+    /// Push `frame`, with `slots` -- from `bind_arguments` -- as its locals on
+    /// top of the stack.
+    pub(crate) fn enter_frame(&mut self, mut frame: Frame, slots: Vec<Value>) {
+        frame.base = self.stack.len();
+        frame.locals = slots.len();
+        self.stack.extend(slots);
+        self.frames.push(frame);
+        self.sync_base();
     }
 
     /// Run instructions through `fast_step` until one of them needs the general
@@ -2290,9 +2365,7 @@ impl VM {
                             // a mixin's `super` reaches its sibling rather than
                             // its own base — the point of a linearization.
                             let receiver_class = self
-                                .frames
-                                .last()
-                                .and_then(|f| f.slots.first())
+                                .local(0)
                                 .and_then(|v| match v {
                                     Value::Object(c, _) => Some(c.clone()),
                                     _ => None,
@@ -2313,9 +2386,8 @@ impl VM {
 
                             // `self` is always slot 0 of a method frame.
                             let receiver = self
-                                .frames
-                                .last()
-                                .and_then(|f| f.slots.first().cloned())
+                                .local(0)
+                                .cloned()
                                 .ok_or("super used outside a method")?;
                             let Value::Object(actual_class, obj_ref) = receiver else {
                                 return Err("super requires a method receiver".to_string());
@@ -2347,18 +2419,14 @@ impl VM {
                         }
                         Instruction::StoreLocal(slot) => {
                             let val = self.stack.pop().ok_or("Stack underflow")?;
-                            let frame = self.frames.last_mut().ok_or("No frame")?;
-                            let idx = slot as usize;
-                            if idx >= frame.slots.len() {
-                                return Err(format!("Local slot {} out of range", idx));
-                            }
-                            frame.slots[idx] = val;
+                            let target = self
+                                .local_mut(slot)
+                                .ok_or_else(|| format!("Local slot {} out of range", slot))?;
+                            *target = val;
                         }
                         Instruction::LoadLocal(slot) => {
-                            let frame = self.frames.last().ok_or("No frame")?;
-                            let value = frame
-                                .slots
-                                .get(slot as usize)
+                            let value = self
+                                .local(slot)
                                 .ok_or_else(|| format!("Local slot {} out of range", slot))?
                                 .clone();
                             self.stack.push(value);
@@ -2417,9 +2485,8 @@ impl VM {
                                 Some(cell) => cell.borrow().clone(),
                                 // Not yet celled: the slot still holds the value
                                 // directly, e.g. before the closure was built.
-                                None => frame
-                                    .slots
-                                    .get(slot as usize)
+                                None => self
+                                    .local(slot)
                                     .ok_or_else(|| format!("Local slot {} out of range", slot))?
                                     .clone(),
                             };
@@ -2460,20 +2527,14 @@ impl VM {
                             for src in sources.iter() {
                                 let cell = match *src {
                                     crate::instructions::CaptureSrc::Cell(slot) => {
-                                        let frame = self.frames.last_mut().ok_or("No frame")?;
                                         // Promote the slot to a cell on first
                                         // capture, seeding it with the current value.
+                                        let seed = self.local(slot).cloned().unwrap_or(Value::Nil);
+                                        let frame = self.frames.last_mut().ok_or("No frame")?;
                                         frame
                                             .cells
                                             .entry(slot)
-                                            .or_insert_with(|| {
-                                                let seed = frame
-                                                    .slots
-                                                    .get(slot as usize)
-                                                    .cloned()
-                                                    .unwrap_or(Value::Nil);
-                                                Rc::new(RefCell::new(seed))
-                                            })
+                                            .or_insert_with(|| Rc::new(RefCell::new(seed)))
                                             .clone()
                                     }
                                     crate::instructions::CaptureSrc::Captured(idx) => {
@@ -2574,6 +2635,7 @@ impl VM {
                             // after the global statements, and a nested run is
                             // always inside a function body.
                             self.frames.truncate(base_depth);
+                            self.sync_base();
                             return Ok(());
                         }
                         Instruction::CallDynamic(how, ref kw_names) => {
@@ -2694,7 +2756,8 @@ impl VM {
                                     let slots = bind_arguments(&sig, args, kw, None, &function.name)?;
                                     let frame = Frame {
                                         pc: start_pc,
-                                        slots,
+                                        base: 0,
+                                        locals: 0,
                                         cells: FastMap::default(),
                                         captured: closure.captured.clone(),
                                         func_name: Some(Rc::clone(&function.name)),
@@ -2703,12 +2766,12 @@ impl VM {
                                     // A generator function does not run when
                                     // called; the frame becomes the generator.
                                     if sig.is_async {
-                                        self.stack.push(Self::new_coroutine(frame));
+                                        self.stack.push(Self::new_coroutine(frame, slots));
                                     } else if sig.is_generator {
-                                        self.stack.push(Self::new_generator(frame));
+                                        self.stack.push(Self::new_generator(frame, slots));
                                     } else {
                                         self.frames.last_mut().unwrap().pc = pc;
-                                        self.frames.push(frame);
+                                        self.enter_frame(frame, slots);
                                         pc = start_pc;
                                     }
                                 }
@@ -2771,19 +2834,20 @@ impl VM {
                                         bind_arguments(&sig, args, kw, Some(receiver), func_name)?;
                                     let frame = Frame {
                                         pc: start_pc,
-                                        slots: new_variables,
+                                        base: 0,
+                                        locals: 0,
                                         cells: FastMap::default(),
                                         captured: Vec::new(),
                                         func_name: Some(Rc::clone(&entry.mangled)),
                                         discard_return: false,
                                     };
                                     if sig.is_async {
-                                        self.stack.push(Self::new_coroutine(frame));
+                                        self.stack.push(Self::new_coroutine(frame, new_variables));
                                     } else if sig.is_generator {
-                                        self.stack.push(Self::new_generator(frame));
+                                        self.stack.push(Self::new_generator(frame, new_variables));
                                     } else {
                                         self.frames.last_mut().unwrap().pc = pc;
-                                        self.frames.push(frame);
+                                        self.enter_frame(frame, new_variables);
                                         pc = start_pc;
                                     }
                                 }
@@ -2831,19 +2895,20 @@ impl VM {
                                     let new_variables = bind_arguments(&sig, args, kw, None, &function.name)?;
                                     let frame = Frame {
                                         pc: start_pc,
-                                        slots: new_variables,
+                                        base: 0,
+                                        locals: 0,
                                         cells: FastMap::default(),
                                         captured: Vec::new(),
                                         func_name: Some(Rc::clone(&function.name)),
                                         discard_return: false,
                                     };
                                     if sig.is_async {
-                                        self.stack.push(Self::new_coroutine(frame));
+                                        self.stack.push(Self::new_coroutine(frame, new_variables));
                                     } else if sig.is_generator {
-                                        self.stack.push(Self::new_generator(frame));
+                                        self.stack.push(Self::new_generator(frame, new_variables));
                                     } else {
                                         self.frames.last_mut().unwrap().pc = pc;
-                                        self.frames.push(frame);
+                                        self.enter_frame(frame, new_variables);
                                         pc = start_pc;
                                     }
                                 }
@@ -2862,6 +2927,7 @@ impl VM {
                         Instruction::Yield => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
                             let mut frame = self.frames.pop().ok_or("No frame to suspend")?;
+                            self.sync_base();
                             // `pc` already points past this instruction, so resuming
                             // continues after the yield.
                             frame.pc = pc;
@@ -3657,6 +3723,7 @@ impl VM {
                     };
                     if let Some((frame_depth, stack_depth, catch_pc, finally_pc)) = handler {
                         self.frames.truncate(frame_depth);
+                        self.sync_base();
                         self.stack.truncate(stack_depth);
 
                         // A thrown value travels as itself; an internal error
@@ -3703,6 +3770,7 @@ impl VM {
             // nothing to snapshot when the outermost frame finishes.
             if finished {
                 self.frames.pop();
+                self.sync_base();
             }
         }
         Ok(())
@@ -4081,14 +4149,18 @@ impl VM {
         // nested imports through this VM's module cache, and leaves the collector
         // nothing extra to know about.
         let base = self.frames.len();
-        self.frames.push(Frame {
+        self.enter_frame(
+            Frame {
             pc: splice_start,
-            slots: Vec::new(),
+            base: 0,
+            locals: 0,
             cells: FastMap::default(),
             captured: Vec::new(),
             func_name: Some(Rc::from(format!("<module {}>", name))),
             discard_return: false,
-        });
+        },
+            Vec::new(),
+        );
         self.native_depth += 1;
         let outcome = self.run_until(base);
         self.native_depth -= 1;
@@ -4154,19 +4226,24 @@ impl VM {
 
         let (frames, stack, handlers) =
             (self.frames.len(), self.stack.len(), self.try_handlers.len());
-        self.frames.push(Frame {
+        self.enter_frame(
+            Frame {
             pc: start,
-            slots: Vec::new(),
+            base: 0,
+            locals: 0,
             cells: FastMap::default(),
             captured: Vec::new(),
             func_name: Some(Rc::from("<stdin>")),
             discard_return: false,
-        });
+        },
+            Vec::new(),
+        );
         let outcome = self
             .run_until(frames)
             .map_err(|e| if e.starts_with("Traceback") { e } else { self.traceback(&e) });
         if outcome.is_err() {
             self.frames.truncate(frames);
+            self.sync_base();
             self.stack.truncate(stack);
             self.try_handlers.truncate(handlers);
             self.pending_error = None;
@@ -4386,14 +4463,18 @@ impl VM {
         let slots = bind_arguments(&sig, args, None, Some(bound_self), &entry.mangled)?;
 
         self.frames.last_mut().ok_or("No frame")?.pc = current_pc;
-        self.frames.push(Frame {
+        self.enter_frame(
+            Frame {
             pc: entry.start,
-            slots,
+            base: 0,
+            locals: 0,
             cells: FastMap::default(),
             captured: Vec::new(),
             func_name: Some(Rc::clone(&entry.mangled)),
             discard_return: false,
-        });
+        },
+            slots,
+        );
         Ok(Some(entry.start))
     }
 
@@ -4700,10 +4781,8 @@ impl VM {
                 return;
             }
             let gen = state.borrow();
+            // Its locals are the start of `gen.stack`, marked below.
             if let Some(frame) = &gen.frame {
-                for slot in &frame.slots {
-                    mark(slot, seen);
-                }
                 for cell in frame.cells.values() {
                     if seen.insert(cell.as_ptr() as usize) {
                         mark(&cell.borrow(), seen);
@@ -4776,10 +4855,8 @@ impl VM {
     /// in use, which surfaces far from the cause as an empty list or a missing
     /// key. Each entry below was, at some point, exactly that bug.
     fn for_each_root(&self, visit: &mut dyn FnMut(&Value)) {
+        // A running frame's locals are on the operand stack, visited with it.
         fn visit_frame(frame: &Frame, visit: &mut dyn FnMut(&Value)) {
-            for value in &frame.slots {
-                visit(value);
-            }
             for cell in frame.cells.values() {
                 visit(&cell.borrow());
             }
@@ -4877,7 +4954,19 @@ impl VM {
             return Ok(Some(finally_pc));
         }
 
+        // Everything from the frame's base up is its own -- its locals and any
+        // operands left -- except the return value on top.
         let finished = self.frames.pop();
+        self.sync_base();
+        if let Some(frame) = &finished {
+            let result = if self.stack.len() > frame.base {
+                self.stack.pop().expect("checked above")
+            } else {
+                Value::Nil
+            };
+            self.stack.truncate(frame.base);
+            self.stack.push(result);
+        }
 
         // Drop any handler this frame still owned.
         //
@@ -5147,14 +5236,18 @@ impl VM {
         if let Some(frame) = self.frames.last_mut() {
             frame.pc = pc;
         }
-        self.frames.push(Frame {
+        self.enter_frame(
+            Frame {
             pc: init.start,
-            slots,
+            base: 0,
+            locals: 0,
             cells: FastMap::default(),
             captured: Vec::new(),
             func_name: Some(Rc::clone(&init.mangled)),
             discard_return: true,
-        });
+        },
+            slots,
+        );
         Ok(Some(init.start))
     }
 
@@ -5225,20 +5318,24 @@ impl VM {
     }
 
     /// A generator holding a fresh, unstarted frame.
-    fn new_generator(frame: Frame) -> Value {
-        Self::suspended_call(frame, false)
+    fn new_generator(frame: Frame, slots: Vec<Value>) -> Value {
+        Self::suspended_call(frame, slots, false)
     }
 
     /// A coroutine: the same suspended frame, carrying the type that says an
     /// event loop rather than a `for` is meant to drive it.
-    fn new_coroutine(frame: Frame) -> Value {
-        Self::suspended_call(frame, true)
+    fn new_coroutine(frame: Frame, slots: Vec<Value>) -> Value {
+        Self::suspended_call(frame, slots, true)
     }
 
-    fn suspended_call(frame: Frame, is_async: bool) -> Value {
+    /// A frame that has not started, detached: its locals are the start of the
+    /// generator's saved stack, and its `base` is relative to that.
+    fn suspended_call(mut frame: Frame, slots: Vec<Value>, is_async: bool) -> Value {
+        frame.base = 0;
+        frame.locals = slots.len();
         let state = Rc::new(RefCell::new(crate::instructions::GenState {
             frame: Some(frame),
-            stack: Vec::new(),
+            stack: slots,
             running: false,
             started: false,
             returned: Value::Nil,
@@ -5341,7 +5438,11 @@ impl VM {
             Resume::Send(_) => {}
             Resume::Throw(value) => self.throwing = Some(self.raise(value)),
         }
+        // Its locals are the start of the slice just restored.
+        let mut frame = frame;
+        frame.base += base_stack;
         self.frames.push(frame);
+        self.sync_base();
 
         let outcome = self.run_until(base_frames);
         // Cleared unconditionally. A frame whose `pc` is already past the end of
@@ -5368,7 +5469,9 @@ impl VM {
         }
 
         match (yielded, suspended) {
-            (Some(value), Some(frame)) => {
+            (Some(value), Some(mut frame)) => {
+                // Detached again: its locals travel at the start of its slice.
+                frame.base -= base_stack;
                 // Everything the body pushed and has not consumed is its own —
                 // its operands, and equally its `try` handlers, which must not be
                 // left on the VM's stack for an unrelated error to find.
@@ -5913,7 +6016,8 @@ impl VM {
 
         let frame = Frame {
             pc: start_pc,
-            slots,
+            base: 0,
+            locals: 0,
             cells: FastMap::default(),
             captured,
             func_name: Some(name),
@@ -5922,14 +6026,14 @@ impl VM {
         // Calling a generator function yields the generator itself, so
         // `map(gen_fn, xs)` produces generators rather than running any of them.
         if sig.is_async {
-            return Ok(Self::new_coroutine(frame));
+            return Ok(Self::new_coroutine(frame, slots));
         }
         if sig.is_generator {
-            return Ok(Self::new_generator(frame));
+            return Ok(Self::new_generator(frame, slots));
         }
 
         let base = self.frames.len();
-        self.frames.push(frame);
+        self.enter_frame(frame, slots);
 
         self.native_depth += 1;
         let outcome = self.run_until(base);
@@ -7881,7 +7985,8 @@ results = [
 
         let mut frame = Frame {
             pc: 0,
-            slots: vec![],
+            base: 0,
+            locals: 0,
             cells: FastMap::default(),
             captured: vec![cell2.clone()],
             func_name: Some(Rc::from("test_func")),
@@ -7889,6 +7994,7 @@ results = [
         };
         frame.cells.insert(0, cell1.clone());
         vm.frames.push(frame);
+        vm.sync_base();
 
         // Run GC
         vm.gc_collect();

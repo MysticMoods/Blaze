@@ -379,6 +379,7 @@ impl Engine {
                 // as it was before the call.
                 let text = if text.starts_with("Traceback") { text } else { self.vm.traceback(&text) };
                 self.vm.frames.truncate(frames);
+                self.vm.sync_base();
                 self.vm.stack.truncate(stack);
                 self.vm.try_handlers.truncate(handlers);
                 self.vm.pending_error = None;

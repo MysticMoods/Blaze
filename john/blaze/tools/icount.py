@@ -98,13 +98,22 @@ def main_lines(blaze, small, big, divisor):
     inside = {k: v for k, v in diff.items() if v > 0 and PIE_BASE <= k < PIE_BASE + 0x10000000}
     outside = sum(v for k, v in diff.items() if v > 0) - sum(inside.values())
     addresses = sorted(inside)
-    # One addr2line per address keeps the inline chains apart; the line kept
-    # is the innermost frame in Blaze's own src/, so an inlined Vec::push is
-    # credited to the line of vm.rs that pushed.
+    # `-a` prints each address before its chain of inlined frames, which is
+    # what keeps the chains apart in one call. The line kept is the innermost
+    # frame in Blaze's own src/, so an inlined Vec::push is credited to the
+    # line of vm.rs that pushed.
+    out = subprocess.run(["addr2line", "-e", blaze, "-a", "-i"] + [hex(k - PIE_BASE) for k in addresses],
+                         capture_output=True, text=True).stdout.split("\n")
+    chains, current = {}, None
+    for entry in out:
+        if entry.startswith("0x"):
+            current = int(entry, 16) + PIE_BASE
+            chains[current] = []
+        elif entry and current is not None:
+            chains[current].append(entry.split()[0])
     lines = collections.Counter()
     for k in addresses:
-        chain = subprocess.run(["addr2line", "-e", blaze, "-i", hex(k - PIE_BASE)],
-                               capture_output=True, text=True).stdout.split()
+        chain = chains.get(k) or ["??"]
         ours = [c for c in chain if "/src/" in c and "/rustc/" not in c and "/.cargo/" not in c]
         lines[(ours[0] if ours else chain[0]).split("/src/")[-1]] += inside[k]
     total = sum(inside.values()) + outside
