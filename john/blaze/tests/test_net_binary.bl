@@ -1,0 +1,92 @@
+# Test binary packet framing over loopback TCP socket.
+#
+# Verifies binary I/O using the `net` and `struct` modules:
+# - Binding and listening on loopback (127.0.0.1) ephemeral port
+# - Client connecting and server accepting
+# - Constructing binary request and response packets with struct.pack
+# - Sending and receiving raw binary packet frames
+# - Unpacking and verifying header fields, payload fields, and roundtrip data integrity
+
+import net
+import struct
+
+def expect(label, actual, wanted) {
+    if actual != wanted {
+        throw f"{label}: expected {wanted}, got {actual}"
+    }
+    print(f"{label}: PASSED")
+}
+
+print("Starting loopback binary network test...")
+
+# 1. Server listens on ephemeral port on loopback
+server = net.tcp_listen(0, "127.0.0.1")
+addr = net.local_address(server)
+parts = addr.split(":")
+port = int(parts[1])
+expect("server port assigned", port > 0, true)
+
+# 2. Client connects and server accepts
+client = net.tcp_connect("127.0.0.1", port)
+conn = net.tcp_accept(server)
+expect("client connected", client > 0, true)
+expect("server accepted", conn > 0, true)
+
+# 3. Client builds and sends binary request packet
+# Header: !4sHHII (Magic: 4s, MsgType: H, Flags: H, Seq: I, PayloadLen: I) = 16 bytes
+# Payload: !IfQ8s (UserID: I, Score: f, Timestamp: Q, Username: 8s) = 24 bytes
+hdr_fmt = "!4sHHII"
+pld_fmt = "!IfQ8s"
+
+req_payload = struct.pack(pld_fmt, 42, 98.5, 1600000000, b"blazeusr")
+req_header = struct.pack(hdr_fmt, b"BLZP", 1, 0, 1001, len(req_payload))
+req_packet = req_header + req_payload
+expect("req_packet length", len(req_packet), 40)
+
+net.tcp_write(client, req_packet)
+
+# 4. Server receives request header, parses framing, then receives payload
+raw_hdr = net.tcp_read(conn, 16)
+magic, msg_type, flags, seq, plen = struct.unpack(hdr_fmt, raw_hdr)
+expect("server got magic", magic, b"BLZP")
+expect("server got msg_type", msg_type, 1)
+expect("server got flags", flags, 0)
+expect("server got seq", seq, 1001)
+expect("server got plen", plen, 24)
+
+raw_pld = net.tcp_read(conn, plen)
+uid, score, ts, uname = struct.unpack(pld_fmt, raw_pld)
+expect("server got uid", uid, 42)
+expect("server got score", score, 98.5)
+expect("server got ts", ts, 1600000000)
+expect("server got uname", uname, b"blazeusr")
+
+# 5. Server responds with binary acknowledgment packet
+# Response Header: !4sHHII (Magic: BLZP, MsgType: 2 (ACK), Flags: 0, Seq: 1001, PayloadLen: 8)
+# Response Payload: !I4s (StatusCode: 200, StatusMsg: b"OK\x00\x00")
+resp_pld_fmt = "!I4s"
+resp_payload = struct.pack(resp_pld_fmt, 200, b"OK\x00\x00")
+resp_header = struct.pack(hdr_fmt, b"BLZP", 2, 0, seq, len(resp_payload))
+resp_packet = resp_header + resp_payload
+
+net.tcp_write(conn, resp_packet)
+
+# 6. Client receives response header and payload
+raw_resp_hdr = net.tcp_read(client, 16)
+rmagic, rtype, rflags, rseq, rplen = struct.unpack(hdr_fmt, raw_resp_hdr)
+expect("client got resp magic", rmagic, b"BLZP")
+expect("client got resp type", rtype, 2)
+expect("client got resp seq", rseq, 1001)
+expect("client got resp plen", rplen, 8)
+
+raw_resp_pld = net.tcp_read(client, rplen)
+code, status = struct.unpack(resp_pld_fmt, raw_resp_pld)
+expect("client got resp code", code, 200)
+expect("client got resp status", status, b"OK\x00\x00")
+
+# 7. Clean socket shutdown
+net.tcp_close(client)
+net.tcp_close(conn)
+net.tcp_close(server)
+
+print("test_net_binary: ALL PASSED")

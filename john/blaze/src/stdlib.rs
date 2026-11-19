@@ -90,7 +90,7 @@ pub fn embedded_source(name: &str) -> Option<&'static str> {
 /// that check the two lists have not drifted apart.
 pub const NATIVE_MODULES: &[&str] = &[
     "sys", "math", "time", "random", "fs", "json", "net", "thread", "crypto", "sqlite", "ffi",
-    "process", "aio", "regex", "tkinter", "lang",
+    "process", "aio", "regex", "tkinter", "lang", "struct",
 ];
 
 /// The error for an `import` that resolved to nothing.
@@ -209,6 +209,8 @@ pub fn load_module(name: &str) -> Option<Value> {
         "aio" => Some(crate::aio::load()),
         // Blaze's own lexer, parser, and checker, for tools written in Blaze.
         "lang" => Some(crate::lang::load()),
+        // Binary pack/unpack matching CPython struct format specifications.
+        "struct" => Some(crate::struct_mod::load()),
         _ => None,
     }
 }
@@ -2126,21 +2128,25 @@ fn load_net() -> Value {
     }));
 
     dict.insert("tcp_write".to_string(), Value::NativeFunction(|args| {
-        if let (Some(Value::Int(id)), Some(Value::Str(data))) = (args.first(), args.get(1)) {
-            let res = SOCKETS.with(|sockets| {
-                if let Some(stream) = sockets.borrow().get(id) {
-                    let mut s = stream;
-                    s.write_all(data.as_str().as_bytes()).map(|_| 0).map_err(|e| e.to_string())
-                } else {
-                    Err(format!("Socket {} not found", id))
-                }
-            });
-            match res {
-                Ok(_) => Ok(Value::Int(0)),
-                Err(e) => Err(e),
+        let (Some(Value::Int(id)), Some(data_val)) = (args.first(), args.get(1)) else {
+            return Err("net.tcp_write expects (socket_id: int, data: string or bytes)".to_string());
+        };
+        let bytes: &[u8] = match data_val {
+            Value::Str(s) => s.as_str().as_bytes(),
+            Value::Bytes(b) => b.as_slice(),
+            _ => return Err("net.tcp_write expects (socket_id: int, data: string or bytes)".to_string()),
+        };
+        let res = SOCKETS.with(|sockets| {
+            if let Some(stream) = sockets.borrow().get(id) {
+                let mut s = stream;
+                s.write_all(bytes).map(|_| 0).map_err(|e| e.to_string())
+            } else {
+                Err(format!("Socket {} not found", id))
             }
-        } else {
-            Err("net.tcp_write expects (socket_id: int, data: string)".to_string())
+        });
+        match res {
+            Ok(_) => Ok(Value::Int(0)),
+            Err(e) => Err(e),
         }
     }));
 
@@ -2152,8 +2158,8 @@ fn load_net() -> Value {
                     let mut s = stream;
                     match s.read(&mut buf) {
                         Ok(n) => {
-                            let s = String::from_utf8_lossy(&buf[..n]).into_owned();
-                            Ok(Value::Str(crate::text::Text::from(s)))
+                            buf.truncate(n);
+                            Ok(Value::Bytes(std::rc::Rc::new(buf)))
                         }
                         Err(e) => Err(e.to_string()),
                     }
@@ -2164,6 +2170,29 @@ fn load_net() -> Value {
             res
         } else {
             Err("net.tcp_read expects (socket_id: int, size: int)".to_string())
+        }
+    }));
+
+    dict.insert("tcp_read_bytes".to_string(), Value::NativeFunction(|args| {
+        if let (Some(Value::Int(id)), Some(Value::Int(size))) = (args.first(), args.get(1)) {
+            let res = SOCKETS.with(|sockets| {
+                if let Some(stream) = sockets.borrow().get(id) {
+                    let mut buf = vec![0; *size as usize];
+                    let mut s = stream;
+                    match s.read(&mut buf) {
+                        Ok(n) => {
+                            buf.truncate(n);
+                            Ok(Value::Bytes(std::rc::Rc::new(buf)))
+                        }
+                        Err(e) => Err(e.to_string()),
+                    }
+                } else {
+                    Err(format!("Socket {} not found", id))
+                }
+            });
+            res
+        } else {
+            Err("net.tcp_read_bytes expects (socket_id: int, size: int)".to_string())
         }
     }));
 

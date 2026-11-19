@@ -9,10 +9,11 @@ These two scripts are how those files are produced. Run them with a CPython 3.12
 on PATH, from this directory:
 
 ```
-python gen_methods.py     # -> methods_corpus.bl, methods_expected.txt
-python gen_mutations.py   # -> mut_expected.txt  (pairs with methods_collections.bl)
-python gen_keys.py        # -> keys_corpus.bl,   keys_expected.txt
-python gen_sets.py        # -> sets_corpus.bl,   sets_expected.txt
+python gen_methods.py        # -> methods_corpus.bl, methods_expected.txt
+python gen_mutations.py      # -> mut_expected.txt  (pairs with methods_collections.bl)
+python gen_keys.py           # -> keys_corpus.bl,   keys_expected.txt
+python gen_sets.py           # -> sets_corpus.bl,   sets_expected.txt
+python gen_phase2_struct.py  # -> phase2_struct.bl, phase2_struct.out, test_net_binary.bl
 ```
 
 Then copy the results over the corresponding files in `tests/cases/`. Only the

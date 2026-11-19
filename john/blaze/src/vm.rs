@@ -215,6 +215,36 @@ pub enum Resume {
     Throw(Value),
 }
 
+/// Initialize an error instance's fields when `super.init(...)` is called on a built-in error base.
+fn error_init(args: Vec<Value>) -> Result<Value, String> {
+    if args.is_empty() {
+        return Err("init requires receiver".to_string());
+    }
+    let receiver = &args[0];
+    let init_args = &args[1..];
+    let Value::Object(class_name, fields) = receiver else {
+        return Err("init receiver must be an object".to_string());
+    };
+    let (message, tuple_args) = if init_args.is_empty() {
+        (class_name.to_string(), Vec::new())
+    } else if init_args.len() == 1 {
+        let msg = match &init_args[0] {
+            Value::Nil => class_name.to_string(),
+            Value::Str(text) => String::from(text.clone()),
+            other => crate::instructions::format_value(other, false),
+        };
+        (msg, init_args.to_vec())
+    } else {
+        let tuple = Value::Tuple(std::rc::Rc::from(init_args.to_vec().into_boxed_slice()));
+        let msg = crate::instructions::format_value(&tuple, false);
+        (msg, init_args.to_vec())
+    };
+    let mut fields = fields.borrow_mut();
+    fields.insert(Key::from("message"), Value::Str(crate::text::Text::from(message)));
+    fields.insert(Key::from("args"), Value::Tuple(std::rc::Rc::from(tuple_args.into_boxed_slice())));
+    Ok(Value::Nil)
+}
+
 impl VM {
     /// A VM in the thread's current isolate -- the one-interpreter-per-thread
     /// case, which is every use but embedding several.
@@ -307,6 +337,45 @@ impl VM {
                         }
                     }
                     Ok(Value::Bytes(Rc::new(out)))
+                }
+            }
+        }));
+
+        // `bytearray(x)` - mutable array of bytes (represented as Value::new_list of byte integers)
+        globals.insert("bytearray".to_string(), Value::NativeFunction(|args| {
+            match args.first() {
+                None => Ok(Value::new_list(Vec::new())),
+                Some(Value::Int(n)) => {
+                    if *n < 0 {
+                        return Err("bytearray: negative count".to_string());
+                    }
+                    Ok(Value::new_list(vec![Value::Int(0); *n as usize]))
+                }
+                Some(Value::Bytes(b)) => {
+                    let items = b.iter().map(|&x| Value::Int(x as i64)).collect();
+                    Ok(Value::new_list(items))
+                }
+                Some(Value::Str(s)) => {
+                    let items = s.as_bytes().iter().map(|&x| Value::Int(x as i64)).collect();
+                    Ok(Value::new_list(items))
+                }
+                Some(other) => {
+                    let items = sequence_items(other).ok_or_else(|| {
+                        format!("bytearray() requires int, text or a sequence, got {}", type_name(other))
+                    })?;
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        match item {
+                            Value::Int(n) if (0..=255).contains(&n) => out.push(Value::Int(n)),
+                            other => {
+                                return Err(format!(
+                                    "bytearray() needs integers in 0..255, got {}",
+                                    type_name(&other)
+                                ))
+                            }
+                        }
+                    }
+                    Ok(Value::new_list(out))
                 }
             }
         }));
@@ -606,16 +675,27 @@ impl VM {
                 globals.insert(
                     $name.to_string(),
                     Value::NativeFunction(|args| {
-                        let message = match args.first() {
-                            None | Some(Value::Nil) => $name.to_string(),
-                            Some(Value::Str(text)) => String::from(text.clone()),
-                            Some(other) => crate::instructions::format_value(other, false),
+                        let (message, tuple_args) = if args.is_empty() {
+                            ($name.to_string(), Vec::new())
+                        } else if args.len() == 1 {
+                            let msg = match &args[0] {
+                                Value::Nil => $name.to_string(),
+                                Value::Str(text) => String::from(text.clone()),
+                                other => crate::instructions::format_value(other, false),
+                            };
+                            (msg, args)
+                        } else {
+                            let tuple = Value::Tuple(std::rc::Rc::from(args.clone().into_boxed_slice()));
+                            let msg = crate::instructions::format_value(&tuple, false);
+                            (msg, args)
                         };
-                        Ok(typed_error($name, &message))
+                        Ok(typed_error_with_args($name, &message, tuple_args))
                     }),
                 );
             };
         }
+        error_ctor!("BaseException");
+        error_ctor!("Exception");
         error_ctor!("Error");
         error_ctor!("TypeError");
         error_ctor!("ValueError");
@@ -631,6 +711,8 @@ impl VM {
         error_ctor!("TimeoutError");
         error_ctor!("RecursionError");
         error_ctor!("MemoryError");
+        error_ctor!("KeyboardInterrupt");
+        error_ctor!("SystemExit");
         error_ctor!("RuntimeError");
         error_ctor!("LookupError");
         error_ctor!("IndexError");
@@ -638,23 +720,8 @@ impl VM {
         error_ctor!("ArithmeticError");
         error_ctor!("ZeroDivisionError");
         error_ctor!("OverflowError");
-
-        // Iteration ends by raising this. It stays a *value* rather than a
-        // constructor, because `throw StopIteration` — no call — is how every
-        // existing iterator ends, and `ForIter` recognises the same shape either
-        // way.
-        globals.insert(
-            "StopIteration".to_string(),
-            make_error_value("StopIteration"),
-        );
-
-        // What `gen.close()` raises at the suspension point. Same shape and same
-        // reasoning as `StopIteration`, so a generator can `catch e` on it and run
-        // its own cleanup — which is the entire point of `close()`.
-        globals.insert(
-            "GeneratorExit".to_string(),
-            make_error_value("GeneratorExit"),
-        );
+        error_ctor!("StopIteration");
+        error_ctor!("GeneratorExit");
 
         // `open` returns a file object; see files.rs. The free `read`,
         // `write`, and `close` are its methods, taking the file first.
@@ -2449,21 +2516,33 @@ impl VM {
                             let parent = order.get(after).cloned().ok_or_else(|| {
                                 format!("Class {} has no parent to call super on", class_name)
                             })?;
-                            let entry = self
-                                .method_entry(&parent, method)
-                                .ok_or_else(|| format!("No method {} on {}", method, parent))?;
+                            if method == "init" && is_error_type(&parent) {
+                                let receiver = self
+                                    .local(0)
+                                    .cloned()
+                                    .ok_or("super used outside a method")?;
+                                self.stack.push(Value::BoundNative(std::rc::Rc::new((
+                                    receiver,
+                                    "init",
+                                    error_init,
+                                ))));
+                            } else {
+                                let entry = self
+                                    .method_entry(&parent, method)
+                                    .ok_or_else(|| format!("No method {} on {}", method, parent))?;
 
-                            // `self` is always slot 0 of a method frame.
-                            let receiver = self
-                                .local(0)
-                                .cloned()
-                                .ok_or("super used outside a method")?;
-                            let Value::Object(actual_class, obj_ref) = receiver else {
-                                return Err("super requires a method receiver".to_string());
-                            };
-                            // Look the method up starting at the parent, but keep the
-                            // receiver's real class so `self` stays virtual.
-                            self.stack.push(Value::bound_method(obj_ref, actual_class, entry));
+                                // `self` is always slot 0 of a method frame.
+                                let receiver = self
+                                    .local(0)
+                                    .cloned()
+                                    .ok_or("super used outside a method")?;
+                                let Value::Object(actual_class, obj_ref) = receiver else {
+                                    return Err("super requires a method receiver".to_string());
+                                };
+                                // Look the method up starting at the parent, but keep the
+                                // receiver's real class so `self` stays virtual.
+                                self.stack.push(Value::bound_method(obj_ref, actual_class, entry));
+                            }
                         }
                         Instruction::Pop => {
                             self.stack.pop();
@@ -3595,6 +3674,10 @@ impl VM {
                         }
                         Instruction::Throw => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
+                            let value = match value {
+                                Value::NativeFunction(f) => f(Vec::new()).unwrap_or(value),
+                                other => other,
+                            };
                             return Err(self.raise(value));
                         }
                         Instruction::EndFinally => {
@@ -5158,7 +5241,16 @@ impl VM {
     /// instance sharing one mutable default.
     fn new_instance(&mut self, class_name: &str) -> Result<Value, String> {
         let template = self.instance_template(class_name)?;
-        Ok(Self::instance_of(&template))
+        let obj = Self::instance_of(&template);
+        if error_lineage_of(self, &obj).iter().any(|kind| kind == "BaseException") {
+            if let Value::Object(_, obj_ref) = &obj {
+                let mut fields = obj_ref.borrow_mut();
+                fields.insert(Key::from("kind"), Value::Str(crate::text::Text::from(class_name.to_string())));
+                fields.insert(Key::from("message"), Value::Str(crate::text::Text::from(class_name.to_string())));
+                fields.insert(Key::from("args"), Value::Tuple(std::rc::Rc::from(vec![].into_boxed_slice())));
+            }
+        }
+        Ok(obj)
     }
 
     fn instance_of(template: &InstanceTemplate) -> Value {
@@ -5232,7 +5324,7 @@ impl VM {
             for base in class.extends.iter() {
                 // A built-in error kind is a legitimate base: `class Timeout
                 // extends IOError` is how a user error joins the hierarchy.
-                if ERROR_PARENTS.iter().any(|(kind, parent)| kind == base || parent == base) {
+                if is_error_type(base) {
                     continue;
                 }
                 match self.class_reference(base) {
@@ -5274,9 +5366,9 @@ impl VM {
         pc: usize,
     ) -> Result<Option<usize>, String> {
         let template = self.instance_template(class_name)?;
-        let obj = Self::instance_of(&template);
+        let obj = self.new_instance(class_name)?;
         let Value::Object(name, obj_ref) = &obj else {
-            unreachable!("instance_of always returns an Object");
+            unreachable!("new_instance always returns an Object");
         };
         let (name, obj_ref) = (name.clone(), obj_ref.clone());
         self.stack.push(obj);
@@ -5327,24 +5419,27 @@ impl VM {
         let Value::Object(class_name, fields) = obj else {
             return Ok(false);
         };
-        if !error_lineage_of(self, obj).iter().any(|kind| kind == "Error") {
+        if !error_lineage_of(self, obj).iter().any(|kind| kind == "BaseException") {
             return Ok(false);
         }
-        let message = match args {
-            [] => class_name.to_string(),
-            [Value::Str(text)] => String::from(text.clone()),
-            [other] => self.render(other, false)?,
-            _ => {
-                return Err(format!(
-                    "{}() takes at most one argument, the message ({} given)",
-                    class_name,
-                    args.len()
-                ))
-            }
+        let (message, tuple_args) = if args.is_empty() {
+            (class_name.to_string(), Vec::new())
+        } else if args.len() == 1 {
+            let msg = match &args[0] {
+                Value::Nil => class_name.to_string(),
+                Value::Str(text) => String::from(text.clone()),
+                other => self.render(other, false)?,
+            };
+            (msg, args.to_vec())
+        } else {
+            let tuple = Value::Tuple(std::rc::Rc::from(args.to_vec().into_boxed_slice()));
+            let msg = self.render(&tuple, false)?;
+            (msg, args.to_vec())
         };
         let mut fields = fields.borrow_mut();
         fields.insert(Key::from("kind"), Value::Str(crate::text::Text::from(class_name.to_string())));
         fields.insert(Key::from("message"), Value::Str(crate::text::Text::from(message)));
+        fields.insert(Key::from("args"), Value::Tuple(std::rc::Rc::from(tuple_args.into_boxed_slice())));
         Ok(true)
     }
 
@@ -5803,6 +5898,10 @@ impl VM {
     /// the program threw; the message is what the traceback and the `error_is_*`
     /// checks see when nothing catches it.
     fn raise(&mut self, value: Value) -> String {
+        let value = match value {
+            Value::NativeFunction(f) => f(Vec::new()).unwrap_or(value),
+            other => other,
+        };
         let message = crate::instructions::format_value(&value, false);
         self.pending_error = Some(value);
         message
@@ -6805,10 +6904,22 @@ fn obj_ref_value(name: &Rc<str>, fields: &Rc<RefCell<crate::instructions::FieldM
 }
 
 pub(crate) fn typed_error(kind: &str, message: &str) -> Value {
+    typed_error_with_args(kind, message, vec![Value::Str(crate::text::Text::from(message.to_string()))])
+}
+
+pub(crate) fn typed_error_with_args(kind: &str, message: &str, args: Vec<Value>) -> Value {
     let mut fields = crate::instructions::FieldMap::default();
     fields.insert(Key::from("kind"), Value::Str(crate::text::Text::from(kind.to_string())));
     fields.insert(Key::from("message"), Value::Str(crate::text::Text::from(message.to_string())));
+    fields.insert(Key::from("args"), Value::Tuple(std::rc::Rc::from(args.into_boxed_slice())));
     Value::new_object("Error".to_string(), fields)
+}
+
+pub(crate) fn is_error_type(name: &str) -> bool {
+    name == "BaseException"
+        || name == "Exception"
+        || name == "Error"
+        || ERROR_PARENTS.iter().any(|(kind, parent)| kind == &name || parent == &name)
 }
 
 /// The built-in error hierarchy: each kind and the one it specializes.
@@ -6818,15 +6929,15 @@ pub(crate) fn typed_error(kind: &str, message: &str) -> Value {
 /// class per kind would change that shape, and with it everything that already
 /// reads `e.kind`.
 ///
-/// Every chain ends at `Error`, so `catch e (Error)` catches every raised error
-/// and nothing else.
+/// Standard errors inherit `Exception` -> `Error` -> `BaseException`.
+/// Exits and interrupts inherit `BaseException` directly.
 const ERROR_PARENTS: &[(&str, &str)] = &[
-    ("TypeError", "Error"),
-    ("ValueError", "Error"),
-    ("NameError", "Error"),
-    ("AttributeError", "Error"),
-    ("AssertionError", "Error"),
-    ("IOError", "Error"),
+    ("TypeError", "Exception"),
+    ("ValueError", "Exception"),
+    ("NameError", "Exception"),
+    ("AttributeError", "Exception"),
+    ("AssertionError", "Exception"),
+    ("IOError", "Exception"),
     // Python's `IOError` is an alias of `OSError`; a chain is the nearest a
     // table can come, and puts every OS failure under `catch e (IOError)`.
     ("OSError", "IOError"),
@@ -6836,21 +6947,22 @@ const ERROR_PARENTS: &[(&str, &str)] = &[
     ("IsADirectoryError", "OSError"),
     ("TimeoutError", "OSError"),
     ("RecursionError", "RuntimeError"),
-    ("MemoryError", "Error"),
-    // What a sandbox raises when a limit is hit, or the host interrupts. Never
-    // seen by a `catch`: a limit aborts the run.
-    ("KeyboardInterrupt", "Error"),
-    ("SystemExit", "Error"),
-    ("RuntimeError", "Error"),
-    ("StopIteration", "Error"),
-    ("GeneratorExit", "Error"),
-    ("LookupError", "Error"),
+    ("MemoryError", "Exception"),
+    // What a sandbox raises when a limit is hit, or the host interrupts.
+    ("KeyboardInterrupt", "BaseException"),
+    ("SystemExit", "BaseException"),
+    ("GeneratorExit", "BaseException"),
+    ("RuntimeError", "Exception"),
+    ("StopIteration", "Exception"),
+    ("LookupError", "Exception"),
     // Both kinds of "it was not there", so `catch e (LookupError)` takes either.
     ("IndexError", "LookupError"),
     ("KeyError", "LookupError"),
-    ("ArithmeticError", "Error"),
+    ("ArithmeticError", "Exception"),
     ("ZeroDivisionError", "ArithmeticError"),
     ("OverflowError", "ArithmeticError"),
+    ("Exception", "Error"),
+    ("Error", "BaseException"),
 ];
 
 /// Every error type a value answers to, nearest first.
@@ -6911,7 +7023,7 @@ pub(crate) fn make_error_value(message: &str) -> Value {
     // `Kind: message`, for a built-in kind: what native code with no VM in
     // hand writes to raise a particular type (`PermissionError: ...`).
     if let Some((kind, rest)) = message.split_once(": ") {
-        if ERROR_PARENTS.iter().any(|(k, _)| *k == kind) {
+        if is_error_type(kind) {
             return typed_error(kind, rest);
         }
     }
@@ -6969,10 +7081,7 @@ pub(crate) fn make_error_value(message: &str) -> Value {
         "RuntimeError"
     };
 
-    let mut fields = crate::instructions::FieldMap::default();
-    fields.insert(Key::from("kind"), Value::Str(crate::text::Text::from(kind.to_string())));
-    fields.insert(Key::from("message"), Value::Str(crate::text::Text::from(message.to_string())));
-    Value::new_object("Error".to_string(), fields)
+    typed_error(kind, message)
 }
 
 /// Reference identity. Containers compare by address; immutable scalars have no

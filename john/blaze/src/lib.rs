@@ -58,6 +58,8 @@ pub mod vm;
 #[doc(hidden)]
 pub mod stdlib;
 #[doc(hidden)]
+pub mod struct_mod;
+#[doc(hidden)]
 pub mod ffi;
 #[doc(hidden)]
 pub mod bpm;

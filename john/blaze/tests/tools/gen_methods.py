@@ -26,6 +26,27 @@ def key_order(k):
     raise SystemExit("unhashable in key_order: %r" % (k,))
 
 
+def format_bytes(b):
+    out = ['b"']
+    for byte in b:
+        if byte == ord('\\'):
+            out.append('\\\\')
+        elif byte == ord('"'):
+            out.append('\\"')
+        elif byte == ord('\n'):
+            out.append('\\n')
+        elif byte == ord('\r'):
+            out.append('\\r')
+        elif byte == ord('\t'):
+            out.append('\\t')
+        elif 0x20 <= byte <= 0x7e:
+            out.append(chr(byte))
+        else:
+            out.append(f"\\x{byte:02x}")
+    out.append('"')
+    return "".join(out)
+
+
 def fmt(v, nested=False):
     if v is None:
         return "nil"
@@ -33,6 +54,8 @@ def fmt(v, nested=False):
         return "true"
     if v is False:
         return "false"
+    if isinstance(v, (bytes, bytearray)):
+        return format_bytes(bytes(v))
     if isinstance(v, int):
         return str(v)
     if isinstance(v, float):

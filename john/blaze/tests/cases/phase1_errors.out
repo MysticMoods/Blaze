@@ -1,0 +1,47 @@
+SystemExit caught by BaseException: SystemExit system-exit-msg ("system-exit-msg",)
+SystemExit caught specifically: SystemExit exit-code-0 ("exit-code-0",)
+KeyboardInterrupt caught by BaseException: KeyboardInterrupt user-interrupt ("user-interrupt",)
+KeyboardInterrupt caught specifically: KeyboardInterrupt ctrl-c ("ctrl-c",)
+GeneratorExit caught by BaseException: GeneratorExit gen-exit-msg ("gen-exit-msg",)
+GeneratorExit caught specifically: GeneratorExit close-call ("close-call",)
+caught by specific: ValueError ("v-spec",)
+caught by specific: TypeError ("t-spec",)
+caught by specific: KeyError ("k-spec",)
+caught by specific: IndexError ("i-spec",)
+caught by specific: RuntimeError ("r-spec",)
+caught by Exception: ValueError ("v-exc",)
+caught by Exception: TypeError ("t-exc",)
+caught by Exception: KeyError ("k-exc",)
+caught by Exception: IndexError ("idx-exc",)
+caught by Exception: RuntimeError ("rt-exc",)
+caught by Error: ValueError ("v-err",)
+caught by Error: TypeError ("t-err",)
+caught by Error: KeyError ("k-err",)
+caught by Error: IndexError ("idx-err",)
+caught by Error: RuntimeError ("rt-err",)
+SimpleError kind: SimpleError
+SimpleError message: simple test failure
+SimpleError args: ("simple test failure",)
+SimpleError str: simple test failure
+SimpleError isinstance: true true true true
+caught by SimpleError: SimpleError throw-simple
+caught by ValueError: SimpleError throw-ve
+caught by Exception: SimpleError throw-exc
+caught by Error: SimpleError throw-err
+caught by BaseException: SimpleError throw-base
+MultiArgError args: ("first", 42, true)
+MultiArgError isinstance tuple: true
+caught MultiArgError: MultiArgError ("multi", 99, false)
+CustomInitError kind: CustomInitError
+CustomInitError fields: session_token 401
+CustomInitError isinstance: true true true
+caught CustomInitError specifically: CustomInitError auth_bearer 403
+caught CustomInitError by KeyError: CustomInitError access_key 404
+SuperInitError kind: SuperInitError
+SuperInitError message: invalid: 99
+SuperInitError args: ("invalid: 99",)
+SuperInitError val: 99
+caught SuperInitError by ValueError: SuperInitError invalid: 42 ("invalid: 42",) 42
+VM IndexError: IndexError true true
+VM KeyError: KeyError true true
+VM ValueError: ValueError true true

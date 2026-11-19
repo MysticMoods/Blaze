@@ -1,0 +1,238 @@
+# Phase 1 Error Unification: BaseException, Exception, standard errors, user classes, VM args.
+
+# --- 1. BaseException vs Exception hierarchy ---
+
+# 1.1 SystemExit is caught by BaseException, not by Exception or Error
+try {
+    try {
+        throw SystemExit("system-exit-msg")
+    } catch e (Exception) {
+        print("FAIL: SystemExit caught by Exception")
+    } catch e (Error) {
+        print("FAIL: SystemExit caught by Error")
+    }
+} catch e (BaseException) {
+    print("SystemExit caught by BaseException:", e.kind, e.message, e.args)
+}
+
+# 1.2 SystemExit is caught by its specific type
+try {
+    throw SystemExit("exit-code-0")
+} catch e (SystemExit) {
+    print("SystemExit caught specifically:", e.kind, e.message, e.args)
+}
+
+# 1.3 KeyboardInterrupt is caught by BaseException, not by Exception or Error
+try {
+    try {
+        throw KeyboardInterrupt("user-interrupt")
+    } catch e (Exception) {
+        print("FAIL: KeyboardInterrupt caught by Exception")
+    } catch e (Error) {
+        print("FAIL: KeyboardInterrupt caught by Error")
+    }
+} catch e (BaseException) {
+    print("KeyboardInterrupt caught by BaseException:", e.kind, e.message, e.args)
+}
+
+# 1.4 KeyboardInterrupt is caught by its specific type
+try {
+    throw KeyboardInterrupt("ctrl-c")
+} catch e (KeyboardInterrupt) {
+    print("KeyboardInterrupt caught specifically:", e.kind, e.message, e.args)
+}
+
+# 1.5 GeneratorExit is caught by BaseException, not by Exception or Error
+try {
+    try {
+        throw GeneratorExit("gen-exit-msg")
+    } catch e (Exception) {
+        print("FAIL: GeneratorExit caught by Exception")
+    } catch e (Error) {
+        print("FAIL: GeneratorExit caught by Error")
+    }
+} catch e (BaseException) {
+    print("GeneratorExit caught by BaseException:", e.kind, e.message, e.args)
+}
+
+# 1.6 GeneratorExit is caught by its specific type
+try {
+    throw GeneratorExit("close-call")
+} catch e (GeneratorExit) {
+    print("GeneratorExit caught specifically:", e.kind, e.message, e.args)
+}
+
+# --- 2. Standard errors caught by specific type, Exception, and Error ---
+
+# 2.1 Specific type catches
+try {
+    throw ValueError("v-spec")
+} catch e (ValueError) {
+    print("caught by specific:", e.kind, e.args)
+}
+
+try {
+    throw TypeError("t-spec")
+} catch e (TypeError) {
+    print("caught by specific:", e.kind, e.args)
+}
+
+try {
+    throw KeyError("k-spec")
+} catch e (KeyError) {
+    print("caught by specific:", e.kind, e.args)
+}
+
+try {
+    throw IndexError("i-spec")
+} catch e (IndexError) {
+    print("caught by specific:", e.kind, e.args)
+}
+
+try {
+    throw RuntimeError("r-spec")
+} catch e (RuntimeError) {
+    print("caught by specific:", e.kind, e.args)
+}
+
+# 2.2 Caught by Exception
+for err in [ValueError("v-exc"), TypeError("t-exc"), KeyError("k-exc"), IndexError("idx-exc"), RuntimeError("rt-exc")] {
+    try {
+        throw err
+    } catch e (Exception) {
+        print("caught by Exception:", e.kind, e.args)
+    }
+}
+
+# 2.3 Caught by Error
+for err in [ValueError("v-err"), TypeError("t-err"), KeyError("k-err"), IndexError("idx-err"), RuntimeError("rt-err")] {
+    try {
+        throw err
+    } catch e (Error) {
+        print("caught by Error:", e.kind, e.args)
+    }
+}
+
+# --- 3. User exception classes ---
+
+# 3.1 SimpleError extends ValueError: kind, message, args, str(e), isinstance, caught by parent types
+class SimpleError extends ValueError {
+}
+
+se = SimpleError("simple test failure")
+print("SimpleError kind:", se.kind)
+print("SimpleError message:", se.message)
+print("SimpleError args:", se.args)
+print("SimpleError str:", str(se))
+print("SimpleError isinstance:", isinstance(se, SimpleError), isinstance(se, ValueError), isinstance(se, Exception), isinstance(se, BaseException))
+
+try {
+    throw SimpleError("throw-simple")
+} catch e (SimpleError) {
+    print("caught by SimpleError:", e.kind, e.message)
+}
+
+try {
+    throw SimpleError("throw-ve")
+} catch e (ValueError) {
+    print("caught by ValueError:", e.kind, e.message)
+}
+
+try {
+    throw SimpleError("throw-exc")
+} catch e (Exception) {
+    print("caught by Exception:", e.kind, e.message)
+}
+
+try {
+    throw SimpleError("throw-err")
+} catch e (Error) {
+    print("caught by Error:", e.kind, e.message)
+}
+
+try {
+    throw SimpleError("throw-base")
+} catch e (BaseException) {
+    print("caught by BaseException:", e.kind, e.message)
+}
+
+# 3.2 MultiArgError extends Exception: args tuple with multiple args
+class MultiArgError extends Exception {
+}
+
+me = MultiArgError("first", 42, true)
+print("MultiArgError args:", me.args)
+print("MultiArgError isinstance tuple:", isinstance(me.args, tuple))
+
+try {
+    throw MultiArgError("multi", 99, false)
+} catch e (MultiArgError) {
+    print("caught MultiArgError:", e.kind, e.args)
+}
+
+# 3.3 CustomInitError extends KeyError: custom fields, kind properly seeded
+class CustomInitError extends KeyError {
+    def init(self, key, code) {
+        self.key = key
+        self.code = code
+    }
+}
+
+ce = CustomInitError("session_token", 401)
+print("CustomInitError kind:", ce.kind)
+print("CustomInitError fields:", ce.key, ce.code)
+print("CustomInitError isinstance:", isinstance(ce, CustomInitError), isinstance(ce, KeyError), isinstance(ce, Exception))
+
+try {
+    throw CustomInitError("auth_bearer", 403)
+} catch e (CustomInitError) {
+    print("caught CustomInitError specifically:", e.kind, e.key, e.code)
+}
+
+try {
+    throw CustomInitError("access_key", 404)
+} catch e (KeyError) {
+    print("caught CustomInitError by KeyError:", e.kind, e.key, e.code)
+}
+
+# 3.4 SuperInitError extends ValueError: super.init seeds message & args, no crash
+class SuperInitError extends ValueError {
+    def init(self, val) {
+        super.init("invalid: " + str(val))
+        self.val = val
+    }
+}
+
+sie = SuperInitError(99)
+print("SuperInitError kind:", sie.kind)
+print("SuperInitError message:", sie.message)
+print("SuperInitError args:", sie.args)
+print("SuperInitError val:", sie.val)
+
+try {
+    throw SuperInitError(42)
+} catch e (ValueError) {
+    print("caught SuperInitError by ValueError:", e.kind, e.message, e.args, e.val)
+}
+
+# --- 4. Built-in VM errors: IndexError, KeyError, ValueError populate e.args matching (e.message,) ---
+
+try {
+    xs = [1, 2, 3]
+    x = xs[100]
+} catch e (IndexError) {
+    print("VM IndexError:", e.kind, e.args == (e.message,), isinstance(e.args, tuple))
+}
+
+try {
+    d = {"k": 1}
+    v = d["missing_key"]
+} catch e (KeyError) {
+    print("VM KeyError:", e.kind, e.args == (e.message,), isinstance(e.args, tuple))
+}
+
+try {
+    n = int("not_a_valid_number")
+} catch e (ValueError) {
+    print("VM ValueError:", e.kind, e.args == (e.message,), isinstance(e.args, tuple))
+}
