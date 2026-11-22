@@ -1,0 +1,78 @@
+# Phase 3: Builtin Keyword Arguments and Unified Native Dispatch
+
+# 1. str.split and str.rsplit with keyword arguments
+print("a:b:c".split(sep=":"))
+print("a:b:c:d".split(sep=":", maxsplit=2))
+print("a:b:c:d".split(maxsplit=1, sep=":"))
+print("a:b:c:d".rsplit(sep=":", maxsplit=2))
+
+# 2. str.replace with keyword arguments
+s = "one fish, two fish, red fish, blue fish"
+print(s.replace(old="fish", new="bird", count=2))
+print(s.replace(new="shark", old="fish", count=1))
+
+# 3. str.format with positional and keyword arguments
+template = "Hello {name}, your score is {score} ({rank}st place)!"
+print(template.format("1", name="Alice", score=98, rank="1"))
+
+# 4. str.splitlines with keepends
+lines = "line1\nline2\r\nline3"
+print(lines.splitlines(keepends=false))
+print(lines.splitlines(keepends=true))
+
+# 5. dict.update with kwargs and dict positional + kwargs
+d = {"initial": 0}
+d.update(a=1, b=2)
+print(d)
+d.update({"c": 3}, d=4)
+print(d)
+
+# 6. round with keyword arguments
+print(round(number=3.14159, ndigits=2))
+print(round(ndigits=0, number=42.7))
+print(round(number=100))
+
+# 7. Positional-only rejection
+try {
+    "hello".find(sub="l")
+} catch e {
+    print("find caught:", e.message)
+}
+
+try {
+    "hello".startswith(prefix="h")
+} catch e {
+    print("startswith caught:", e.message)
+}
+
+try {
+    [1, 2].append(item=3)
+} catch e {
+    print("append caught:", e.message)
+}
+
+try {
+    [1, 2].pop(index=0)
+} catch e {
+    print("pop caught:", e.message)
+}
+
+try {
+    {"a": 1}.get(key="a")
+} catch e {
+    print("get caught:", e.message)
+}
+
+# 8. Duplicate argument detection
+try {
+    "a:b".split(":", sep=";")
+} catch e {
+    print("duplicate caught:", e.message)
+}
+
+# 9. Unexpected keyword argument detection
+try {
+    "a:b".split(separator=":")
+} catch e {
+    print("unexpected caught:", e.message)
+}

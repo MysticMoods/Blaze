@@ -990,6 +990,30 @@ impl NativeVmDef {
     /// pack is immutable by construction.
     pub fn bind(&self, mut args: Vec<Value>, kw: Option<&[String]>) -> Result<Vec<Value>, String> {
         let names = kw.unwrap_or(&[]);
+
+        let has_vararg = self.params.iter().any(|p| p.starts_with('*'));
+        // Fast path: no keyword arguments supplied and no variadic/kwarg parameters to unpack.
+        if names.is_empty() && !has_vararg {
+            if args.len() > self.params.len() {
+                return Err(format!(
+                    "{}() takes at most {} arguments, got {}",
+                    self.name,
+                    self.params.len(),
+                    args.len()
+                ));
+            }
+            args.resize(self.params.len(), Value::Nil);
+            return Ok(args);
+        }
+
+        // A real parameter name that accepts keyword arguments: never `*rest`, `**options`, or `/posonly`.
+        let named = |p: &str| !p.starts_with('*') && !p.starts_with('/');
+
+        // If keywords were provided, but this function/method takes no keyword arguments at all:
+        if !names.is_empty() && !self.params.iter().any(|p| named(p) || p.starts_with("**")) {
+            return Err(format!("{}() takes no keyword arguments", self.name));
+        }
+
         // Keyword arguments were pushed last, so they occupy the tail of `args`.
         let split = args.len() - names.len();
         let supplied: Vec<Value> = args.split_off(split);
@@ -1000,8 +1024,6 @@ impl NativeVmDef {
             .last()
             .filter(|p| p.starts_with("**"))
             .map(|_| self.params.len() - 1);
-        // A real parameter name: never `*rest` or `**options`.
-        let named = |p: &str| !p.starts_with('*');
         let mut extra = FieldMap::default();
         let unexpected = |name: &String| {
             format!("{}() got an unexpected keyword argument '{}'", self.name, name)
@@ -1024,6 +1046,7 @@ impl NativeVmDef {
                     self.name, name
                 ));
             }
+            let positional_before_vararg = args.len().min(at);
             if args.len() < at {
                 args.resize(at, Value::Nil);
             }
@@ -1040,7 +1063,15 @@ impl NativeVmDef {
             args.resize(self.params.len(), Value::Nil);
             for (name, value) in names.iter().zip(supplied) {
                 match self.params.iter().position(|p| *p == name && named(p)) {
-                    Some(i) => args[i] = value,
+                    Some(i) => {
+                        if i < at && i < positional_before_vararg {
+                            return Err(format!(
+                                "{}() got multiple values for argument '{}'",
+                                self.name, name
+                            ));
+                        }
+                        args[i] = value;
+                    }
                     None if kwarg_at.is_some() => {
                         extra.insert(Key::from(name.as_str()), value);
                     }

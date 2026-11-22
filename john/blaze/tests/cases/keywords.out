@@ -24,4 +24,4 @@ caught: f got multiple values for parameter 'a'
 caught: Missing argument a to f
 caught: rest cannot be passed by name to v — it collects extra positional arguments
 caught: Builtin functions do not accept keyword arguments (got 'x')
-caught: Builtin methods do not accept keyword arguments (got 'v')
+caught: append() takes no keyword arguments

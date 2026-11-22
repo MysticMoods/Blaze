@@ -1,0 +1,21 @@
+["a", "b", "c"]
+["a", "b", "c:d"]
+["a", "b:c:d"]
+["a:b", "c", "d"]
+one bird, two bird, red fish, blue fish
+one shark, two fish, red fish, blue fish
+Hello Alice, your score is 98 (1st place)!
+["line1", "line2", "line3"]
+["line1\n", "line2\r\n", "line3"]
+{"initial": 0, "a": 1, "b": 2}
+{"initial": 0, "a": 1, "b": 2, "c": 3, "d": 4}
+3.14
+43.0
+100
+find caught: find() takes no keyword arguments
+startswith caught: startswith() takes no keyword arguments
+append caught: append() takes no keyword arguments
+pop caught: pop() takes no keyword arguments
+get caught: get() takes no keyword arguments
+duplicate caught: split() got multiple values for argument 'sep'
+unexpected caught: split() got an unexpected keyword argument 'separator'

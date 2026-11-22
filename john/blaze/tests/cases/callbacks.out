@@ -22,7 +22,7 @@ list() requires an iterable: 'string' object is not callable
 sorted() got an unexpected keyword argument 'nope'
 sorted() got multiple values for argument 'key'
 sorted() takes at most 3 arguments, got 4
-Builtin functions do not accept keyword arguments (got 'bad')
+upper() takes no keyword arguments
 sort error: list modified during sort
 [1, 2, 3]
 [1, 2, 3] [0, 0, 0]

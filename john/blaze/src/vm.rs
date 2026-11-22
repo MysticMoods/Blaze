@@ -58,7 +58,7 @@ enum Fast<'c> {
 }
 
 /// See `VM::native_sites`: a receiver kind, and the method it reached.
-type NativeSite = (u8, Option<crate::builtins::Native>);
+type NativeSite = (u8, Option<&'static crate::instructions::NativeVmDef>);
 
 /// One attribute instruction's inline cache: the class it last saw, and what
 /// looking the attribute up as a method found for that class.
@@ -579,73 +579,79 @@ impl VM {
         // a language whose corpus is diffed against CPython cannot afford a third
         // rounding rule: a half rounds to **even** (`round(0.5)` is 0, not 1), and
         // one argument returns an *int* while two return a float.
-        globals.insert("round".to_string(), Value::NativeFunction(|args| {
-            let value = match args.first().ok_or("round() requires 1 argument")? {
-                // An integer is already round, at any precision.
-                Value::Int(n) => return Ok(Value::Int(*n)),
-                Value::BigInt(n) => return Ok(Value::BigInt(n.clone())),
-                Value::Bool(b) => return Ok(Value::Int(i64::from(*b))),
-                Value::Float(f) => *f,
-                other => return Err(format!("round() expects a number, got {:?}", other)),
-            };
-            let digits = match args.get(1) {
-                None | Some(Value::Nil) => None,
-                Some(Value::Int(n)) => Some(*n),
-                Some(Value::Bool(b)) => Some(i64::from(*b)),
-                Some(other) => {
-                    return Err(format!("round() digits must be an integer, got {:?}", other))
-                }
-            };
+        static ROUND_DEF: crate::instructions::NativeVmDef = crate::instructions::NativeVmDef {
+            name: "round",
+            params: &["number", "ndigits"],
+            func: |_, args| {
+                let value = match args.first().ok_or("round() requires 1 argument")? {
+                    // An integer is already round, at any precision.
+                    Value::Int(n) => return Ok(Value::Int(*n)),
+                    Value::BigInt(n) => return Ok(Value::BigInt(n.clone())),
+                    Value::Bool(b) => return Ok(Value::Int(i64::from(*b))),
+                    Value::Float(f) => *f,
+                    Value::Nil => return Err("round() requires 1 argument".to_string()),
+                    other => return Err(format!("round() expects a number, got {:?}", other)),
+                };
+                let digits = match args.get(1) {
+                    None | Some(Value::Nil) => None,
+                    Some(Value::Int(n)) => Some(*n),
+                    Some(Value::Bool(b)) => Some(i64::from(*b)),
+                    Some(other) => {
+                        return Err(format!("round() digits must be an integer, got {:?}", other))
+                    }
+                };
 
-            // `f64::round_ties_even` is exactly Python's rule; `f64::round` is
-            // half-away-from-zero and would disagree on every .5.
-            let Some(digits) = digits else {
+                // `f64::round_ties_even` is exactly Python's rule; `f64::round` is
+                // half-away-from-zero and would disagree on every .5.
+                let Some(digits) = digits else {
+                    if !value.is_finite() {
+                        return Err(format!("cannot convert {} to an integer", value));
+                    }
+                    // Converted through a `BigInt` for the same reason `int()` is:
+                    // `as i64` saturates, and `Value::integer` demotes whatever fits,
+                    // so the "a BigInt never holds a small value" invariant holds.
+                    use num_traits::FromPrimitive;
+                    return num_bigint::BigInt::from_f64(value.round_ties_even())
+                        .map(Value::integer)
+                        .ok_or_else(|| format!("cannot convert {} to an integer", value));
+                };
+
                 if !value.is_finite() {
-                    return Err(format!("cannot convert {} to an integer", value));
-                }
-                // Converted through a `BigInt` for the same reason `int()` is:
-                // `as i64` saturates, and `Value::integer` demotes whatever fits,
-                // so the "a BigInt never holds a small value" invariant holds.
-                use num_traits::FromPrimitive;
-                return num_bigint::BigInt::from_f64(value.round_ties_even())
-                    .map(Value::integer)
-                    .ok_or_else(|| format!("cannot convert {} to an integer", value));
-            };
-
-            if !value.is_finite() {
-                return Ok(Value::Float(value));
-            }
-
-            // Round on the *decimal* rendering, not by scaling.
-            //
-            // Scaling looks equivalent and is not: `2.675 * 100.0` rounds up to
-            // exactly 267.5, and rounding that gives 2.68 -- where CPython says
-            // 2.67, because the stored value is 2.67499999999999982. Rust's
-            // `{:.n}` formats the exact binary value, which is the same thing
-            // CPython's `_Py_dg_dtoa` does, so the two agree digit for digit.
-            if digits >= 0 {
-                // Past 17 significant digits every f64 is already exact, and the
-                // formatter would just emit zeros.
-                if digits > 323 {
                     return Ok(Value::Float(value));
                 }
-                let text = format!("{:.*}", digits as usize, value);
-                return Ok(Value::Float(text.parse::<f64>().unwrap_or(value)));
-            }
 
-            // Negative digits round to tens, hundreds, ... There is no decimal
-            // rendering to lean on, so this is the scaled form -- which is what
-            // CPython falls back to as well.
-            if digits < -323 {
-                return Ok(Value::Float(0.0 * value.signum()));
-            }
-            let scale = 10f64.powi(-digits as i32);
-            let scaled = value / scale;
-            if !scaled.is_finite() {
-                return Ok(Value::Float(value));
-            }
-            Ok(Value::Float(scaled.round_ties_even() * scale))
-        }));
+                // Round on the *decimal* rendering, not by scaling.
+                //
+                // Scaling looks equivalent and is not: `2.675 * 100.0` rounds up to
+                // exactly 267.5, and rounding that gives 2.68 -- where CPython says
+                // 2.67, because the stored value is 2.67499999999999982. Rust's
+                // `{:.n}` formats the exact binary value, which is the same thing
+                // CPython's `_Py_dg_dtoa` does, so the two agree digit for digit.
+                if digits >= 0 {
+                    // Past 17 significant digits every f64 is already exact, and the
+                    // formatter would just emit zeros.
+                    if digits > 323 {
+                        return Ok(Value::Float(value));
+                    }
+                    let text = format!("{:.*}", digits as usize, value);
+                    return Ok(Value::Float(text.parse::<f64>().unwrap_or(value)));
+                }
+
+                // Negative digits round to tens, hundreds, ... There is no decimal
+                // rendering to lean on, so this is the scaled form -- which is what
+                // CPython falls back to as well.
+                if digits < -323 {
+                    return Ok(Value::Float(0.0 * value.signum()));
+                }
+                let scale = 10f64.powi(-digits as i32);
+                let scaled = value / scale;
+                if !scaled.is_finite() {
+                    return Ok(Value::Float(value));
+                }
+                Ok(Value::Float(scaled.round_ties_even() * scale))
+            },
+        };
+        globals.insert("round".to_string(), Value::NativeVm(&ROUND_DEF, None));
 
         // Every method of `str`, `list`, and `dict` -- the CPython surface --
         // is registered here as a free function too, so `upper(s)` and
@@ -1082,14 +1088,10 @@ impl VM {
                 self.stack.push(Value::NativeVm(def, Some(Rc::new(obj))));
                 return Ok(());
             }
-            if let Some((method, implementation)) =
+            if let Some((_, def)) =
                 crate::builtins::method_for(&obj, prop)
             {
-                self.stack.push(Value::BoundNative(Rc::new((
-                    obj,
-                    method,
-                    implementation,
-                ))));
+                self.stack.push(Value::NativeVm(def, Some(Rc::new(obj))));
                 return Ok(());
             }
             // The generic helpers are still ordinary globals.
@@ -1259,8 +1261,8 @@ impl VM {
                 };
                 if let Some(method) = crate::callbacks::method_for(&sample, prop) {
                     self.stack.push(Value::NativeVm(method, None));
-                } else if let Some((_, implementation)) = crate::builtins::method_for(&sample, prop) {
-                    self.stack.push(Value::NativeFunction(implementation));
+                } else if let Some((_, def)) = crate::builtins::method_for(&sample, prop) {
+                    self.stack.push(Value::NativeVm(def, None));
                 } else {
                     return Err(format!(
                         "No property '{}': type object '{}' has no attribute '{}'",
@@ -1750,7 +1752,7 @@ impl VM {
     /// The built-in method a plain call of `prop` on `receiver` reaches -- not
     /// one taking a callback (`callbacks::method_for`), which goes the general
     /// way -- remembered for the instruction at `site`; see `native_sites`.
-    fn builtin_method_at(&self, site: usize, receiver: &Value, prop: &str) -> Option<crate::builtins::Native> {
+    fn builtin_method_at(&self, site: usize, receiver: &Value, prop: &str) -> Option<&'static crate::instructions::NativeVmDef> {
         let kind = builtin_kind(receiver)?;
         if let Some(Some((seen, answer))) = self.native_sites.borrow().get(site) {
             if *seen == kind {
@@ -1760,7 +1762,7 @@ impl VM {
         let answer = if crate::callbacks::method_for(receiver, prop).is_some() {
             None
         } else {
-            crate::builtins::method_for(receiver, prop).map(|(_, f)| f)
+            crate::builtins::method_for(receiver, prop).map(|(_, def)| def)
         };
         let mut cache = self.native_sites.borrow_mut();
         if cache.len() <= site {
@@ -3795,13 +3797,14 @@ impl VM {
                                 None
                             };
                             match native {
-                                Some(function) => {
+                                Some(def) => {
                                     let receiver = self.stack.pop().ok_or("Stack underflow")?;
                                     let first = self.stack.len() - count;
                                     let mut full = Vec::with_capacity(count + 1);
                                     full.push(receiver);
                                     full.extend(self.stack.drain(first..));
-                                    let result = self.call_native(function, full)?;
+                                    let bound = def.bind(full, None)?;
+                                    let result = (def.func)(self, bound)?;
                                     self.stack.push(result);
                                     // The `CallDynamic` this stood in for.
                                     pc += 1;
@@ -4735,7 +4738,7 @@ impl VM {
 
     /// Call a native function, first running `__hash__` for any argument that
     /// needs it -- see `PREHASHED`. Free when no class defines `__hash__`.
-    fn call_native(
+    pub(crate) fn call_native(
         &mut self,
         f: fn(Vec<Value>) -> Result<Value, String>,
         args: Vec<Value>,

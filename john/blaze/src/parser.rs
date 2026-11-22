@@ -573,7 +573,15 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             })
             .boxed();
 
-        let arg_list = select! { Token::Identifier(s) => s }
+        let kwarg_name = filter_map(|span, token: Token| match token {
+            Token::Identifier(s) => Ok(s),
+            other => match other.keyword_name() {
+                Some(name) => Ok(name.to_string()),
+                None => Err(Simple::expected_input_found(span, None, Some(other))),
+            },
+        });
+
+        let arg_list = kwarg_name
             .then_ignore(just(Token::Assign))
             .then(expr.clone())
             .map(|(name, value)| Arg::Kw(name, value))

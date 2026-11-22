@@ -27,7 +27,7 @@
 //! - `isdecimal`/`isdigit` recognise ASCII digits only; `isnumeric` is Unicode.
 //! - `casefold` is `to_lowercase`, which differs for a few characters (`ß`).
 
-use crate::instructions::{format_float, format_value, Key, Value};
+use crate::instructions::{format_float, format_value, Key, NativeVmDef, Value};
 use crate::vm::{resolve_index, sequence_items, type_name};
 use crate::text::Text;
 use std::cell::RefCell;
@@ -461,6 +461,22 @@ fn interpolate(
 
 fn str_format(args: Vec<Value>) -> Result<Value, String> {
     let template = want_str(&args, 0, "format")?;
+    if let Some(Value::Tuple(items)) = args.get(1) {
+        let positional = items.as_ref();
+        let named_dict = match args.get(2) {
+            Some(Value::Dict(d)) => Some(d),
+            _ => None,
+        };
+        let named_borrow = named_dict.as_ref().map(|d| d.borrow());
+        let named = named_borrow.as_deref();
+        return Ok(Value::Str(crate::text::Text::from(interpolate(
+            &template,
+            positional,
+            named,
+            "format",
+        )?)));
+    }
+    // Flat positional arguments (e.g. from CallMethod or direct call)
     Ok(Value::Str(crate::text::Text::from(interpolate(
         &template,
         &args[1..],
@@ -978,25 +994,35 @@ fn list_reverse(args: Vec<Value>) -> Result<Value, String> {
 
 /// `pop` serves both a list and a dict, so it dispatches on the receiver — the
 /// two have different signatures in Python and both are reachable here.
-fn pop(args: Vec<Value>) -> Result<Value, String> {
+fn pop(mut args: Vec<Value>) -> Result<Value, String> {
+    if args.len() == 2 {
+        if let Some(Value::Tuple(rest)) = args.get(1) {
+            let rest_vec = rest.to_vec();
+            args.truncate(1);
+            args.extend(rest_vec);
+        }
+    }
     match args.first() {
         Some(Value::List(l)) => {
             let mut items = l.borrow_mut();
             let idx = match args.get(1) {
                 Some(Value::Int(i)) => resolve_index(*i, items.len(), "List")?,
+                None | Some(Value::Nil) => {
+                    if items.is_empty() {
+                        return Err("pop() from an empty list".to_string());
+                    }
+                    items.len() - 1
+                }
                 Some(other) => {
                     return Err(format!(
                         "pop() index must be an integer, got {}",
                         type_name(other)
                     ))
                 }
-                None => {
-                    if items.is_empty() {
-                        return Err("pop() from an empty list".to_string());
-                    }
-                    items.len() - 1
-                }
             };
+            if args.len() > 2 {
+                return Err(format!("pop() takes at most 1 argument, got {}", args.len() - 1));
+            }
             Ok(items.remove(idx))
         }
         Some(Value::Dict(d)) | Some(Value::Object(_, d)) => {
@@ -1101,18 +1127,63 @@ fn dict_setdefault(args: Vec<Value>) -> Result<Value, String> {
 
 fn dict_update(args: Vec<Value>) -> Result<Value, String> {
     let d = want_dict(&args, 0, "update")?;
-    let other = want_dict(&args, 1, "update")?;
-    // Guard against `d.update(d)`, which would deadlock on the RefCell.
-    if Rc::ptr_eq(&d, &other) {
+    // Case 1: Bound through NativeVmDef with *args, **kwargs
+    if let Some(Value::Tuple(items)) = args.get(1) {
+        if items.len() > 1 {
+            return Err(format!("update() takes at most 1 positional argument ({} given)", items.len()));
+        }
+        if let Some(first) = items.first() {
+            update_from_value(&d, first)?;
+        }
+        if let Some(Value::Dict(kwargs)) = args.get(2) {
+            let entries: Vec<(Key, Value)> = kwargs
+                .borrow()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            d.borrow_mut().extend(entries);
+        }
         return Ok(Value::Nil);
     }
-    let entries: Vec<(Key, Value)> = other
-        .borrow()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    d.borrow_mut().extend(entries);
+
+    // Case 2: Flat positional argument (e.g. CallMethod or direct unit test)
+    if let Some(other_val) = args.get(1) {
+        if other_val != &Value::Nil {
+            update_from_value(&d, other_val)?;
+        }
+    }
     Ok(Value::Nil)
+}
+
+fn update_from_value(d: &Rc<RefCell<crate::instructions::FieldMap>>, value: &Value) -> Result<(), String> {
+    if let Value::Dict(other) = value {
+        if !Rc::ptr_eq(d, other) {
+            let entries: Vec<(Key, Value)> = other
+                .borrow()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            d.borrow_mut().extend(entries);
+        }
+        return Ok(());
+    }
+    if let Some(items) = sequence_items(value) {
+        for item in items {
+            let pair = sequence_items(&item).ok_or_else(|| {
+                "cannot convert dictionary update sequence element to a sequence".to_string()
+            })?;
+            if pair.len() != 2 {
+                return Err(format!(
+                    "dictionary update sequence element has length {}, 2 is required",
+                    pair.len()
+                ));
+            }
+            let key = Key::of(&pair[0])?;
+            d.borrow_mut().insert(key, pair[1].clone());
+        }
+        return Ok(());
+    }
+    Err(format!("cannot update dictionary from {}", type_name(value)))
 }
 
 fn dict_popitem(args: Vec<Value>) -> Result<Value, String> {
@@ -1200,10 +1271,14 @@ fn fold_operands(
     mut acc: HashSet<Key>,
     combine: fn(&HashSet<Key>, &HashSet<Key>) -> HashSet<Key>,
 ) -> Result<HashSet<Key>, String> {
-    if args.len() < 2 {
+    let operands: &[Value] = match args.get(1) {
+        Some(Value::Tuple(items)) => items.as_ref(),
+        _ => if args.len() > 1 { &args[1..] } else { &[] },
+    };
+    if operands.is_empty() {
         return Err(format!("{}() requires at least one other set", name));
     }
-    for other in &args[1..] {
+    for other in operands {
         acc = combine(&acc, &operand_keys(other, name)?);
     }
     Ok(acc)
@@ -1328,10 +1403,14 @@ fn update_in_place(
     // Every operand is read before the receiver is touched, so `a.update(a)`
     // cannot deadlock on the RefCell.
     let mut acc = set.borrow().clone();
-    if args.len() < 2 {
+    let operands: &[Value] = match args.get(1) {
+        Some(Value::Tuple(items)) => items.as_ref(),
+        _ => if args.len() > 1 { &args[1..] } else { &[] },
+    };
+    if operands.is_empty() {
         return Err(format!("{}() requires at least one other set", name));
     }
-    for other in &args[1..] {
+    for other in operands {
         acc = combine(&acc, &operand_keys(other, name)?);
     }
     *set.borrow_mut() = acc;
@@ -1382,25 +1461,70 @@ fn set_issuperset(args: Vec<Value>) -> Result<Value, String> {
 }
 
 // --- dispatch ---------------------------------------------------------------
+// --- parameter specifications and method definitions -----------------------
+static POS_0: &[&str] = &["/self"];
+static POS_1: &[&str] = &["/self", "/1"];
+static POS_2: &[&str] = &["/self", "/1", "/2"];
+static POS_3: &[&str] = &["/self", "/1", "/2", "/3"];
+static POS_VAR: &[&str] = &["/self", "*args"];
+
+macro_rules! pos_def {
+    ($static_name:ident, $name:literal, $func:ident, $params:expr) => {
+        static $static_name: NativeVmDef = NativeVmDef {
+            name: $name,
+            params: $params,
+            func: |vm, args| vm.call_native($func, args),
+        };
+    };
+}
+macro_rules! kw_def {
+    ($static_name:ident, $name:literal, $func:ident, $params:expr) => {
+        static $static_name: NativeVmDef = NativeVmDef {
+            name: $name,
+            params: $params,
+            func: |vm, args| vm.call_native($func, args),
+        };
+    };
+}
+
+// Set methods
+pos_def!(SET_ADD, "add", set_add, POS_1);
+pos_def!(SET_CLEAR, "clear", set_clear, POS_0);
+pos_def!(SET_COPY, "copy", set_copy, POS_0);
+pos_def!(SET_DIFFERENCE, "difference", set_difference, POS_VAR);
+pos_def!(SET_DIFFERENCE_UPDATE, "difference_update", set_difference_update, POS_VAR);
+pos_def!(SET_DISCARD, "discard", set_discard, POS_1);
+pos_def!(SET_INTERSECTION, "intersection", set_intersection, POS_VAR);
+pos_def!(SET_INTERSECTION_UPDATE, "intersection_update", set_intersection_update, POS_VAR);
+pos_def!(SET_ISDISJOINT, "isdisjoint", set_isdisjoint, POS_1);
+pos_def!(SET_ISSUBSET, "issubset", set_issubset, POS_1);
+pos_def!(SET_ISSUPERSET, "issuperset", set_issuperset, POS_1);
+pos_def!(SET_POP, "pop", set_pop, POS_0);
+pos_def!(SET_REMOVE, "remove", set_remove, POS_1);
+pos_def!(SET_SYMMETRIC_DIFFERENCE, "symmetric_difference", set_symmetric_difference, POS_1);
+pos_def!(SET_SYMMETRIC_DIFFERENCE_UPDATE, "symmetric_difference_update", set_symmetric_difference_update, POS_1);
+pos_def!(SET_UNION, "union", set_union, POS_VAR);
+pos_def!(SET_UPDATE, "update", set_update, POS_VAR);
+
 /// All 17 of CPython's `set` methods.
-const SET_METHODS: &[(&str, Native)] = &[
-    ("add", set_add),
-    ("clear", set_clear),
-    ("copy", set_copy),
-    ("difference", set_difference),
-    ("difference_update", set_difference_update),
-    ("discard", set_discard),
-    ("intersection", set_intersection),
-    ("intersection_update", set_intersection_update),
-    ("isdisjoint", set_isdisjoint),
-    ("issubset", set_issubset),
-    ("issuperset", set_issuperset),
-    ("pop", set_pop),
-    ("remove", set_remove),
-    ("symmetric_difference", set_symmetric_difference),
-    ("symmetric_difference_update", set_symmetric_difference_update),
-    ("union", set_union),
-    ("update", set_update),
+const SET_METHODS: &[(&str, &NativeVmDef)] = &[
+    ("add", &SET_ADD),
+    ("clear", &SET_CLEAR),
+    ("copy", &SET_COPY),
+    ("difference", &SET_DIFFERENCE),
+    ("difference_update", &SET_DIFFERENCE_UPDATE),
+    ("discard", &SET_DISCARD),
+    ("intersection", &SET_INTERSECTION),
+    ("intersection_update", &SET_INTERSECTION_UPDATE),
+    ("isdisjoint", &SET_ISDISJOINT),
+    ("issubset", &SET_ISSUBSET),
+    ("issuperset", &SET_ISSUPERSET),
+    ("pop", &SET_POP),
+    ("remove", &SET_REMOVE),
+    ("symmetric_difference", &SET_SYMMETRIC_DIFFERENCE),
+    ("symmetric_difference_update", &SET_SYMMETRIC_DIFFERENCE_UPDATE),
+    ("union", &SET_UNION),
+    ("update", &SET_UPDATE),
 ];
 
 /// `clear`, `copy`, `remove`, and `update` name a method on more than one type.
@@ -1437,94 +1561,167 @@ by_receiver!(update_any, "update",
     Value::Set(_) => set_update,
     Value::Dict(_) | Value::Object(..) => dict_update);
 
-
+// String methods
+pos_def!(STR_CAPITALIZE, "capitalize", str_capitalize, POS_0);
+pos_def!(STR_CASEFOLD, "casefold", str_casefold, POS_0);
+pos_def!(STR_CENTER, "center", str_center, POS_2);
+pos_def!(STR_COUNT, "count", str_count, POS_3);
+kw_def!(STR_ENCODE, "encode", str_encode, &["/self", "encoding", "errors"]);
+pos_def!(STR_ENDSWITH, "endswith", str_endswith, POS_3);
+kw_def!(STR_EXPANDTABS, "expandtabs", str_expandtabs, &["/self", "tabsize"]);
+pos_def!(STR_FIND, "find", str_find, POS_3);
+kw_def!(STR_FORMAT, "format", str_format, &["/self", "*args", "**kwargs"]);
+pos_def!(STR_FORMAT_MAP, "format_map", str_format_map, POS_1);
+pos_def!(STR_INDEX, "index", str_index, POS_3);
+pos_def!(STR_ISALNUM, "isalnum", str_isalnum, POS_0);
+pos_def!(STR_ISALPHA, "isalpha", str_isalpha, POS_0);
+pos_def!(STR_ISASCII, "isascii", str_isascii, POS_0);
+pos_def!(STR_ISDECIMAL, "isdecimal", str_isdecimal, POS_0);
+pos_def!(STR_ISDIGIT, "isdigit", str_isdigit, POS_0);
+pos_def!(STR_ISIDENTIFIER, "isidentifier", str_isidentifier, POS_0);
+pos_def!(STR_ISLOWER, "islower", str_islower, POS_0);
+pos_def!(STR_ISNUMERIC, "isnumeric", str_isnumeric, POS_0);
+pos_def!(STR_ISPRINTABLE, "isprintable", str_isprintable, POS_0);
+pos_def!(STR_ISSPACE, "isspace", str_isspace, POS_0);
+pos_def!(STR_ISTITLE, "istitle", str_istitle, POS_0);
+pos_def!(STR_ISUPPER, "isupper", str_isupper, POS_0);
+pos_def!(STR_JOIN, "join", str_join, POS_1);
+pos_def!(STR_LJUST, "ljust", str_ljust, POS_2);
+pos_def!(STR_LOWER, "lower", str_lower, POS_0);
+pos_def!(STR_LSTRIP, "lstrip", str_lstrip, POS_1);
+pos_def!(STR_MAKETRANS, "maketrans", str_maketrans, POS_3);
+pos_def!(STR_PARTITION, "partition", str_partition, POS_1);
+pos_def!(STR_REMOVEPREFIX, "removeprefix", str_removeprefix, POS_1);
+pos_def!(STR_REMOVESUFFIX, "removesuffix", str_removesuffix, POS_1);
+kw_def!(STR_REPLACE, "replace", str_replace, &["/self", "old", "new", "count"]);
+pos_def!(STR_RFIND, "rfind", str_rfind, POS_3);
+pos_def!(STR_RINDEX, "rindex", str_rindex, POS_3);
+pos_def!(STR_RJUST, "rjust", str_rjust, POS_2);
+pos_def!(STR_RPARTITION, "rpartition", str_rpartition, POS_1);
+kw_def!(STR_RSPLIT, "rsplit", str_rsplit, &["/self", "sep", "maxsplit"]);
+pos_def!(STR_RSTRIP, "rstrip", str_rstrip, POS_1);
+kw_def!(STR_SPLIT, "split", str_split, &["/self", "sep", "maxsplit"]);
+kw_def!(STR_SPLITLINES, "splitlines", str_splitlines, &["/self", "keepends"]);
+pos_def!(STR_STARTSWITH, "startswith", str_startswith, POS_3);
+pos_def!(STR_STRIP, "strip", str_strip, POS_1);
+pos_def!(STR_SWAPCASE, "swapcase", str_swapcase, POS_0);
+pos_def!(STR_TITLE, "title", str_title, POS_0);
+pos_def!(STR_TRANSLATE, "translate", str_translate, POS_1);
+pos_def!(STR_UPPER, "upper", str_upper, POS_0);
+pos_def!(STR_ZFILL, "zfill", str_zfill, POS_1);
+pos_def!(STR_STARTS_WITH, "starts_with", str_startswith, POS_3);
+pos_def!(STR_ENDS_WITH, "ends_with", str_endswith, POS_3);
 
 /// CPython's 46 implementable `str` methods, plus the two snake_case spellings
 /// Blaze shipped first. `encode` is absent — it returns bytes.
-const STR_METHODS: &[(&str, Native)] = &[
-    ("capitalize", str_capitalize),
-    ("casefold", str_casefold),
-    ("center", str_center),
-    ("count", str_count),
-    ("encode", str_encode),
-    ("endswith", str_endswith),
-    ("expandtabs", str_expandtabs),
-    ("find", str_find),
-    ("format", str_format),
-    ("format_map", str_format_map),
-    ("index", str_index),
-    ("isalnum", str_isalnum),
-    ("isalpha", str_isalpha),
-    ("isascii", str_isascii),
-    ("isdecimal", str_isdecimal),
-    ("isdigit", str_isdigit),
-    ("isidentifier", str_isidentifier),
-    ("islower", str_islower),
-    ("isnumeric", str_isnumeric),
-    ("isprintable", str_isprintable),
-    ("isspace", str_isspace),
-    ("istitle", str_istitle),
-    ("isupper", str_isupper),
-    ("join", str_join),
-    ("ljust", str_ljust),
-    ("lower", str_lower),
-    ("lstrip", str_lstrip),
-    ("maketrans", str_maketrans),
-    ("partition", str_partition),
-    ("removeprefix", str_removeprefix),
-    ("removesuffix", str_removesuffix),
-    ("replace", str_replace),
-    ("rfind", str_rfind),
-    ("rindex", str_rindex),
-    ("rjust", str_rjust),
-    ("rpartition", str_rpartition),
-    ("rsplit", str_rsplit),
-    ("rstrip", str_rstrip),
-    ("split", str_split),
-    ("splitlines", str_splitlines),
-    ("startswith", str_startswith),
-    ("strip", str_strip),
-    ("swapcase", str_swapcase),
-    ("title", str_title),
-    ("translate", str_translate),
-    ("upper", str_upper),
-    ("zfill", str_zfill),
-    // Kept from before CPython parity; scripts in the wild use them.
-    ("starts_with", str_startswith),
-    ("ends_with", str_endswith),
+const STR_METHODS: &[(&str, &NativeVmDef)] = &[
+    ("capitalize", &STR_CAPITALIZE),
+    ("casefold", &STR_CASEFOLD),
+    ("center", &STR_CENTER),
+    ("count", &STR_COUNT),
+    ("encode", &STR_ENCODE),
+    ("endswith", &STR_ENDSWITH),
+    ("expandtabs", &STR_EXPANDTABS),
+    ("find", &STR_FIND),
+    ("format", &STR_FORMAT),
+    ("format_map", &STR_FORMAT_MAP),
+    ("index", &STR_INDEX),
+    ("isalnum", &STR_ISALNUM),
+    ("isalpha", &STR_ISALPHA),
+    ("isascii", &STR_ISASCII),
+    ("isdecimal", &STR_ISDECIMAL),
+    ("isdigit", &STR_ISDIGIT),
+    ("isidentifier", &STR_ISIDENTIFIER),
+    ("islower", &STR_ISLOWER),
+    ("isnumeric", &STR_ISNUMERIC),
+    ("isprintable", &STR_ISPRINTABLE),
+    ("isspace", &STR_ISSPACE),
+    ("istitle", &STR_ISTITLE),
+    ("isupper", &STR_ISUPPER),
+    ("join", &STR_JOIN),
+    ("ljust", &STR_LJUST),
+    ("lower", &STR_LOWER),
+    ("lstrip", &STR_LSTRIP),
+    ("maketrans", &STR_MAKETRANS),
+    ("partition", &STR_PARTITION),
+    ("removeprefix", &STR_REMOVEPREFIX),
+    ("removesuffix", &STR_REMOVESUFFIX),
+    ("replace", &STR_REPLACE),
+    ("rfind", &STR_RFIND),
+    ("rindex", &STR_RINDEX),
+    ("rjust", &STR_RJUST),
+    ("rpartition", &STR_RPARTITION),
+    ("rsplit", &STR_RSPLIT),
+    ("rstrip", &STR_RSTRIP),
+    ("split", &STR_SPLIT),
+    ("splitlines", &STR_SPLITLINES),
+    ("startswith", &STR_STARTSWITH),
+    ("strip", &STR_STRIP),
+    ("swapcase", &STR_SWAPCASE),
+    ("title", &STR_TITLE),
+    ("translate", &STR_TRANSLATE),
+    ("upper", &STR_UPPER),
+    ("zfill", &STR_ZFILL),
+    ("starts_with", &STR_STARTS_WITH),
+    ("ends_with", &STR_ENDS_WITH),
 ];
+
+// List methods
+pos_def!(LIST_APPEND, "append", list_append, POS_1);
+pos_def!(LIST_CLEAR, "clear", list_clear, POS_0);
+pos_def!(LIST_COPY, "copy", list_copy, POS_0);
+pos_def!(LIST_COUNT, "count", list_count, POS_1);
+pos_def!(LIST_EXTEND, "extend", list_extend, POS_1);
+pos_def!(LIST_INDEX, "index", list_index, POS_3);
+pos_def!(LIST_INSERT, "insert", list_insert, POS_2);
+pos_def!(LIST_POP, "pop", pop, POS_VAR);
+pos_def!(LIST_REMOVE, "remove", list_remove, POS_1);
+pos_def!(LIST_REVERSE, "reverse", list_reverse, POS_0);
+pos_def!(LIST_JOIN, "join", str_join, POS_1);
 
 /// All 11 of CPython's `list` methods.
-const LIST_METHODS: &[(&str, Native)] = &[
-    ("append", list_append),
-    ("clear", list_clear),
-    ("copy", list_copy),
-    ("count", list_count),
-    ("extend", list_extend),
-    ("index", list_index),
-    ("insert", list_insert),
-    ("pop", pop),
-    ("remove", list_remove),
-    ("reverse", list_reverse),
-    // `xs.join(", ")` predates the CPython spelling `", ".join(xs)`; one
-    // implementation serves both.
-    ("join", str_join),
+const LIST_METHODS: &[(&str, &NativeVmDef)] = &[
+    ("append", &LIST_APPEND),
+    ("clear", &LIST_CLEAR),
+    ("copy", &LIST_COPY),
+    ("count", &LIST_COUNT),
+    ("extend", &LIST_EXTEND),
+    ("index", &LIST_INDEX),
+    ("insert", &LIST_INSERT),
+    ("pop", &LIST_POP),
+    ("remove", &LIST_REMOVE),
+    ("reverse", &LIST_REVERSE),
+    ("join", &LIST_JOIN),
 ];
 
+// Dict methods
+pos_def!(DICT_CLEAR, "clear", dict_clear, POS_0);
+pos_def!(DICT_COPY, "copy", dict_copy, POS_0);
+pos_def!(DICT_FROMKEYS, "fromkeys", dict_fromkeys, POS_2);
+pos_def!(DICT_GET, "get", dict_get, POS_2);
+pos_def!(DICT_HAS, "has", dict_has, POS_1);
+pos_def!(DICT_ITEMS, "items", dict_items, POS_0);
+pos_def!(DICT_KEYS, "keys", dict_keys, POS_0);
+pos_def!(DICT_POP, "pop", pop, POS_VAR);
+pos_def!(DICT_POPITEM, "popitem", dict_popitem, POS_0);
+pos_def!(DICT_SETDEFAULT, "setdefault", dict_setdefault, POS_2);
+kw_def!(DICT_UPDATE, "update", dict_update, &["/self", "*args", "**kwargs"]);
+pos_def!(DICT_VALUES, "values", dict_values, POS_0);
+
 /// All 11 of CPython's `dict` methods, plus Blaze's own `has`.
-const DICT_METHODS: &[(&str, Native)] = &[
-    ("clear", dict_clear),
-    ("copy", dict_copy),
-    ("fromkeys", dict_fromkeys),
-    ("get", dict_get),
-    ("has", dict_has),
-    ("items", dict_items),
-    ("keys", dict_keys),
-    ("pop", pop),
-    ("popitem", dict_popitem),
-    ("setdefault", dict_setdefault),
-    ("update", dict_update),
-    ("values", dict_values),
+const DICT_METHODS: &[(&str, &NativeVmDef)] = &[
+    ("clear", &DICT_CLEAR),
+    ("copy", &DICT_COPY),
+    ("fromkeys", &DICT_FROMKEYS),
+    ("get", &DICT_GET),
+    ("has", &DICT_HAS),
+    ("items", &DICT_ITEMS),
+    ("keys", &DICT_KEYS),
+    ("pop", &DICT_POP),
+    ("popitem", &DICT_POPITEM),
+    ("setdefault", &DICT_SETDEFAULT),
+    ("update", &DICT_UPDATE),
+    ("values", &DICT_VALUES),
 ];
 
 /// Methods that read a sequence without mutating it, so they work on the
@@ -1536,7 +1733,18 @@ const DICT_METHODS: &[(&str, Native)] = &[
 /// without a table this interpreter does not carry.
 fn str_encode(args: Vec<Value>) -> Result<Value, String> {
     match args.first() {
-        Some(Value::Str(s)) => Ok(Value::Bytes(std::rc::Rc::new(s.as_bytes().to_vec()))),
+        Some(Value::Str(s)) => {
+            if let Some(enc_val) = args.get(1) {
+                if enc_val != &Value::Nil {
+                    let enc = want_str(&args, 1, "encode")?;
+                    let enc_lower = enc.to_lowercase();
+                    if enc_lower != "utf-8" && enc_lower != "utf8" {
+                        return Err(format!("unknown encoding: {}", enc));
+                    }
+                }
+            }
+            Ok(Value::Bytes(std::rc::Rc::new(s.as_bytes().to_vec())))
+        }
         other => Err(format!(
             "encode() requires a string, got {}",
             other.map(crate::vm::type_name).unwrap_or("nothing")
@@ -1544,18 +1752,25 @@ fn str_encode(args: Vec<Value>) -> Result<Value, String> {
     }
 }
 
+// Bytes methods
+kw_def!(BYTES_DECODE, "decode", bytes_decode, &["/self", "encoding", "errors"]);
+pos_def!(BYTES_HEX, "hex", bytes_hex, POS_0);
+pos_def!(BYTES_COUNT, "count", bytes_count, POS_3);
+pos_def!(BYTES_STARTSWITH, "startswith", bytes_startswith, POS_3);
+pos_def!(BYTES_ENDSWITH, "endswith", bytes_endswith, POS_3);
+
 /// A byte string's own methods.
 ///
 /// Deliberately few. `bytes` exists so binary data can be *carried* accurately;
 /// the text operations belong on `str`, and offering `upper` or `strip` here
 /// would invite treating bytes as latin-1 text, which is the mistake Python 2
 /// made and Python 3 exists to prevent.
-const BYTES_METHODS: &[(&str, Native)] = &[
-    ("decode", bytes_decode),
-    ("hex", bytes_hex),
-    ("count", bytes_count),
-    ("startswith", bytes_startswith),
-    ("endswith", bytes_endswith),
+const BYTES_METHODS: &[(&str, &NativeVmDef)] = &[
+    ("decode", &BYTES_DECODE),
+    ("hex", &BYTES_HEX),
+    ("count", &BYTES_COUNT),
+    ("startswith", &BYTES_STARTSWITH),
+    ("endswith", &BYTES_ENDSWITH),
 ];
 
 /// The bytes of the receiver, for a method that only accepts one.
@@ -1577,6 +1792,15 @@ fn bytes_arg(args: &[Value], who: &str) -> Result<std::rc::Rc<Vec<u8>>, String> 
 /// compares it.
 fn bytes_decode(args: Vec<Value>) -> Result<Value, String> {
     let bytes = bytes_arg(&args, "decode")?;
+    if let Some(enc_val) = args.get(1) {
+        if enc_val != &Value::Nil {
+            let enc = want_str(&args, 1, "decode")?;
+            let enc_lower = enc.to_lowercase();
+            if enc_lower != "utf-8" && enc_lower != "utf8" {
+                return Err(format!("unknown encoding: {}", enc));
+            }
+        }
+    }
     match std::str::from_utf8(&bytes) {
         Ok(text) => Ok(Value::Str(crate::text::Text::from(text.to_string()))),
         Err(e) => Err(format!("cannot decode as UTF-8: {}", e)),
@@ -1640,10 +1864,14 @@ fn bytes_needle(arg: Option<&Value>, who: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-const SEQ_METHODS: &[(&str, Native)] = &[
-    ("count", seq_count),
-    ("index", seq_index),
-    ("join", str_join),
+pos_def!(SEQ_COUNT, "count", seq_count, POS_1);
+pos_def!(SEQ_INDEX, "index", seq_index, POS_3);
+pos_def!(SEQ_JOIN, "join", str_join, POS_1);
+
+const SEQ_METHODS: &[(&str, &NativeVmDef)] = &[
+    ("count", &SEQ_COUNT),
+    ("index", &SEQ_INDEX),
+    ("join", &SEQ_JOIN),
 ];
 
 /// The implementation of `prop` for this receiver, or `None` if the name is not
@@ -1652,7 +1880,7 @@ const SEQ_METHODS: &[(&str, Native)] = &[
 /// This is a direct lookup, deliberately not a global-namespace one: names like
 /// `count` and `index` are plausible variable names, and resolving through
 /// globals would let `count = 0` break every `xs.count(...)` in the program.
-pub fn method_for(receiver: &Value, prop: &str) -> Option<(&'static str, Native)> {
+pub fn method_for(receiver: &Value, prop: &str) -> Option<(&'static str, &'static NativeVmDef)> {
     // A set answers to its own 17 methods first, then to the read-only sequence
     // helpers, so `s.count(x)` still works alongside `s.union(t)`.
     if matches!(receiver, Value::Set(_)) {
@@ -1675,7 +1903,7 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<(&'static str, Native)
 
 /// Every method name a built-in value answers to, for `dir()`.
 pub fn method_names(receiver: &Value) -> Vec<&'static str> {
-    let tables: &[&[(&'static str, Native)]] = match receiver {
+    let tables: &[&[(&'static str, &'static NativeVmDef)]] = match receiver {
         Value::Set(_) => &[SET_METHODS, SEQ_METHODS],
         Value::Str(_) => &[STR_METHODS],
         Value::Bytes(_) => &[BYTES_METHODS],
@@ -1687,6 +1915,12 @@ pub fn method_names(receiver: &Value) -> Vec<&'static str> {
     tables.iter().flat_map(|t| t.iter().map(|(name, _)| *name)).collect()
 }
 
+pos_def!(DISPATCH_CLEAR, "clear", clear_any, POS_0);
+pos_def!(DISPATCH_COPY, "copy", copy_any, POS_0);
+pos_def!(DISPATCH_REMOVE, "remove", remove_any, POS_1);
+kw_def!(DISPATCH_UPDATE, "update", update_any, &["/self", "*args", "**kwargs"]);
+pos_def!(DISPATCH_POP, "pop", pop, POS_VAR);
+
 /// Register every method as a free function as well, so `count(xs, 1)` and
 /// `xs.count(1)` stay two spellings of one implementation.
 ///
@@ -1694,26 +1928,26 @@ pub fn method_names(receiver: &Value) -> Vec<&'static str> {
 /// because those implementations (`pop`, `count`, `index`) already dispatch on
 /// the receiver's type themselves.
 pub fn install(globals: &mut crate::fxhash::FastMap<String, Value>) {
-    for (name, implementation) in DICT_METHODS
+    for (name, def) in DICT_METHODS
         .iter()
         .chain(STR_METHODS)
         .chain(SEQ_METHODS)
         .chain(SET_METHODS)
         .chain(LIST_METHODS)
     {
-        globals.insert((*name).to_string(), Value::NativeFunction(*implementation));
+        globals.insert((*name).to_string(), Value::NativeVm(def, None));
     }
 
     // Last word: a name shared by several types needs the dispatching form as
     // its free function, not whichever table happened to be chained last.
-    for (name, implementation) in [
-        ("clear", clear_any as Native),
-        ("copy", copy_any as Native),
-        ("remove", remove_any as Native),
-        ("update", update_any as Native),
-        ("pop", pop as Native),
+    for (name, def) in [
+        ("clear", &DISPATCH_CLEAR),
+        ("copy", &DISPATCH_COPY),
+        ("remove", &DISPATCH_REMOVE),
+        ("update", &DISPATCH_UPDATE),
+        ("pop", &DISPATCH_POP),
     ] {
-        globals.insert(name.to_string(), Value::NativeFunction(implementation));
+        globals.insert(name.to_string(), Value::NativeVm(def, None));
     }
 }
 
