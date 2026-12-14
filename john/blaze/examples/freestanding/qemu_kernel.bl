@@ -1,0 +1,54 @@
+# Freestanding 64-bit x86_64 QEMU Kernel written in Blaze
+# Build:  blaze build --target x86_64-kernel --linker examples/freestanding/qemu_kernel.ld examples/freestanding/qemu_kernel.bl
+# Boot:   qemu-system-x86_64 -kernel examples/freestanding/qemu_kernel.elf -device isa-debug-exit,iobase=0xf4,iosize=0x04 -display none -monitor none -serial stdio
+
+c_import("\"qemu_boot.h\"")
+
+@packed
+@align(4)
+struct SerialConfig {
+    port: u16
+    divisor: u8
+    def write_byte(self, ch: u8) -> nil {
+        unsafe {
+            outb(self.port, ch)
+        }
+    }
+    def write_slice(self, data: []u8) -> nil {
+        for b in data {
+            self.write_byte(b)
+        }
+    }
+}
+
+enum BootStatus {
+    Ready(u8),
+    Panic(u8),
+}
+
+@export("kernel_main")
+def kernel_main() -> nil {
+    com1: SerialConfig = SerialConfig(1016, 1)
+    # "BLAZE_OS_64: OK\n" as ASCII bytes
+    banner: [u8; 16] = [66, 76, 65, 90, 69, 95, 79, 83, 95, 54, 52, 58, 32, 79, 75, 10]
+    status: BootStatus = BootStatus.Ready(0)
+
+    match status {
+        case BootStatus.Ready(code) {
+            com1.write_slice(banner[0:16])
+            unsafe {
+                outb(244, code)
+            }
+        }
+        case BootStatus.Panic(err) {
+            unsafe {
+                outb(244, err)
+            }
+        }
+    }
+
+    unsafe {
+        asm("cli")
+        asm("hlt")
+    }
+}

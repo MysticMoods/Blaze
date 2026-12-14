@@ -28,7 +28,7 @@
 //! - `casefold` is `to_lowercase`, which differs for a few characters (`ß`).
 
 use crate::instructions::{format_float, format_value, Key, NativeVmDef, Value};
-use crate::vm::{resolve_index, sequence_items, type_name};
+use crate::vm::{resolve_index, sequence_items, try_sequence_items, type_name};
 use crate::text::Text;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -231,6 +231,19 @@ fn str_casefold(args: Vec<Value>) -> Result<Value, String> {
     Ok(Value::Str(crate::text::Text::from(want_str(&args, 0, "casefold")?.to_lowercase())))
 }
 
+fn check_padded_str_bytes(
+    base_bytes: usize,
+    pad_chars: usize,
+    fill_char_bytes: usize,
+    what: &str,
+) -> Result<(), String> {
+    let total = pad_chars
+        .checked_mul(fill_char_bytes)
+        .and_then(|extra| base_bytes.checked_add(extra))
+        .ok_or_else(|| format!("MemoryError: {}() result size overflow", what))?;
+    crate::sandbox::check_string_bytes(total, what)
+}
+
 fn str_center(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "center")?;
     let width = want_int(&args, 1, "center")?;
@@ -243,8 +256,11 @@ fn str_center(args: Vec<Value>) -> Result<Value, String> {
     // CPython's rule verbatim (`stringobject.c`): the odd character goes left
     // only when both the padding and the target width are odd, so center(6) is
     // "  hi  " but center(7) is "   hi  ".
+    let total_usize = usize::try_from(total)
+        .map_err(|_| "MemoryError: center() width exceeds addressable memory".to_string())?;
+    check_padded_str_bytes(s.len(), total_usize, fill.len_utf8(), "center")?;
     let left = (total / 2 + (total & width & 1)) as usize;
-    let right = total as usize - left;
+    let right = total_usize - left;
     let mut out: String = std::iter::repeat_n(fill, left).collect();
     out.push_str(&s);
     out.extend(std::iter::repeat_n(fill, right));
@@ -302,7 +318,9 @@ fn str_startswith(args: Vec<Value>) -> Result<Value, String> {
 
 fn str_expandtabs(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "expandtabs")?;
-    let size = opt_int(&args, 1, "expandtabs")?.unwrap_or(8).max(0) as usize;
+    let size_i64 = opt_int(&args, 1, "expandtabs")?.unwrap_or(8).max(0);
+    let size = usize::try_from(size_i64)
+        .map_err(|_| "MemoryError: expandtabs() tabsize exceeds addressable memory".to_string())?;
     let mut out = String::new();
     let mut column = 0usize;
     for c in s.chars() {
@@ -311,16 +329,23 @@ fn str_expandtabs(args: Vec<Value>) -> Result<Value, String> {
                 // A tab advances to the next multiple of `size`; a size of zero
                 // deletes it, as in Python.
                 let width = if size == 0 { 0 } else { size - (column % size) };
+                let next_len = out
+                    .len()
+                    .checked_add(width)
+                    .ok_or_else(|| "MemoryError: expandtabs() result size overflow".to_string())?;
+                crate::sandbox::check_string_bytes(next_len, "expandtabs")?;
                 out.extend(std::iter::repeat_n(' ', width));
-                column += width;
+                column = column.saturating_add(width);
             }
             '\n' | '\r' => {
+                crate::sandbox::check_string_bytes(out.len() + c.len_utf8(), "expandtabs")?;
                 out.push(c);
                 column = 0;
             }
             _ => {
+                crate::sandbox::check_string_bytes(out.len() + c.len_utf8(), "expandtabs")?;
                 out.push(c);
-                column += 1;
+                column = column.saturating_add(1);
             }
         }
     }
@@ -622,7 +647,10 @@ fn str_ljust(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "ljust")?;
     let width = want_int(&args, 1, "ljust")?;
     let fill = fill_char(&args, 2, "ljust")?;
-    let pad = (width - s.chars().count() as i64).max(0) as usize;
+    let pad_i64 = width.saturating_sub(s.chars().count() as i64).max(0);
+    let pad = usize::try_from(pad_i64)
+        .map_err(|_| "MemoryError: ljust() width exceeds addressable memory".to_string())?;
+    check_padded_str_bytes(s.len(), pad, fill.len_utf8(), "ljust")?;
     Ok(Value::Str(
         crate::text::Text::from(s + &std::iter::repeat_n(fill, pad).collect::<String>()),
     ))
@@ -632,7 +660,10 @@ fn str_rjust(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "rjust")?;
     let width = want_int(&args, 1, "rjust")?;
     let fill = fill_char(&args, 2, "rjust")?;
-    let pad = (width - s.chars().count() as i64).max(0) as usize;
+    let pad_i64 = width.saturating_sub(s.chars().count() as i64).max(0);
+    let pad = usize::try_from(pad_i64)
+        .map_err(|_| "MemoryError: rjust() width exceeds addressable memory".to_string())?;
+    check_padded_str_bytes(s.len(), pad, fill.len_utf8(), "rjust")?;
     Ok(Value::Str(
         crate::text::Text::from(std::iter::repeat_n(fill, pad).collect::<String>() + &s),
     ))
@@ -641,10 +672,13 @@ fn str_rjust(args: Vec<Value>) -> Result<Value, String> {
 fn str_zfill(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "zfill")?;
     let width = want_int(&args, 1, "zfill")?;
-    let pad = (width - s.chars().count() as i64).max(0) as usize;
+    let pad_i64 = width.saturating_sub(s.chars().count() as i64).max(0);
+    let pad = usize::try_from(pad_i64)
+        .map_err(|_| "MemoryError: zfill() width exceeds addressable memory".to_string())?;
     if pad == 0 {
         return Ok(Value::Str(crate::text::Text::from(s)));
     }
+    check_padded_str_bytes(s.len(), pad, 1, "zfill")?;
     let zeros: String = std::iter::repeat_n('0', pad).collect();
     // A leading sign stays in front of the padding: "-5".zfill(4) is "-005".
     Ok(Value::Str(match s.chars().next() {
@@ -701,7 +735,25 @@ fn str_replace(args: Vec<Value>) -> Result<Value, String> {
     let s = want_str(&args, 0, "replace")?;
     let from = want_str(&args, 1, "replace")?;
     let to = want_str(&args, 2, "replace")?;
-    Ok(Value::Str(match opt_int(&args, 3, "replace")? {
+    let max_count = opt_int(&args, 3, "replace")?;
+    // Pre-check worst-case expansion when `to` is larger than `from`.
+    if to.len() > from.len() {
+        let occurrences = if from.is_empty() {
+            s.chars().count() + 1
+        } else {
+            s.matches(&from).count()
+        };
+        let applied = match max_count {
+            Some(n) if n >= 0 => occurrences.min(n as usize),
+            _ => occurrences,
+        };
+        let growth = applied
+            .checked_mul(to.len() - from.len())
+            .and_then(|extra| s.len().checked_add(extra))
+            .ok_or_else(|| "MemoryError: replace() result size overflow".to_string())?;
+        crate::sandbox::check_string_bytes(growth, "replace")?;
+    }
+    Ok(Value::Str(match max_count {
         // A negative count means "all", as in Python.
         Some(n) if n >= 0 => crate::text::Text::from(s.replacen(&from, &to, n as usize)),
         _ => crate::text::Text::from(s.replace(&from, &to)),
@@ -876,16 +928,30 @@ fn str_translate(args: Vec<Value>) -> Result<Value, String> {
 fn str_join(args: Vec<Value>) -> Result<Value, String> {
     let (items, sep) = match (args.first(), args.get(1)) {
         (Some(Value::Str(sep)), Some(seq)) => (
-            sequence_items(seq).ok_or("join() requires a sequence to join")?,
+            try_sequence_items(seq)?.ok_or("join() requires a sequence to join")?,
             sep.clone(),
         ),
         (Some(seq), Some(Value::Str(sep))) => (
-            sequence_items(seq).ok_or("join() requires a sequence to join")?,
+            try_sequence_items(seq)?.ok_or("join() requires a sequence to join")?,
             sep.clone(),
         ),
         _ => return Err("join() requires a separator and a sequence".to_string()),
     };
-    let parts: Vec<String> = items.iter().map(as_text).collect();
+    let mut parts = Vec::with_capacity(items.len());
+    let mut total_bytes = 0usize;
+    for (idx, item) in items.iter().enumerate() {
+        let part = as_text(item);
+        if idx > 0 {
+            total_bytes = total_bytes
+                .checked_add(sep.len())
+                .ok_or_else(|| "MemoryError: join() result size overflow".to_string())?;
+        }
+        total_bytes = total_bytes
+            .checked_add(part.len())
+            .ok_or_else(|| "MemoryError: join() result size overflow".to_string())?;
+        crate::sandbox::check_string_bytes(total_bytes, "join")?;
+        parts.push(part);
+    }
     Ok(Value::Str(crate::text::Text::from(parts.join(&sep))))
 }
 
@@ -1167,7 +1233,7 @@ fn update_from_value(d: &Rc<RefCell<crate::instructions::FieldMap>>, value: &Val
         }
         return Ok(());
     }
-    if let Some(items) = sequence_items(value) {
+    if let Some(items) = try_sequence_items(value)? {
         for item in items {
             let pair = sequence_items(&item).ok_or_else(|| {
                 "cannot convert dictionary update sequence element to a sequence".to_string()
@@ -1203,10 +1269,10 @@ fn dict_fromkeys(args: Vec<Value>) -> Result<Value, String> {
         Some(Value::Dict(_)) | Some(Value::Object(..)) => &args[1..],
         _ => &args[..],
     };
-    let keys = args
-        .first()
-        .and_then(sequence_items)
-        .ok_or("fromkeys() requires a sequence of keys")?;
+    let keys = match args.first() {
+        Some(v) => try_sequence_items(v)?.ok_or("fromkeys() requires a sequence of keys")?,
+        None => return Err("fromkeys() requires a sequence of keys".to_string()),
+    };
     let value = args.get(1).cloned().unwrap_or(Value::Nil);
     let mut out = crate::instructions::FieldMap::default();
     for key in keys {
@@ -1246,7 +1312,7 @@ fn want_set(
 fn operand_keys(v: &Value, name: &str) -> Result<HashSet<Key>, String> {
     match v {
         Value::Set(s) => Ok(s.borrow().clone()),
-        other => match sequence_items(other) {
+        other => match try_sequence_items(other)? {
             Some(items) => {
                 let mut keys = HashSet::new();
                 for item in items {

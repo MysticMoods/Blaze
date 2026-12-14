@@ -317,7 +317,9 @@ fn collect_comp_vars_inner(expr: &Expr, out: &mut Vec<String>) {
             collect_comp_vars_inner(left, out);
             collect_comp_vars_inner(right, out);
         }
-        Expr::UnaryOp { operand, .. } => collect_comp_vars_inner(operand, out),
+        Expr::UnaryOp { operand, .. }
+        | Expr::AddressOf { target: operand, .. }
+        | Expr::Cast { value: operand, .. } => collect_comp_vars_inner(operand, out),
         Expr::Compare { first, rest } => {
             collect_comp_vars_inner(first, out);
             rest.iter().for_each(|(_, e)| collect_comp_vars_inner(e, out));
@@ -408,7 +410,9 @@ fn collect_expr_names(expr: &Expr, out: &mut Vec<String>) {
             collect_expr_names(left, out);
             collect_expr_names(right, out);
         }
-        Expr::UnaryOp { operand, .. } => collect_expr_names(operand, out),
+        Expr::UnaryOp { operand, .. }
+        | Expr::AddressOf { target: operand, .. }
+        | Expr::Cast { value: operand, .. } => collect_expr_names(operand, out),
         Expr::Index { array, index } => {
             collect_expr_names(array, out);
             collect_expr_names(index, out);
@@ -574,6 +578,11 @@ fn collect_pattern_names(
                 collect_pattern_names(p, out, push);
             }
         }
+        P::Enum { args, .. } => {
+            for p in args {
+                collect_pattern_names(p, out, push);
+            }
+        }
     }
 }
 
@@ -602,6 +611,11 @@ fn collect_pattern_exprs(pattern: &crate::ast::Pattern, f: &mut impl FnMut(&Expr
         }
         P::Or(alternatives) => {
             for p in alternatives {
+                collect_pattern_exprs(p, f);
+            }
+        }
+        P::Enum { args, .. } => {
+            for p in args {
                 collect_pattern_exprs(p, f);
             }
         }

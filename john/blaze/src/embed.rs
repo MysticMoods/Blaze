@@ -238,6 +238,7 @@ impl Engine {
         let sandbox = &engine.vm.isolate.sandbox;
         sandbox.set_granted(capabilities);
         sandbox.exit_process.set(false);
+        sandbox.limits.set(Limits::default());
         engine
     }
 

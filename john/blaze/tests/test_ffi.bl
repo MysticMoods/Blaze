@@ -44,3 +44,30 @@ try {
 } catch e {
     print("missing symbol check: PASSED")
 }
+
+# Tracked byte-buffer structs + multi-arg/pointer/str calls (memcpy, strlen, qsort-free bounds).
+buf = ffi.alloc(32)
+ffi.write_i32(buf, 0, -123456)
+ffi.write_u64(buf, 8, 9876543210)
+ffi.write_bytes(buf, 16, b"blaze-ffi\x00")
+if ffi.read_i32(buf, 0) != -123456 or ffi.read_u64(buf, 8) != 9876543210 {
+    throw "ffi buffer int roundtrip failed"
+}
+if ffi.read_cstr(buf + 16) != "blaze-ffi" {
+    throw "ffi read_cstr failed"
+}
+dst = ffi.alloc(16)
+ffi.call(lib, "memcpy", ["ptr", "cstr", "int"], "ptr", dst, "hello-c", 8)
+if ffi.read_cstr(dst) != "hello-c" {
+    throw "ffi memcpy failed"
+}
+ffi.free(dst)
+# Bounds check must refuse out-of-range writes cleanly.
+try {
+    ffi.read_i32(buf, 30)
+    throw "expected bounds check to raise"
+} catch e {
+    print("bounds check: PASSED")
+}
+ffi.free(buf)
+print("ffi buffers & multi-arg check: PASSED")

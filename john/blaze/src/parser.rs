@@ -7,7 +7,10 @@
 
 use chumsky::prelude::*;
 use crate::lexer::Token;
-use crate::ast::{BlazeType, Expr, Param, Pattern, Statement, StatementNode, FunctionDef, ClassDef, Program};
+use crate::ast::{
+    BlazeType, ClassDef, EnumDef, Expr, ExternFn, FunctionDef, GlobalDecl, Param, Pattern,
+    Program, Statement, StatementNode, StructDef,
+};
 
 /// Turn an integer literal's text into an expression, at whatever precision it
 /// needs.
@@ -816,13 +819,33 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .foldr(|_, e| Expr::Await(Box::new(e)))
             .boxed();
 
-        let prefix_op = choice((just(Token::Minus), just(Token::Tilde)));
-        let apply_prefix = |op: Token, rhs: Expr| {
-            let operator = match op {
-                Token::Minus => crate::ast::Operator::Neg,
-                _ => crate::ast::Operator::BitNot,
-            };
-            Expr::UnaryOp { operator, operand: Box::new(rhs) }
+        #[derive(Clone)]
+        enum UnaryPrefix {
+            Neg,
+            BitNot,
+            AddrOf(bool),
+        }
+
+        let prefix_op = choice((
+            just(Token::Minus).to(UnaryPrefix::Neg),
+            just(Token::Tilde).to(UnaryPrefix::BitNot),
+            just(Token::Ampersand)
+                .ignore_then(select! { Token::Identifier(s) if s == "mut" => () }.or_not())
+                .map(|m| UnaryPrefix::AddrOf(m.is_some())),
+        ));
+        let apply_prefix = |op: UnaryPrefix, rhs: Expr| match op {
+            UnaryPrefix::Neg => Expr::UnaryOp {
+                operator: crate::ast::Operator::Neg,
+                operand: Box::new(rhs),
+            },
+            UnaryPrefix::BitNot => Expr::UnaryOp {
+                operator: crate::ast::Operator::BitNot,
+                operand: Box::new(rhs),
+            },
+            UnaryPrefix::AddrOf(mutable) => Expr::AddressOf {
+                mutable,
+                target: Box::new(rhs),
+            },
         };
 
         // Only the exponent recurses. Keeping the *prefix run* iterative below
@@ -858,7 +881,15 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .then(power)
             .foldr(apply_prefix)
             .boxed();
-        let mul_div = power.clone().then(choice((just(Token::Multiply), just(Token::Divide), just(Token::FloorDivide), just(Token::Modulo))).then(power.clone()).repeated())
+        let cast = power
+            .clone()
+            .then(just(Token::KwAs).ignore_then(type_parser()).repeated())
+            .foldl(|value, ty| Expr::Cast {
+                value: Box::new(value),
+                ty,
+            })
+            .boxed();
+        let mul_div = cast.clone().then(choice((just(Token::Multiply), just(Token::Divide), just(Token::FloorDivide), just(Token::Modulo))).then(cast.clone()).repeated())
             .foldl(|l, (op, r)| Expr::BinaryOp { left: Box::new(l), operator: match op { 
                 Token::Multiply => crate::ast::Operator::Mul, 
                 Token::Modulo => crate::ast::Operator::Mod, 
@@ -1365,9 +1396,22 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .then_ignore(just(Token::Colon).or_not())
             .then(block_body.clone())
             .map_with_span(|(mut items, body), span: std::ops::Range<usize>| {
-                let (value, name) = items.pop().expect("at least one");
+                let normalize = |(val, name): (Expr, Option<String>)| -> (Expr, Option<String>) {
+                    if name.is_none() {
+                        if let Expr::Cast {
+                            value,
+                            ty: BlazeType::Custom(ident),
+                        } = val
+                        {
+                            return (*value, Some(ident));
+                        }
+                    }
+                    (val, name)
+                };
+                let (value, name) = normalize(items.pop().expect("at least one"));
                 let mut node = StatementNode::WithBlock { value, name, body };
-                while let Some((value, name)) = items.pop() {
+                while let Some(pair) = items.pop() {
+                    let (value, name) = normalize(pair);
                     let inner = Statement { node, span: span.clone() };
                     node = StatementNode::WithBlock { value, name, body: vec![inner] };
                 }
@@ -1662,11 +1706,31 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
                 }
             });
 
-            // `class` before `name`, or `Point(...)` would bind `Point` and then
-            // choke on the parenthesis.
+            // `Enum.Variant` or `Enum.Variant(p0, p1)`
+            let enum_pat = select! { Token::Identifier(s) => s }
+                .then_ignore(just(Token::Dot))
+                .then(select! { Token::Identifier(s) => s })
+                .then(
+                    pattern
+                        .clone()
+                        .separated_by(just(Token::Comma))
+                        .allow_trailing()
+                        .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+                        .or_not()
+                        .map(Option::unwrap_or_default),
+                )
+                .map(|((enum_name, variant), args)| Pattern::Enum {
+                    enum_name,
+                    variant,
+                    args,
+                });
+
+            // `enum_pat` and `class` before `name`, or `Point(...)` / `Enum.Var`
+            // would bind the head identifier and then choke on `(` or `.`.
             let atom = literal
                 .or(sequence)
                 .or(mapping)
+                .or(enum_pat)
                 .or(class)
                 .or(group)
                 .or(name)
@@ -1717,6 +1781,10 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             )
             .map(|(subject, arms)| StatementNode::Match { subject, arms });
 
+        let unsafe_block = just(Token::Identifier("unsafe".into()))
+            .ignore_then(block_body.clone())
+            .map(|body| StatementNode::Unsafe { body });
+
         // FINAL LINK: Order matters!
         // `compound_assignment` must precede `assignment` (which would otherwise
         // consume the bare identifier) and both must precede `expr_stmt`.
@@ -1724,6 +1792,7 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .or(import_stmt)
             .or(with_block)
             .or(try_catch_block)
+            .or(unsafe_block)
             .or(break_stmt)
             .or(continue_stmt)
             .or(global_stmt)
@@ -2047,26 +2116,202 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
         })
 }
 
+/// Parse a value-type `struct Name { field: Type, ... }` definition,
+/// optionally preceded by `@packed` and/or `@align(N)`.
+pub fn struct_parser() -> impl Parser<Token, StructDef, Error = Simple<Token>> {
+    enum StructMember {
+        Field(String, BlazeType),
+        Method(FunctionDef),
+    }
+
+    #[derive(Clone)]
+    enum StructAttr {
+        Packed,
+        Align(usize),
+    }
+
+    let struct_attr = just(Token::At).ignore_then(
+        just(Token::Identifier("packed".into()))
+            .to(StructAttr::Packed)
+            .or(just(Token::Identifier("align".into()))
+                .ignore_then(
+                    select! { Token::IntVal(s) => s }
+                        .delimited_by(just(Token::LeftParen), just(Token::RightParen)),
+                )
+                .try_map(|s: String, span: std::ops::Range<usize>| {
+                    let n = s.parse::<usize>().map_err(|_| {
+                        Simple::custom(span.clone(), "@align expects a positive integer")
+                    })?;
+                    if n == 0 || !n.is_power_of_two() {
+                        return Err(Simple::custom(
+                            span,
+                            "@align requires a non-zero power of two",
+                        ));
+                    }
+                    Ok(StructAttr::Align(n))
+                })),
+    );
+
+    let field = select! { Token::Identifier(s) => s }
+        .then_ignore(just(Token::Colon))
+        .then(type_parser())
+        .then_ignore(just(Token::Comma).or(just(Token::Semicolon)).or_not())
+        .map(|(name, ty)| StructMember::Field(name, ty));
+
+    let member = function_parser().map(StructMember::Method).or(field);
+
+    struct_attr
+        .repeated()
+        .then_ignore(just(Token::Identifier("struct".into())))
+        .then(select! { Token::Identifier(s) => s })
+        .then_ignore(just(Token::Colon).or_not())
+        .then(
+            member
+                .repeated()
+                .delimited_by(just(Token::LeftBrace), just(Token::RightBrace)),
+        )
+        .map_with_span(|((attrs, name), members), span| {
+            let mut is_packed = false;
+            let mut align = None;
+            for attr in attrs {
+                match attr {
+                    StructAttr::Packed => is_packed = true,
+                    StructAttr::Align(n) => align = Some(n),
+                }
+            }
+            let mut fields = Vec::new();
+            let mut methods = Vec::new();
+            for m in members {
+                match m {
+                    StructMember::Field(fname, ty) => fields.push((fname, ty)),
+                    StructMember::Method(func) => methods.push(func),
+                }
+            }
+            StructDef {
+                name,
+                fields,
+                methods,
+                is_packed,
+                align,
+                span,
+            }
+        })
+}
+
+/// Parse an algebraic `enum Name { Variant, Variant(Type, ...) }` definition.
+pub fn enum_parser() -> impl Parser<Token, EnumDef, Error = Simple<Token>> {
+    let payload = type_parser()
+        .separated_by(just(Token::Comma))
+        .allow_trailing()
+        .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+        .or_not()
+        .map(Option::unwrap_or_default);
+
+    let variant = select! { Token::Identifier(s) => s }
+        .then(payload)
+        .then_ignore(just(Token::Comma).or(just(Token::Semicolon)).or_not());
+
+    just(Token::Identifier("enum".into()))
+        .ignore_then(select! { Token::Identifier(s) => s })
+        .then_ignore(just(Token::Colon).or_not())
+        .then(
+            variant
+                .repeated()
+                .delimited_by(just(Token::LeftBrace), just(Token::RightBrace)),
+        )
+        .map_with_span(|(name, variants), span| EnumDef {
+            name,
+            variants,
+            span,
+        })
+}
+
+pub fn global_decl_parser() -> impl Parser<Token, GlobalDecl, Error = Simple<Token>> {
+    let kind = choice((
+        select! { Token::Identifier(s) if s == "const" => () }.to((true, false)),
+        select! { Token::Identifier(s) if s == "static" => () }
+            .ignore_then(select! { Token::Identifier(s) if s == "mut" => () }.or_not())
+            .map(|m| (false, m.is_some())),
+    ));
+    kind.then(select! { Token::Identifier(s) => s })
+        .then_ignore(just(Token::Colon))
+        .then(type_parser())
+        .then_ignore(just(Token::Assign))
+        .then(expression_parser())
+        .map_with_span(|((((is_const, is_mut), name), ty), value), span| GlobalDecl {
+            name,
+            ty,
+            value,
+            is_const,
+            is_mut,
+            span,
+        })
+}
+
+pub fn extern_fn_parser() -> impl Parser<Token, ExternFn, Error = Simple<Token>> {
+    let param = select! { Token::Identifier(s) => s }
+        .then_ignore(just(Token::Colon))
+        .then(type_parser())
+        .map(|(name, ty)| Param {
+            name,
+            ty,
+            default: None,
+        });
+
+    select! { Token::Identifier(s) if s == "extern" => () }
+        .ignore_then(just(Token::KwDef))
+        .ignore_then(select! { Token::Identifier(s) => s })
+        .then(
+            param
+                .separated_by(just(Token::Comma))
+                .allow_trailing()
+                .delimited_by(just(Token::LeftParen), just(Token::RightParen)),
+        )
+        .then(just(Token::Arrow).ignore_then(type_parser()).or_not())
+        .map_with_span(|((name, params), return_type), span| ExternFn {
+            name,
+            params,
+            return_type,
+            span,
+        })
+}
+
 pub enum TopLevel {
     Class(ClassDef),
+    Struct(StructDef),
+    Enum(EnumDef),
+    Global(GlobalDecl),
+    Extern(ExternFn),
     Func(FunctionDef),
     Stmt(Statement),
 }
 
 pub fn program_parser() -> impl Parser<Token, Program, Error = Simple<Token>> {
     let top_level = class_parser().map(TopLevel::Class)
+        .or(struct_parser().map(TopLevel::Struct))
+        .or(enum_parser().map(TopLevel::Enum))
+        .or(global_decl_parser().map(TopLevel::Global))
+        .or(extern_fn_parser().map(TopLevel::Extern))
         .or(function_parser().map(TopLevel::Func))
         .or(statement_parser().map(TopLevel::Stmt));
 
     top_level.repeated().then_ignore(end()).try_map(|items, span| {
         let mut program = Program {
             classes: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            globals: Vec::new(),
+            externs: Vec::new(),
             functions: Vec::new(),
             statements: Vec::new(),
         };
         for item in items {
             match item {
                 TopLevel::Class(c) => program.classes.push(c),
+                TopLevel::Struct(s) => program.structs.push(s),
+                TopLevel::Enum(e) => program.enums.push(e),
+                TopLevel::Global(g) => program.globals.push(g),
+                TopLevel::Extern(ex) => program.externs.push(ex),
                 TopLevel::Func(f) => {
                     // Top-level functions are hoisted, so a decorator cannot run
                     // at the definition site. It becomes `f = dec(f)` emitted as
@@ -2167,6 +2412,11 @@ pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + C
                 };
                 match head.as_str() {
                     "list" | "List" => BlazeType::List(Box::new(first(&mut args))),
+                    "slice" | "Slice" => BlazeType::Slice(Box::new(first(&mut args))),
+                    "ptr" | "Ptr" => BlazeType::Ptr {
+                        mutable: false,
+                        inner: Box::new(first(&mut args)),
+                    },
                     "set" | "Set" | "frozenset" | "FrozenSet" => {
                         BlazeType::Set(Box::new(first(&mut args)))
                     }
@@ -2204,7 +2454,19 @@ pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + C
 
         let simple = name.map(|s: String| match s.as_str() {
             "int" => BlazeType::Int,
+            "i8" => BlazeType::I8,
+            "i16" => BlazeType::I16,
+            "i32" => BlazeType::I32,
+            "i64" => BlazeType::I64,
+            "u8" => BlazeType::U8,
+            "u16" => BlazeType::U16,
+            "u32" => BlazeType::U32,
+            "u64" => BlazeType::U64,
+            "usize" => BlazeType::Usize,
+            "isize" => BlazeType::Isize,
             "float" => BlazeType::Float,
+            "f32" => BlazeType::F32,
+            "f64" => BlazeType::F64,
             "str" | "string" => BlazeType::Str,
             "bytes" => BlazeType::Bytes,
             "bool" => BlazeType::Bool,
@@ -2212,6 +2474,7 @@ pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + C
             "any" | "Any" | "object" => BlazeType::Any,
             // Bare `list` and friends mean "of anything".
             "list" | "List" => BlazeType::List(Box::new(BlazeType::Any)),
+            "slice" | "Slice" => BlazeType::Slice(Box::new(BlazeType::Any)),
             "set" | "Set" | "frozenset" | "FrozenSet" => BlazeType::Set(Box::new(BlazeType::Any)),
             "dict" | "Dict" => BlazeType::Dict(Box::new(BlazeType::Str), Box::new(BlazeType::Any)),
             // The protocols, bare: see above.
@@ -2233,9 +2496,38 @@ pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + C
             }
         }));
 
+        // Fat-pointer slice `[]T`.
+        let slice_bracket = just(Token::LeftBracket)
+            .ignore_then(just(Token::RightBracket))
+            .ignore_then(ty.clone())
+            .map(|inner| BlazeType::Slice(Box::new(inner)));
+
+        // Fixed-size array `[T; N]`.
+        let fixed_array = ty
+            .clone()
+            .then_ignore(just(Token::Semicolon))
+            .then(select! { Token::IntVal(s) => s })
+            .delimited_by(just(Token::LeftBracket), just(Token::RightBracket))
+            .map(|(inner, len_raw)| {
+                let len = len_raw.parse::<usize>().unwrap_or(0);
+                BlazeType::Array(Box::new(inner), len)
+            });
+
+        // Raw pointer `*T` or `*mut T` (contextual `mut`).
+        let raw_ptr = just(Token::Multiply)
+            .ignore_then(select! { Token::Identifier(s) if s == "mut" => () }.or_not())
+            .then(ty.clone())
+            .map(|(is_mut, inner)| BlazeType::Ptr {
+                mutable: is_mut.is_some(),
+                inner: Box::new(inner),
+            });
+
         // `int?` is `int | nil`. Postfix, and it may repeat harmlessly — the
         // union constructor deduplicates, so `int??` is still `int?`.
-        let atom = parameterized
+        let atom = raw_ptr
+            .or(slice_bracket)
+            .or(fixed_array)
+            .or(parameterized)
             .or(simple)
             .then(just(Token::Question).repeated())
             .map(|(inner, marks)| {
@@ -2259,4 +2551,78 @@ pub fn type_parser() -> impl Parser<Token, BlazeType, Error = Simple<Token>> + C
             })
             .boxed()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chumsky::Stream;
+    use logos::Logos;
+
+    fn parse_src(src: &str) -> Program {
+        let tokens: Vec<_> = Token::lexer(src)
+            .spanned()
+            .filter_map(|(tok, span)| tok.ok().map(|t| (t, span)))
+            .collect();
+        let len = src.len();
+        program_parser()
+            .parse(Stream::from_iter(len..len, tokens.into_iter()))
+            .expect("program should parse")
+    }
+
+    #[test]
+    fn parses_unsafe_block_and_contextual_identifier() {
+        let prog = parse_src(
+            "unsafe = 1\n\
+             unsafe {\n\
+                 x = 2\n\
+             }",
+        );
+        assert_eq!(prog.statements.len(), 2);
+        assert!(matches!(
+            &prog.statements[0].node,
+            StatementNode::Assignment { names, .. } if names == &vec!["unsafe".to_string()]
+        ));
+        assert!(matches!(
+            &prog.statements[1].node,
+            StatementNode::Unsafe { body } if body.len() == 1
+        ));
+    }
+
+    #[test]
+    fn parses_struct_and_enum_and_contextual_identifiers() {
+        let prog = parse_src(
+            "struct = 1\n\
+             enum = 2\n\
+             @packed\n\
+             struct Point {\n\
+                 x: f64,\n\
+                 y: f64\n\
+                 def norm(self) -> f64 {\n\
+                     return self.x\n\
+                 }\n\
+             }\n\
+             enum OptionInt {\n\
+                 Nothing,\n\
+                 Some(i64),\n\
+             }",
+        );
+        assert_eq!(prog.statements.len(), 2);
+        assert_eq!(prog.structs.len(), 1);
+        let s = &prog.structs[0];
+        assert_eq!(s.name, "Point");
+        assert!(s.is_packed);
+        assert_eq!(s.fields.len(), 2);
+        assert_eq!(s.fields[0].0, "x");
+        assert_eq!(s.fields[0].1, BlazeType::F64);
+        assert_eq!(s.methods.len(), 1);
+        assert_eq!(s.methods[0].name, "norm");
+
+        assert_eq!(prog.enums.len(), 1);
+        let e = &prog.enums[0];
+        assert_eq!(e.name, "OptionInt");
+        assert_eq!(e.variants.len(), 2);
+        assert_eq!(e.variants[0], ("Nothing".to_string(), vec![]));
+        assert_eq!(e.variants[1], ("Some".to_string(), vec![BlazeType::I64]));
+    }
 }

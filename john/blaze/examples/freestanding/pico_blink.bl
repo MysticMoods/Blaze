@@ -1,0 +1,27 @@
+# Freestanding Raspberry Pi Pico (RP2040 / RP2350) LED Blink Example
+# Build with Pico SDK:
+#   export PICO_SDK_PATH=/path/to/pico-sdk
+#   blaze build --target rp2040 examples/freestanding/pico_blink.bl
+
+c_import("pico/stdlib.h")
+
+extern def stdio_init_all() -> bool
+extern def gpio_init(pin: u32) -> nil
+extern def gpio_set_dir(pin: u32, out: bool) -> nil
+extern def gpio_put(pin: u32, value: bool) -> nil
+extern def sleep_ms(ms: u32) -> nil
+
+const LED_PIN: u32 = 25
+
+def main() -> i32 {
+    stdio_init_all()
+    gpio_init(LED_PIN)
+    gpio_set_dir(LED_PIN, true)
+    while true {
+        gpio_put(LED_PIN, true)
+        sleep_ms(250)
+        gpio_put(LED_PIN, false)
+        sleep_ms(250)
+    }
+    return 0
+}

@@ -88,13 +88,69 @@ impl Capability {
     }
 }
 
-/// Bounds on one run. `None` is unbounded.
-#[derive(Debug, Clone, Copy, Default)]
+/// Bounds on one run. `None` is unbounded for that dimension.
+///
+/// `Limits::default()` applies safe resource defaults (bounded recursion depth,
+/// VM stack depth, collection length, and string/byte buffer size) so that
+/// `Limits { time: Some(...), ..Limits::default() }` never accidentally
+/// disables allocation or recursion protections. Use [`Limits::unbounded()`]
+/// when all limits must be disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub time: Option<Duration>,
     pub steps: Option<u64>,
     pub depth: Option<usize>,
+    pub stack_depth: Option<usize>,
     pub heap_objects: Option<usize>,
+    pub max_collection_len: Option<usize>,
+    pub max_string_bytes: Option<usize>,
+    pub max_memory_bytes: Option<usize>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            time: None,
+            steps: None,
+            depth: Some(1000),
+            stack_depth: Some(65_536),
+            heap_objects: None,
+            max_collection_len: Some(2_000_000),
+            max_string_bytes: Some(16 * 1024 * 1024),
+            max_memory_bytes: None,
+        }
+    }
+}
+
+impl Limits {
+    /// Default limits for CLI and REPL execution: safe recursion, stack, and
+    /// single-allocation bounds without imposing a step or wall-clock timeout.
+    pub fn cli_default() -> Self {
+        Limits {
+            time: None,
+            steps: None,
+            depth: Some(1000),
+            stack_depth: Some(131_072),
+            heap_objects: None,
+            max_collection_len: Some(2_000_000),
+            max_string_bytes: Some(64 * 1024 * 1024),
+            max_memory_bytes: None,
+        }
+    }
+
+    /// All limits disabled (`None`).
+    pub fn unbounded() -> Self {
+        Limits {
+            time: None,
+            steps: None,
+            depth: None,
+            stack_depth: None,
+            heap_objects: None,
+            max_collection_len: None,
+            max_string_bytes: None,
+            max_memory_bytes: None,
+        }
+    }
 }
 
 /// A handle that stops a running engine from any thread: the next check
@@ -126,14 +182,14 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// Everything granted, nothing bounded: the command line's sandbox, and
-    /// what an isolate starts with.
+    /// Everything granted, with safe CLI resource defaults: the command line's
+    /// sandbox, and what an isolate starts with.
     pub fn unrestricted() -> Sandbox {
         let all = Capability::ALL.iter().fold(0, |bits, c| bits | c.bit());
         Sandbox {
             granted: Cell::new(all),
             exit_process: Cell::new(true),
-            limits: Cell::new(Limits::default()),
+            limits: Cell::new(Limits::cli_default()),
             deadline: Cell::new(None),
             steps: Cell::new(0),
             interrupt: RefCell::new(None),
@@ -230,6 +286,26 @@ impl Sandbox {
         Ok(())
     }
 
+    /// Remaining wall-clock time before the run limit expires, if one is set.
+    pub fn remaining_time(&self) -> Option<Duration> {
+        self.deadline
+            .get()
+            .map(|d| d.saturating_duration_since(Instant::now()))
+    }
+
+    /// `Err` (`TimeoutError`) if the wall-clock time limit has expired.
+    pub fn check_time(&self) -> Result<(), String> {
+        if let Some(deadline) = self.deadline.get() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "TimeoutError: ran longer than {:?}",
+                    self.limits.get().time.unwrap_or_default()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Write program output to the host's sink, or to standard output.
     pub fn write_output(&self, text: &str) {
         let sink = self.output.borrow().clone();
@@ -247,10 +323,85 @@ impl Sandbox {
     pub fn captures_output(&self) -> bool {
         self.output.borrow().is_some()
     }
+
+    /// Check call frame depth and VM stack slot depth against configured limits.
+    pub fn check_depth(&self, next_depth: usize, next_stack_len: usize) -> Result<(), String> {
+        let limits = self.limits.get();
+        if let Some(max) = limits.depth {
+            if next_depth > max {
+                return Err(format!("RecursionError: call depth exceeded {}", max));
+            }
+        }
+        if let Some(max) = limits.stack_depth {
+            if next_stack_len > max {
+                return Err(format!("RecursionError: VM stack depth exceeded {}", max));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check a single collection allocation length against `max_collection_len`
+    /// and `max_memory_bytes`.
+    pub fn check_collection_len(&self, len: usize, elem_bytes: usize, what: &str) -> Result<(), String> {
+        let limits = self.limits.get();
+        if let Some(max) = limits.max_collection_len {
+            if len > max {
+                return Err(format!(
+                    "MemoryError: {} length {} exceeds limit of {}",
+                    what, len, max
+                ));
+            }
+        }
+        if let Some(max_bytes) = limits.max_memory_bytes {
+            let needed = len.saturating_mul(elem_bytes);
+            if needed > max_bytes {
+                return Err(format!(
+                    "MemoryError: {} allocation of {} bytes exceeds limit of {} bytes",
+                    what, needed, max_bytes
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check a single string or byte-buffer allocation size against
+    /// `max_string_bytes` and `max_memory_bytes`.
+    pub fn check_string_bytes(&self, bytes: usize, what: &str) -> Result<(), String> {
+        let limits = self.limits.get();
+        if let Some(max) = limits.max_string_bytes {
+            if bytes > max {
+                return Err(format!(
+                    "MemoryError: {} size {} bytes exceeds limit of {} bytes",
+                    what, bytes, max
+                ));
+            }
+        }
+        if let Some(max_bytes) = limits.max_memory_bytes {
+            if bytes > max_bytes {
+                return Err(format!(
+                    "MemoryError: {} allocation of {} bytes exceeds limit of {} bytes",
+                    what, bytes, max_bytes
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Check `capability` against the current isolate's sandbox: for native
 /// code with no VM in hand.
 pub fn require(capability: Capability, what: &str) -> Result<(), String> {
     crate::instructions::with_isolate(|isolate| isolate.sandbox.require(capability, what))
+}
+
+/// Check a single collection allocation length against the current isolate's limits.
+pub fn check_collection_len(len: usize, elem_bytes: usize, what: &str) -> Result<(), String> {
+    crate::instructions::with_isolate(|isolate| {
+        isolate.sandbox.check_collection_len(len, elem_bytes, what)
+    })
+}
+
+/// Check a single string or byte-buffer allocation size against the current isolate's limits.
+pub fn check_string_bytes(bytes: usize, what: &str) -> Result<(), String> {
+    crate::instructions::with_isolate(|isolate| isolate.sandbox.check_string_bytes(bytes, what))
 }

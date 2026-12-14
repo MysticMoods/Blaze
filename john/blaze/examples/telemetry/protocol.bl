@@ -1,0 +1,131 @@
+# @freestanding
+# Shared binary telemetry protocol compiled simultaneously on:
+#   - Raspberry Pi Pico (--target rp2040 .uf2)
+#   - Native AOT Linux Hub (--target native)
+#   - Browser Oscilloscope (--target wasm32)
+#   - VM Packet Simulator (blaze run)
+
+const PACKET_MAGIC: u16 = 0xBEEF
+const CMD_MAGIC: u16 = 0xCAFE
+const PACKET_SIZE: i32 = 16
+const CMD_SIZE: i32 = 6
+
+@packed
+struct TelemetryPacket {
+    magic: u16
+    sample_mv: u16
+    seq: u32
+    timestamp_ms: u32
+    channel: u8
+    gpio_state: u8
+    crc16: u16
+}
+
+enum TelemetryCmd {
+    Ping,
+    SetRate,
+    ToggleGpio,
+}
+
+def crc16_ccitt(buf: [u8; 16], count: i32) -> u16 {
+    crc: u32 = 0xFFFF
+    for i in range(count) {
+        byte_val: u32 = (buf[i] as u32) & 0xFF
+        crc = crc ^ (byte_val << 8)
+        for bit in range(8) {
+            if (crc & 0x8000) != 0 {
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            } else {
+                crc = (crc << 1) & 0xFFFF
+            }
+        }
+    }
+    return (crc & 0xFFFF) as u16
+}
+
+def encode_packet(pkt: TelemetryPacket, buf: [u8; 16]) -> u16 {
+    m: u32 = pkt.magic as u32
+    s: u32 = pkt.sample_mv as u32
+    q: u32 = pkt.seq
+    ts: u32 = pkt.timestamp_ms
+
+    buf[0] = (m & 0xFF) as u8
+    buf[1] = ((m >> 8) & 0xFF) as u8
+    buf[2] = (s & 0xFF) as u8
+    buf[3] = ((s >> 8) & 0xFF) as u8
+
+    buf[4] = (q & 0xFF) as u8
+    buf[5] = ((q >> 8) & 0xFF) as u8
+    buf[6] = ((q >> 16) & 0xFF) as u8
+    buf[7] = ((q >> 24) & 0xFF) as u8
+
+    buf[8] = (ts & 0xFF) as u8
+    buf[9] = ((ts >> 8) & 0xFF) as u8
+    buf[10] = ((ts >> 16) & 0xFF) as u8
+    buf[11] = ((ts >> 24) & 0xFF) as u8
+
+    buf[12] = pkt.channel
+    buf[13] = pkt.gpio_state
+
+    crc: u16 = crc16_ccitt(buf, 14)
+    buf[14] = ((crc as u32) & 0xFF) as u8
+    buf[15] = (((crc as u32) >> 8) & 0xFF) as u8
+    return crc
+}
+
+def verify_packet(buf: [u8; 16]) -> bool {
+    magic: u32 = ((buf[0] as u32) & 0xFF) | (((buf[1] as u32) & 0xFF) << 8)
+    if magic != (PACKET_MAGIC as u32) {
+        return false
+    }
+    expected: u16 = crc16_ccitt(buf, 14)
+    actual: u32 = ((buf[14] as u32) & 0xFF) | (((buf[15] as u32) & 0xFF) << 8)
+    return (expected as u32) == actual
+}
+
+def decode_packet(buf: [u8; 16]) -> TelemetryPacket {
+    magic: u16 = (((buf[0] as u32) & 0xFF) | (((buf[1] as u32) & 0xFF) << 8)) as u16
+    sample_mv: u16 = (((buf[2] as u32) & 0xFF) | (((buf[3] as u32) & 0xFF) << 8)) as u16
+    seq: u32 = ((buf[4] as u32) & 0xFF)
+        | (((buf[5] as u32) & 0xFF) << 8)
+        | (((buf[6] as u32) & 0xFF) << 16)
+        | (((buf[7] as u32) & 0xFF) << 24)
+    ts: u32 = ((buf[8] as u32) & 0xFF)
+        | (((buf[9] as u32) & 0xFF) << 8)
+        | (((buf[10] as u32) & 0xFF) << 16)
+        | (((buf[11] as u32) & 0xFF) << 24)
+    ch: u8 = buf[12]
+    gpio: u8 = buf[13]
+    crc: u16 = (((buf[14] as u32) & 0xFF) | (((buf[15] as u32) & 0xFF) << 8)) as u16
+    return TelemetryPacket(magic, sample_mv, seq, ts, ch, gpio, crc)
+}
+
+def cmd_checksum(buf: [u8; 6]) -> u8 {
+    x: u32 = 0x5A
+    for i in range(5) {
+        x = (x ^ ((buf[i] as u32) & 0xFF)) & 0xFF
+        x = ((x * 33) + 7) & 0xFF
+    }
+    return x as u8
+}
+
+def encode_cmd(cmd_tag: u8, arg: u16, buf: [u8; 6]) -> u8 {
+    m: u32 = CMD_MAGIC as u32
+    a: u32 = arg as u32
+    buf[0] = (m & 0xFF) as u8
+    buf[1] = ((m >> 8) & 0xFF) as u8
+    buf[2] = cmd_tag
+    buf[3] = (a & 0xFF) as u8
+    buf[4] = ((a >> 8) & 0xFF) as u8
+    c: u8 = cmd_checksum(buf)
+    buf[5] = c
+    return c
+}
+
+def verify_cmd(buf: [u8; 6]) -> bool {
+    magic: u32 = ((buf[0] as u32) & 0xFF) | (((buf[1] as u32) & 0xFF) << 8)
+    if magic != (CMD_MAGIC as u32) {
+        return false
+    }
+    return buf[5] == cmd_checksum(buf)
+}

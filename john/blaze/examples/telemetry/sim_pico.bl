@@ -1,0 +1,80 @@
+# Fake Pico Telemetry Generator running in Blaze VM (`blaze run`).
+# Streams binary 16-byte TelemetryPacket frames over TCP and processes TelemetryCmd packets back.
+
+import aio
+import math
+import sys
+import time
+from protocol import PACKET_MAGIC, TelemetryPacket, TelemetryCmd, encode_packet, verify_cmd
+
+rate_hz = int(sys.getenv("BLAZE_SIM_HZ", "60"))
+gpio_on = 0
+
+async def rx_commands(conn) {
+    global rate_hz, gpio_on
+    rx_acc = b""
+    try {
+        while true {
+            chunk = await aio.tcp_read(conn, 64)
+            if len(chunk) == 0 {
+                break
+            }
+            rx_acc = rx_acc + chunk
+            while len(rx_acc) >= 6 {
+                cmd_buf = [rx_acc[0], rx_acc[1], rx_acc[2], rx_acc[3], rx_acc[4], rx_acc[5]]
+                rx_acc = rx_acc[6:]
+                if verify_cmd(cmd_buf) {
+                    tag = cmd_buf[2]
+                    arg = (cmd_buf[3] & 0xFF) | ((cmd_buf[4] & 0xFF) << 8)
+                    if tag == TelemetryCmd["SetRate"] and arg > 0 {
+                        rate_hz = arg
+                    } elif tag == TelemetryCmd["ToggleGpio"] {
+                        gpio_on = 1 - gpio_on
+                    }
+                }
+            }
+        }
+    } catch _ {}
+}
+
+async def run_sim() {
+    global rate_hz, gpio_on
+    host = sys.getenv("BLAZE_HUB_HOST", "127.0.0.1")
+    port = int(sys.getenv("BLAZE_HUB_PORT", "9100"))
+    max_pkts = int(sys.getenv("BLAZE_SIM_PACKETS", "0"))
+
+    conn = await aio.tcp_connect(host, port)
+    rx_task = aio.spawn(rx_commands(conn))
+
+    seq = 0
+    buf = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    t0 = time.time()
+
+    while max_pkts <= 0 or seq < max_pkts {
+        phase = float(seq) * 0.25
+        wave = 1650.0 + 1200.0 * math.sin(phase) + 300.0 * math.sin(phase * 3.0)
+        mv = int(wave)
+        if mv < 0 { mv = 0 }
+        if mv > 3300 { mv = 3300 }
+
+        ts_ms = int((time.time() - t0) * 1000.0)
+        if seq % 30 == 0 {
+            gpio_on = 1 - gpio_on
+        }
+        pkt = TelemetryPacket(PACKET_MAGIC, mv, seq, ts_ms, 0, gpio_on, 0)
+        encode_packet(pkt, buf)
+        await aio.tcp_write(conn, bytes(buf))
+
+        seq += 1
+        if rate_hz < 1000 {
+            await aio.sleep(1.0 / float(rate_hz))
+        } elif (seq % 100) == 0 {
+            await aio.sleep(0.0)
+        }
+    }
+
+    aio.tcp_close(conn)
+    await rx_task
+}
+
+aio.run(run_sim())

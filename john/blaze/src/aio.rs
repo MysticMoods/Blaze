@@ -28,11 +28,26 @@
 //! that guarantee. `thread.spawn` remains the way to use another core.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::instructions::{GenState, Key, NativeVmDef, Value};
-use crate::vm::{type_name, Resume, VM};
+use crate::sandbox::Capability;
+use crate::vm::{error_value, type_name, Resume, VM};
+
+/// Pending non-blocking network I/O owned by a suspended task.
+enum IoOp {
+    Accept { listener: i64 },
+    Connect { stream: TcpStream },
+    Read { stream: i64, max_bytes: usize },
+    ReadAll { stream: i64, buf: Vec<u8> },
+    Write { stream: i64, data: Vec<u8>, offset: usize },
+}
 
 /// Why a task cannot run right now.
 enum Blocked {
@@ -43,12 +58,26 @@ enum Blocked {
     /// Waiting for other tasks to finish. The values they return are what this
     /// task is resumed with.
     OnTasks(Vec<usize>),
+    /// Waiting for non-blocking socket readiness.
+    Io(IoOp),
+    /// Waiting to push a value into a full channel.
+    ChanSend { channel: i64, value: Value },
+    /// Waiting to pop a value from an empty channel.
+    ChanRecv { channel: i64 },
+}
+
+struct ChannelState {
+    capacity: usize,
+    queue: VecDeque<Value>,
+    closed: bool,
 }
 
 struct Task {
     state: Rc<RefCell<GenState>>,
     /// The value its suspended `await` evaluates to when it next runs.
     send: Value,
+    /// Error object to throw at the suspended `await` when it next runs.
+    resume_err: Option<Value>,
     /// `Some` once the body has finished: what it returned, or what it threw.
     ///
     /// A failure is *recorded* rather than aborting the run, so it can be thrown
@@ -69,6 +98,10 @@ struct Task {
 #[derive(Default)]
 pub struct Scheduler {
     tasks: Vec<Task>,
+    listeners: HashMap<i64, TcpListener>,
+    streams: HashMap<i64, TcpStream>,
+    channels: HashMap<i64, ChannelState>,
+    next_handle: i64,
 }
 
 impl Scheduler {
@@ -79,16 +112,33 @@ impl Scheduler {
         for task in &self.tasks {
             visit(&Value::Coroutine(task.state.clone()));
             visit(&task.send);
+            if let Some(err) = &task.resume_err {
+                visit(err);
+            }
+            if let Blocked::ChanSend { value, .. } = &task.blocked {
+                visit(value);
+            }
             if let Some(Ok(value) | Err(value)) = &task.result {
                 visit(value);
             }
         }
+        for ch in self.channels.values() {
+            for item in &ch.queue {
+                visit(item);
+            }
+        }
+    }
+
+    fn alloc_handle(&mut self) -> i64 {
+        self.next_handle += 1;
+        self.next_handle
     }
 
     fn add(&mut self, state: Rc<RefCell<GenState>>) -> usize {
         self.tasks.push(Task {
             state,
             send: Value::Nil,
+            resume_err: None,
             result: None,
             blocked: Blocked::Ready,
             wants_list: false,
@@ -106,7 +156,22 @@ impl Scheduler {
             Blocked::Ready => true,
             Blocked::Until(deadline) => now >= *deadline,
             Blocked::OnTasks(ids) => ids.iter().all(|id| self.tasks[*id].result.is_some()),
+            Blocked::Io(_) => false,
+            Blocked::ChanSend { channel, .. } => self
+                .channels
+                .get(channel)
+                .is_none_or(|ch| ch.closed || ch.queue.len() < ch.capacity),
+            Blocked::ChanRecv { channel } => self
+                .channels
+                .get(channel)
+                .is_none_or(|ch| ch.closed || !ch.queue.is_empty()),
         }
+    }
+
+    fn has_pending_io(&self) -> bool {
+        self.tasks
+            .iter()
+            .any(|t| t.result.is_none() && matches!(t.blocked, Blocked::Io(_)))
     }
 
     /// The soonest deadline among the sleeping tasks, if any is sleeping.
@@ -177,6 +242,10 @@ pub static RUN: NativeVmDef = NativeVmDef {
 /// Run tasks until the root one finishes.
 fn drive(vm: &mut VM, root: usize) -> Result<Value, String> {
     loop {
+        if vm.scheduler.as_ref().expect("set by aio.run").has_pending_io() {
+            poll_io(vm, Some(Duration::ZERO))?;
+        }
+
         let now = Instant::now();
         let ready: Vec<usize> = {
             let scheduler = vm.scheduler.as_ref().expect("set by aio.run");
@@ -197,12 +266,27 @@ fn drive(vm: &mut VM, root: usize) -> Result<Value, String> {
         };
 
         if ready.is_empty() {
-            // Nothing can run. Either time will fix it, or nothing will.
-            let deadline = vm
-                .scheduler
-                .as_ref()
-                .expect("set by aio.run")
-                .next_deadline();
+            vm.isolate.sandbox.check_time()?;
+            let (deadline, has_io) = {
+                let scheduler = vm.scheduler.as_ref().expect("set by aio.run");
+                (scheduler.next_deadline(), scheduler.has_pending_io())
+            };
+
+            if has_io {
+                let timer_wait = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+                let sandbox_rem = vm.isolate.sandbox.remaining_time();
+                let wait = match (timer_wait, sandbox_rem) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                poll_io(vm, wait)?;
+                vm.isolate.sandbox.check_time()?;
+                continue;
+            }
+
+            // Nothing can run and no I/O is pending. Either time will fix it, or nothing will.
             match deadline {
                 Some(at) => {
                     let wait = at.saturating_duration_since(Instant::now());
@@ -275,6 +359,53 @@ fn finish(vm: &mut VM, outcome: Result<Value, Value>) -> Result<Value, String> {
 fn step(vm: &mut VM, index: usize) -> Result<(), String> {
     let (state, send, failure) = {
         let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+        // Complete pending channel send/recv atomically at resumption time; if another
+        // task raced for the last slot/item earlier in the same tick, re-block cleanly.
+        let prev_blocked = std::mem::replace(&mut scheduler.tasks[index].blocked, Blocked::Ready);
+        match prev_blocked {
+            Blocked::ChanSend { channel, value } => {
+                match scheduler.channels.get_mut(&channel) {
+                    None => {
+                        scheduler.tasks[index].resume_err =
+                            Some(error_value(&format!("ValueError: unknown channel {}", channel)));
+                    }
+                    Some(ch) if ch.closed => {
+                        scheduler.tasks[index].resume_err =
+                            Some(error_value("ValueError: send on closed channel"));
+                    }
+                    Some(ch) if ch.queue.len() < ch.capacity => {
+                        ch.queue.push_back(value);
+                        scheduler.tasks[index].send = Value::Nil;
+                    }
+                    Some(_) => {
+                        scheduler.tasks[index].blocked = Blocked::ChanSend { channel, value };
+                        return Ok(());
+                    }
+                }
+            }
+            Blocked::ChanRecv { channel } => {
+                match scheduler.channels.get_mut(&channel) {
+                    None => {
+                        scheduler.tasks[index].resume_err =
+                            Some(error_value(&format!("ValueError: unknown channel {}", channel)));
+                    }
+                    Some(ch) => {
+                        if let Some(item) = ch.queue.pop_front() {
+                            scheduler.tasks[index].send = item;
+                        } else if ch.closed {
+                            scheduler.tasks[index].send = Value::Nil;
+                        } else {
+                            scheduler.tasks[index].blocked = Blocked::ChanRecv { channel };
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            other => {
+                scheduler.tasks[index].blocked = other;
+            }
+        }
+
         let task = &mut scheduler.tasks[index];
         // Collect what the tasks it waited for returned. Done here, at the moment
         // of resumption, because a task may have finished after this one blocked.
@@ -284,9 +415,9 @@ fn step(vm: &mut VM, index: usize) -> Result<(), String> {
         };
         let state = task.state.clone();
         let pending = std::mem::replace(&mut task.send, Value::Nil);
+        let mut failure = task.resume_err.take();
         task.blocked = Blocked::Ready;
 
-        let mut failure = None;
         let send = match waiting_for {
             Some((ids, wants_list)) => {
                 let mut values: Vec<Value> = Vec::with_capacity(ids.len());
@@ -401,6 +532,130 @@ fn interpret_request(vm: &mut VM, index: usize, request: Value) -> Result<(), St
         return Ok(());
     }
 
+    if let Some(Value::Int(listener)) = marker_field(&request, "TcpAccept", "listener") {
+        let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+        scheduler.tasks[index].blocked = Blocked::Io(IoOp::Accept { listener });
+        advance_io_task(scheduler, index);
+        return Ok(());
+    }
+
+    if let Some(Value::Str(host)) = marker_field(&request, "TcpConnect", "host") {
+        if let Some(Value::Int(port)) = marker_field(&request, "TcpConnect", "port") {
+            let port_u16 = u16::try_from(port)
+                .map_err(|_| format!("aio.tcp_connect: invalid port {}", port))?;
+            let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+            match start_nonblocking_connect(host.as_str(), port_u16) {
+                Ok((stream, true)) => {
+                    let id = scheduler.alloc_handle();
+                    scheduler.streams.insert(id, stream);
+                    scheduler.tasks[index].send = Value::Int(id);
+                    scheduler.tasks[index].blocked = Blocked::Ready;
+                }
+                Ok((stream, false)) => {
+                    scheduler.tasks[index].blocked = Blocked::Io(IoOp::Connect { stream });
+                }
+                Err(msg) => {
+                    scheduler.tasks[index].resume_err = Some(error_value(&msg));
+                    scheduler.tasks[index].blocked = Blocked::Ready;
+                }
+            }
+            return Ok(());
+        }
+    }
+
+    if let Some(Value::Int(stream)) = marker_field(&request, "TcpRead", "stream") {
+        if let Some(Value::Int(size)) = marker_field(&request, "TcpRead", "size") {
+            let max_bytes = usize::try_from(size)
+                .map_err(|_| format!("aio.tcp_read: invalid size {}", size))?;
+            vm.isolate
+                .sandbox
+                .check_string_bytes(max_bytes, "aio.tcp_read")?;
+            let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+            scheduler.tasks[index].blocked = Blocked::Io(IoOp::Read { stream, max_bytes });
+            advance_io_task(scheduler, index);
+            return Ok(());
+        }
+    }
+
+    if let Some(Value::Int(stream)) = marker_field(&request, "TcpReadAll", "stream") {
+        let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+        scheduler.tasks[index].blocked = Blocked::Io(IoOp::ReadAll {
+            stream,
+            buf: Vec::new(),
+        });
+        advance_io_task(scheduler, index);
+        return Ok(());
+    }
+
+    if let Some(Value::Int(stream)) = marker_field(&request, "TcpWrite", "stream") {
+        if let Some(data_val) = marker_field(&request, "TcpWrite", "data") {
+            let data = match data_val {
+                Value::Str(s) => s.as_str().as_bytes().to_vec(),
+                Value::Bytes(b) => (*b).clone(),
+                _ => {
+                    return Err("aio.tcp_write expects (stream: int, data: string or bytes)".into())
+                }
+            };
+            let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+            scheduler.tasks[index].blocked = Blocked::Io(IoOp::Write {
+                stream,
+                data,
+                offset: 0,
+            });
+            advance_io_task(scheduler, index);
+            return Ok(());
+        }
+    }
+
+    if let Some(Value::Int(channel)) = marker_field(&request, "ChanSend", "channel") {
+        let value = marker_field(&request, "ChanSend", "value").unwrap_or(Value::Nil);
+        let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+        match scheduler.channels.get_mut(&channel) {
+            None => {
+                scheduler.tasks[index].resume_err =
+                    Some(error_value(&format!("ValueError: unknown channel {}", channel)));
+                scheduler.tasks[index].blocked = Blocked::Ready;
+            }
+            Some(ch) if ch.closed => {
+                scheduler.tasks[index].resume_err =
+                    Some(error_value("ValueError: send on closed channel"));
+                scheduler.tasks[index].blocked = Blocked::Ready;
+            }
+            Some(ch) if ch.queue.len() < ch.capacity => {
+                ch.queue.push_back(value);
+                scheduler.tasks[index].send = Value::Nil;
+                scheduler.tasks[index].blocked = Blocked::Ready;
+            }
+            Some(_) => {
+                scheduler.tasks[index].blocked = Blocked::ChanSend { channel, value };
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(Value::Int(channel)) = marker_field(&request, "ChanRecv", "channel") {
+        let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+        match scheduler.channels.get_mut(&channel) {
+            None => {
+                scheduler.tasks[index].resume_err =
+                    Some(error_value(&format!("ValueError: unknown channel {}", channel)));
+                scheduler.tasks[index].blocked = Blocked::Ready;
+            }
+            Some(ch) => {
+                if let Some(item) = ch.queue.pop_front() {
+                    scheduler.tasks[index].send = item;
+                    scheduler.tasks[index].blocked = Blocked::Ready;
+                } else if ch.closed {
+                    scheduler.tasks[index].send = Value::Nil;
+                    scheduler.tasks[index].blocked = Blocked::Ready;
+                } else {
+                    scheduler.tasks[index].blocked = Blocked::ChanRecv { channel };
+                }
+            }
+        }
+        return Ok(());
+    }
+
     Err(format!(
         "cannot await {} — await a coroutine, aio.sleep(), aio.spawn(), or aio.gather()",
         type_name(&request)
@@ -489,11 +744,722 @@ pub static GATHER: NativeVmDef = NativeVmDef {
     },
 };
 
+pub static TCP_LISTEN: NativeVmDef = NativeVmDef {
+    name: "tcp_listen",
+    params: &["*args"],
+    func: |vm, args| {
+        vm.isolate
+            .sandbox
+            .require(Capability::Network, "aio.tcp_listen")?;
+        let Value::Tuple(items) = &args[0] else {
+            return Err("aio.tcp_listen() expected arguments as tuple".to_string());
+        };
+        let (host, port_i64) = match &items[..] {
+            [Value::Int(p)] => ("127.0.0.1".to_string(), *p),
+            [Value::Int(p), Value::Str(h)] => (h.as_str().to_string(), *p),
+            [Value::Str(h), Value::Int(p)] => (h.as_str().to_string(), *p),
+            _ => {
+                return Err(
+                    "aio.tcp_listen() expects (port: int, [host: string]) or (host: string, port: int)"
+                        .to_string(),
+                )
+            }
+        };
+        let port = u16::try_from(port_i64)
+            .map_err(|_| format!("aio.tcp_listen(): invalid port {}", port_i64))?;
+        let Some(scheduler) = vm.scheduler.as_mut() else {
+            return Err(
+                "aio.tcp_listen() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        };
+        let listener = TcpListener::bind(format!("{}:{}", host, port))
+            .map_err(|e| format!("aio.tcp_listen on {}:{}: {}", host, port, e))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("aio.tcp_listen set_nonblocking: {}", e))?;
+        let id = scheduler.alloc_handle();
+        scheduler.listeners.insert(id, listener);
+        Ok(Value::Int(id))
+    },
+};
+
+pub static TCP_ACCEPT: NativeVmDef = NativeVmDef {
+    name: "tcp_accept",
+    params: &["listener"],
+    func: |vm, args| {
+        vm.isolate
+            .sandbox
+            .require(Capability::Network, "aio.tcp_accept")?;
+        let Value::Int(id) = args[0] else {
+            return Err("aio.tcp_accept() requires a handle from aio.tcp_listen()".to_string());
+        };
+        if vm.scheduler.is_none() {
+            return Err(
+                "aio.tcp_accept() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        }
+        Ok(marker("TcpAccept", "listener", Value::Int(id)))
+    },
+};
+
+pub static TCP_CONNECT: NativeVmDef = NativeVmDef {
+    name: "tcp_connect",
+    params: &["host", "port"],
+    func: |vm, args| {
+        vm.isolate
+            .sandbox
+            .require(Capability::Network, "aio.tcp_connect")?;
+        let (Value::Str(host), Value::Int(port)) = (&args[0], &args[1]) else {
+            return Err("aio.tcp_connect() expects (host: string, port: int)".to_string());
+        };
+        if vm.scheduler.is_none() {
+            return Err(
+                "aio.tcp_connect() needs a running loop; call it from inside aio.run()"
+                    .to_string(),
+            );
+        }
+        let mut fields = crate::instructions::FieldMap::default();
+        fields.insert(Key::from("host"), Value::Str(host.clone()));
+        fields.insert(Key::from("port"), Value::Int(*port));
+        Ok(Value::new_object("TcpConnect".to_string(), fields))
+    },
+};
+
+pub static TCP_READ: NativeVmDef = NativeVmDef {
+    name: "tcp_read",
+    params: &["stream", "size"],
+    func: |vm, args| {
+        vm.isolate
+            .sandbox
+            .require(Capability::Network, "aio.tcp_read")?;
+        let (Value::Int(stream), Value::Int(size)) = (&args[0], &args[1]) else {
+            return Err("aio.tcp_read() expects (stream: int, size: int)".to_string());
+        };
+        if vm.scheduler.is_none() {
+            return Err(
+                "aio.tcp_read() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        }
+        let mut fields = crate::instructions::FieldMap::default();
+        fields.insert(Key::from("stream"), Value::Int(*stream));
+        fields.insert(Key::from("size"), Value::Int(*size));
+        Ok(Value::new_object("TcpRead".to_string(), fields))
+    },
+};
+
+pub static TCP_READ_ALL: NativeVmDef = NativeVmDef {
+    name: "tcp_read_all",
+    params: &["stream"],
+    func: |vm, args| {
+        vm.isolate
+            .sandbox
+            .require(Capability::Network, "aio.tcp_read_all")?;
+        let Value::Int(stream) = args[0] else {
+            return Err("aio.tcp_read_all() expects (stream: int)".to_string());
+        };
+        if vm.scheduler.is_none() {
+            return Err(
+                "aio.tcp_read_all() needs a running loop; call it from inside aio.run()"
+                    .to_string(),
+            );
+        }
+        Ok(marker("TcpReadAll", "stream", Value::Int(stream)))
+    },
+};
+
+pub static TCP_WRITE: NativeVmDef = NativeVmDef {
+    name: "tcp_write",
+    params: &["stream", "data"],
+    func: |vm, args| {
+        vm.isolate
+            .sandbox
+            .require(Capability::Network, "aio.tcp_write")?;
+        let Value::Int(stream) = args[0] else {
+            return Err("aio.tcp_write() expects (stream: int, data: string or bytes)".to_string());
+        };
+        if !matches!(args[1], Value::Str(_) | Value::Bytes(_)) {
+            return Err("aio.tcp_write() expects (stream: int, data: string or bytes)".to_string());
+        }
+        if vm.scheduler.is_none() {
+            return Err(
+                "aio.tcp_write() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        }
+        let mut fields = crate::instructions::FieldMap::default();
+        fields.insert(Key::from("stream"), Value::Int(stream));
+        fields.insert(Key::from("data"), args[1].clone());
+        Ok(Value::new_object("TcpWrite".to_string(), fields))
+    },
+};
+
+pub static TCP_CLOSE: NativeVmDef = NativeVmDef {
+    name: "tcp_close",
+    params: &["handle"],
+    func: |vm, args| {
+        vm.isolate
+            .sandbox
+            .require(Capability::Network, "aio.tcp_close")?;
+        let Value::Int(id) = args[0] else {
+            return Err("aio.tcp_close() expects (handle: int)".to_string());
+        };
+        let Some(scheduler) = vm.scheduler.as_mut() else {
+            return Err(
+                "aio.tcp_close() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        };
+        let closed = scheduler.streams.remove(&id).is_some()
+            || scheduler.listeners.remove(&id).is_some();
+        Ok(Value::Bool(closed))
+    },
+};
+
+pub static LOCAL_ADDRESS: NativeVmDef = NativeVmDef {
+    name: "local_address",
+    params: &["handle"],
+    func: |vm, args| {
+        vm.isolate
+            .sandbox
+            .require(Capability::Network, "aio.local_address")?;
+        let Value::Int(id) = args[0] else {
+            return Err("aio.local_address() expects (handle: int)".to_string());
+        };
+        let Some(scheduler) = vm.scheduler.as_ref() else {
+            return Err(
+                "aio.local_address() needs a running loop; call it from inside aio.run()"
+                    .to_string(),
+            );
+        };
+        let addr = scheduler
+            .listeners
+            .get(&id)
+            .and_then(|l| l.local_addr().ok())
+            .or_else(|| scheduler.streams.get(&id).and_then(|s| s.local_addr().ok()))
+            .map(|a| a.to_string())
+            .ok_or_else(|| format!("no such aio socket or listener: {}", id))?;
+        Ok(Value::Str(crate::text::Text::from(addr)))
+    },
+};
+
+// --- Non-blocking I/O & poll(2) event loop driver ---
+
+/// Start a non-blocking TCP connect. Returns `(stream, already_connected)`.
+fn start_nonblocking_connect(host: &str, port: u16) -> Result<(TcpStream, bool), String> {
+    let addr = format!("{}:{}", host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("aio.tcp_connect: resolve {}:{}: {}", host, port, e))?
+        .next()
+        .ok_or_else(|| format!("aio.tcp_connect: no addresses for {}:{}", host, port))?;
+
+    #[cfg(unix)]
+    {
+        connect_unix_nonblocking(host, port, addr)
+    }
+    #[cfg(not(unix))]
+    {
+        let stream = TcpStream::connect(addr)
+            .map_err(|e| format!("aio.tcp_connect({}:{}): {}", host, port, e))?;
+        stream
+            .set_nonblocking(true)
+            .map_err(|e| format!("aio.tcp_connect set_nonblocking: {}", e))?;
+        Ok((stream, true))
+    }
+}
+
+#[cfg(unix)]
+fn connect_unix_nonblocking(
+    host: &str,
+    port: u16,
+    addr: SocketAddr,
+) -> Result<(TcpStream, bool), String> {
+    let domain = match addr {
+        SocketAddr::V4(_) => libc::AF_INET,
+        SocketAddr::V6(_) => libc::AF_INET6,
+    };
+    // SAFETY: valid address family and SOCK_STREAM type.
+    let fd = unsafe { libc::socket(domain, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(format!(
+            "aio.tcp_connect socket({}:{}): {}",
+            host,
+            port,
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `fd` is a newly created owned socket descriptor.
+    let stream = unsafe { TcpStream::from_raw_fd(fd) };
+    stream
+        .set_nonblocking(true)
+        .map_err(|e| format!("aio.tcp_connect set_nonblocking: {}", e))?;
+
+    let ret = match addr {
+        SocketAddr::V4(v4) => {
+            // SAFETY: zeroed POD struct populated with valid AF_INET fields.
+            let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+            sa.sin_family = libc::AF_INET as libc::sa_family_t;
+            sa.sin_port = v4.port().to_be();
+            sa.sin_addr = libc::in_addr {
+                s_addr: u32::from_ne_bytes(v4.ip().octets()),
+            };
+            // SAFETY: `sa` lives for the call and matches `size_of::<sockaddr_in>()`.
+            unsafe {
+                libc::connect(
+                    stream.as_raw_fd(),
+                    (&sa as *const libc::sockaddr_in).cast::<libc::sockaddr>(),
+                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                )
+            }
+        }
+        SocketAddr::V6(v6) => {
+            // SAFETY: zeroed POD struct populated with valid AF_INET6 fields.
+            let mut sa: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+            sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            sa.sin6_port = v6.port().to_be();
+            sa.sin6_flowinfo = v6.flowinfo();
+            sa.sin6_addr = libc::in6_addr {
+                s6_addr: v6.ip().octets(),
+            };
+            sa.sin6_scope_id = v6.scope_id();
+            // SAFETY: `sa` lives for the call and matches `size_of::<sockaddr_in6>()`.
+            unsafe {
+                libc::connect(
+                    stream.as_raw_fd(),
+                    (&sa as *const libc::sockaddr_in6).cast::<libc::sockaddr>(),
+                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                )
+            }
+        }
+    };
+
+    if ret == 0 {
+        return Ok((stream, true));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EINPROGRESS) || err.kind() == ErrorKind::WouldBlock {
+        Ok((stream, false))
+    } else {
+        Err(format!("aio.tcp_connect({}:{}): {}", host, port, err))
+    }
+}
+
+#[cfg(unix)]
+fn check_socket_error(stream: &TcpStream) -> Result<(), String> {
+    let mut so_err: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `so_err` and `len` point to valid initialized stack storage.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            (&mut so_err as *mut libc::c_int).cast::<libc::c_void>(),
+            &mut len,
+        )
+    };
+    if rc < 0 {
+        return Err(format!(
+            "aio.tcp_connect getsockopt: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if so_err != 0 {
+        return Err(format!(
+            "aio.tcp_connect: {}",
+            std::io::Error::from_raw_os_error(so_err)
+        ));
+    }
+    Ok(())
+}
+
+/// Complete or error one suspended `IoOp`, or put it back if still `WouldBlock`.
+fn advance_io_task(scheduler: &mut Scheduler, index: usize) {
+    let Blocked::Io(mut op) = std::mem::replace(&mut scheduler.tasks[index].blocked, Blocked::Ready)
+    else {
+        return;
+    };
+
+    let outcome: Option<Result<Value, String>> = match &mut op {
+        IoOp::Accept { listener } => match scheduler.listeners.get(listener) {
+            None => Some(Err(format!("no such aio listener: {}", listener))),
+            Some(l) => match l.accept() {
+                Ok((stream, _)) => match stream.set_nonblocking(true) {
+                    Ok(()) => {
+                        let id = scheduler.alloc_handle();
+                        scheduler.streams.insert(id, stream);
+                        Some(Ok(Value::Int(id)))
+                    }
+                    Err(e) => Some(Err(format!("aio.tcp_accept set_nonblocking: {}", e))),
+                },
+                Err(e) if e.kind() == ErrorKind::WouldBlock => None,
+                Err(e) => Some(Err(format!("aio.tcp_accept: {}", e))),
+            },
+        },
+        IoOp::Connect { stream } => {
+            #[cfg(unix)]
+            match check_socket_error(stream) {
+                Ok(()) => {
+                    if let IoOp::Connect { stream } = op {
+                        let id = scheduler.alloc_handle();
+                        scheduler.streams.insert(id, stream);
+                        scheduler.tasks[index].send = Value::Int(id);
+                    }
+                    return;
+                }
+                Err(e) => Some(Err(e)),
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = stream;
+                Some(Err("aio.tcp_connect unexpected non-unix wait".to_string()))
+            }
+        }
+        IoOp::Read { stream, max_bytes } => {
+            if *max_bytes == 0 {
+                Some(Ok(Value::Bytes(Rc::new(Vec::new()))))
+            } else {
+                match scheduler.streams.get_mut(stream) {
+                    None => Some(Err(format!("no such aio socket: {}", stream))),
+                    Some(s) => {
+                        let mut buf = vec![0u8; *max_bytes];
+                        match s.read(&mut buf) {
+                            Ok(n) => {
+                                buf.truncate(n);
+                                Some(Ok(Value::Bytes(Rc::new(buf))))
+                            }
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => None,
+                            Err(e) => Some(Err(format!("aio.tcp_read: {}", e))),
+                        }
+                    }
+                }
+            }
+        }
+        IoOp::ReadAll { stream, buf } => match scheduler.streams.get_mut(stream) {
+            None => Some(Err(format!("no such aio socket: {}", stream))),
+            Some(s) => {
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match s.read(&mut chunk) {
+                        Ok(0) => break Some(Ok(Value::Bytes(Rc::new(std::mem::take(buf))))),
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => break None,
+                        Err(e) => break Some(Err(format!("aio.tcp_read_all: {}", e))),
+                    }
+                }
+            }
+        },
+        IoOp::Write {
+            stream,
+            data,
+            offset,
+        } => match scheduler.streams.get_mut(stream) {
+            None => Some(Err(format!("no such aio socket: {}", stream))),
+            Some(s) => loop {
+                if *offset >= data.len() {
+                    break Some(Ok(Value::Int(data.len() as i64)));
+                }
+                match s.write(&data[*offset..]) {
+                    Ok(0) => break Some(Err("aio.tcp_write: connection closed".to_string())),
+                    Ok(n) => *offset += n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break None,
+                    Err(e) => break Some(Err(format!("aio.tcp_write: {}", e))),
+                }
+            },
+        },
+    };
+
+    match outcome {
+        Some(Ok(val)) => {
+            scheduler.tasks[index].send = val;
+            scheduler.tasks[index].blocked = Blocked::Ready;
+        }
+        Some(Err(msg)) => {
+            scheduler.tasks[index].resume_err = Some(error_value(&msg));
+            scheduler.tasks[index].blocked = Blocked::Ready;
+        }
+        None => {
+            scheduler.tasks[index].blocked = Blocked::Io(op);
+        }
+    }
+}
+
+/// Poll pending `IoOp` descriptors using OS `poll(2)` on Unix (or retry loop elsewhere).
+fn poll_io(vm: &mut VM, timeout: Option<Duration>) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        struct Entry {
+            task_idx: usize,
+            fd: RawFd,
+            events: libc::c_short,
+        }
+
+        let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+        let mut entries = Vec::new();
+        let mut invalid = Vec::new();
+
+        for (idx, task) in scheduler.tasks.iter().enumerate() {
+            if task.result.is_some() {
+                continue;
+            }
+            let Blocked::Io(op) = &task.blocked else {
+                continue;
+            };
+            match op {
+                IoOp::Accept { listener } => match scheduler.listeners.get(listener) {
+                    Some(l) => entries.push(Entry {
+                        task_idx: idx,
+                        fd: l.as_raw_fd(),
+                        events: libc::POLLIN,
+                    }),
+                    None => invalid.push(idx),
+                },
+                IoOp::Connect { stream } => entries.push(Entry {
+                    task_idx: idx,
+                    fd: stream.as_raw_fd(),
+                    events: libc::POLLOUT,
+                }),
+                IoOp::Read { stream, .. } | IoOp::ReadAll { stream, .. } => {
+                    match scheduler.streams.get(stream) {
+                        Some(s) => entries.push(Entry {
+                            task_idx: idx,
+                            fd: s.as_raw_fd(),
+                            events: libc::POLLIN,
+                        }),
+                        None => invalid.push(idx),
+                    }
+                }
+                IoOp::Write { stream, .. } => match scheduler.streams.get(stream) {
+                    Some(s) => entries.push(Entry {
+                        task_idx: idx,
+                        fd: s.as_raw_fd(),
+                        events: libc::POLLOUT,
+                    }),
+                    None => invalid.push(idx),
+                },
+            }
+        }
+
+        for idx in invalid {
+            advance_io_task(scheduler, idx);
+        }
+
+        if entries.is_empty() {
+            if let Some(wait) = timeout {
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+            }
+            return Ok(());
+        }
+
+        let mut pollfds: Vec<libc::pollfd> = entries
+            .iter()
+            .map(|e| libc::pollfd {
+                fd: e.fd,
+                events: e.events,
+                revents: 0,
+            })
+            .collect();
+
+        let timeout_ms: libc::c_int = match timeout {
+            None => -1,
+            Some(d) if d.is_zero() => 0,
+            Some(d) => {
+                let ms = d.as_millis();
+                if ms == 0 {
+                    1
+                } else {
+                    ms.min(libc::c_int::MAX as u128) as libc::c_int
+                }
+            }
+        };
+
+        // SAFETY: `pollfds` is a valid contiguous buffer of `pollfds.len()` structs.
+        let ready_count = unsafe {
+            libc::poll(
+                pollfds.as_mut_ptr(),
+                pollfds.len() as libc::nfds_t,
+                timeout_ms,
+            )
+        };
+        if ready_count < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == ErrorKind::Interrupted {
+                return Ok(());
+            }
+            return Err(format!("aio poll failed: {}", err));
+        }
+
+        for (entry, pfd) in entries.iter().zip(pollfds.iter()) {
+            if pfd.revents != 0 {
+                advance_io_task(scheduler, entry.task_idx);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let scheduler = vm.scheduler.as_mut().expect("set by aio.run");
+        let io_tasks: Vec<usize> = scheduler
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.result.is_none() && matches!(t.blocked, Blocked::Io(_)))
+            .map(|(i, _)| i)
+            .collect();
+        for idx in io_tasks {
+            advance_io_task(scheduler, idx);
+        }
+        if !scheduler.has_pending_io() {
+            return Ok(());
+        }
+        if let Some(wait) = timeout {
+            let step = wait.min(Duration::from_millis(5));
+            if !step.is_zero() {
+                std::thread::sleep(step);
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+}
+
+/// Check whether a value is an `aio.channel` object.
+pub fn is_channel(v: &Value) -> bool {
+    matches!(v, Value::Object(name, _) if &**name == "Channel")
+}
+
+/// Resolve methods (`send`, `recv`, `close`) on a `Channel` object.
+pub fn channel_method_for(name: &str) -> Option<&'static NativeVmDef> {
+    Some(match name {
+        "send" => &CHAN_SEND,
+        "recv" => &CHAN_RECV,
+        "close" => &CHAN_CLOSE,
+        _ => return None,
+    })
+}
+
+fn channel_id(val: &Value) -> Result<i64, String> {
+    match val {
+        Value::Int(id) => Ok(*id),
+        other => match marker_field(other, "Channel", "id") {
+            Some(Value::Int(id)) => Ok(id),
+            _ => Err(format!(
+                "expected an aio channel handle, got {}",
+                type_name(other)
+            )),
+        },
+    }
+}
+
+pub static CHANNEL: NativeVmDef = NativeVmDef {
+    name: "channel",
+    params: &["capacity"],
+    func: |vm, args| {
+        let capacity = match &args[0] {
+            Value::Nil => usize::MAX,
+            Value::Int(n) if *n == 0 => usize::MAX,
+            Value::Int(n) if *n > 0 => *n as usize,
+            Value::Int(n) => {
+                return Err(format!("aio.channel() capacity cannot be negative ({n})"))
+            }
+            other => {
+                return Err(format!(
+                    "aio.channel() capacity must be int or nil, got {}",
+                    type_name(other)
+                ))
+            }
+        };
+        let Some(scheduler) = vm.scheduler.as_mut() else {
+            return Err(
+                "aio.channel() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        };
+        let id = scheduler.alloc_handle();
+        scheduler.channels.insert(
+            id,
+            ChannelState {
+                capacity,
+                queue: VecDeque::new(),
+                closed: false,
+            },
+        );
+        Ok(marker("Channel", "id", Value::Int(id)))
+    },
+};
+
+pub static CHAN_SEND: NativeVmDef = NativeVmDef {
+    name: "send",
+    params: &["channel", "value"],
+    func: |vm, args| {
+        let id = channel_id(&args[0])?;
+        if vm.scheduler.is_none() {
+            return Err(
+                "channel.send() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        }
+        let mut fields = crate::instructions::FieldMap::default();
+        fields.insert(Key::from("channel"), Value::Int(id));
+        fields.insert(Key::from("value"), args[1].clone());
+        Ok(Value::new_object("ChanSend".to_string(), fields))
+    },
+};
+
+pub static CHAN_RECV: NativeVmDef = NativeVmDef {
+    name: "recv",
+    params: &["channel"],
+    func: |vm, args| {
+        let id = channel_id(&args[0])?;
+        if vm.scheduler.is_none() {
+            return Err(
+                "channel.recv() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        }
+        Ok(marker("ChanRecv", "channel", Value::Int(id)))
+    },
+};
+
+pub static CHAN_CLOSE: NativeVmDef = NativeVmDef {
+    name: "close",
+    params: &["channel"],
+    func: |vm, args| {
+        let id = channel_id(&args[0])?;
+        let Some(scheduler) = vm.scheduler.as_mut() else {
+            return Err(
+                "channel.close() needs a running loop; call it from inside aio.run()".to_string(),
+            );
+        };
+        match scheduler.channels.get_mut(&id) {
+            Some(ch) => {
+                ch.closed = true;
+                Ok(Value::Nil)
+            }
+            None => Err(format!("ValueError: unknown channel {}", id)),
+        }
+    },
+};
+
 /// The module's contents, as `load_module` expects them.
 pub fn load() -> Value {
     let mut dict = crate::instructions::FieldMap::default();
-    for def in [&RUN, &SLEEP, &SPAWN, &GATHER] {
+    for def in [
+        &RUN,
+        &SLEEP,
+        &SPAWN,
+        &GATHER,
+        &CHANNEL,
+        &TCP_LISTEN,
+        &TCP_ACCEPT,
+        &TCP_CONNECT,
+        &TCP_READ,
+        &TCP_READ_ALL,
+        &TCP_WRITE,
+        &TCP_CLOSE,
+        &LOCAL_ADDRESS,
+    ] {
         dict.insert(Key::from(def.name), Value::NativeVm(def, None));
     }
+    dict.insert(Key::from("chan_send"), Value::NativeVm(&CHAN_SEND, None));
+    dict.insert(Key::from("chan_recv"), Value::NativeVm(&CHAN_RECV, None));
+    dict.insert(Key::from("chan_close"), Value::NativeVm(&CHAN_CLOSE, None));
     Value::new_dict(dict)
 }

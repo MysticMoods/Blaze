@@ -241,7 +241,8 @@ fn bodies_mut(node: &mut StatementNode) -> Vec<&mut Vec<Statement>> {
         }
         StatementNode::WhileBlock { body, .. }
         | StatementNode::ForBlock { body, .. }
-        | StatementNode::WithBlock { body, .. } => vec![body],
+        | StatementNode::WithBlock { body, .. }
+        | StatementNode::Unsafe { body } => vec![body],
         StatementNode::Match { arms, .. } => arms.iter_mut().map(|arm| &mut arm.body).collect(),
         StatementNode::NestedFunction(def) => vec![&mut def.body],
         StatementNode::TryCatch { try_body, catches, finally_body } => {
@@ -293,6 +294,7 @@ fn own_exprs_mut(node: &mut StatementNode) -> Vec<&mut Expr> {
         | StatementNode::Global(_)
         | StatementNode::Nonlocal(_)
         | StatementNode::NestedFunction(_)
+        | StatementNode::Unsafe { .. }
         | StatementNode::TryCatch { .. } => Vec::new(),
     }
 }
@@ -322,7 +324,9 @@ fn children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
         Expr::Conditional { condition, then_val, else_val } => {
             vec![condition, then_val, else_val]
         }
-        Expr::UnaryOp { operand, .. } => vec![operand],
+        Expr::UnaryOp { operand, .. }
+        | Expr::AddressOf { target: operand, .. }
+        | Expr::Cast { value: operand, .. } => vec![operand],
         Expr::Index { array, index } => vec![array, index],
         Expr::Comprehension { element, value, iterable, condition, .. } => {
             let mut out: Vec<&mut Expr> = vec![iterable, element];

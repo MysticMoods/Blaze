@@ -3,7 +3,19 @@
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlazeType {
     Int,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    Usize,
+    Isize,
     Float,
+    F32,
+    F64,
     Str,
     Bytes,
     Bool,
@@ -14,6 +26,15 @@ pub enum BlazeType {
     Dict(Box<BlazeType>, Box<BlazeType>),
     Set(Box<BlazeType>),
     Tuple(Vec<BlazeType>),
+    /// Fixed-size stack/inline array `[T; N]`.
+    Array(Box<BlazeType>, usize),
+    /// Fat-pointer view `slice[T]`.
+    Slice(Box<BlazeType>),
+    /// Raw pointer `*T` or `*mut T` (dereferencing requires `unsafe`).
+    Ptr {
+        mutable: bool,
+        inner: Box<BlazeType>,
+    },
     /// Parameter types and return type.
     Func(Vec<BlazeType>, Box<BlazeType>),
     Custom(String), // For class names
@@ -103,6 +124,48 @@ impl BlazeType {
             _ => false,
         }
     }
+    /// Whether this type is an integer type (unbounded/default `int` or fixed-width).
+    pub fn is_int(&self) -> bool {
+        matches!(
+            self,
+            BlazeType::Int
+                | BlazeType::I8
+                | BlazeType::I16
+                | BlazeType::I32
+                | BlazeType::I64
+                | BlazeType::U8
+                | BlazeType::U16
+                | BlazeType::U32
+                | BlazeType::U64
+                | BlazeType::Usize
+                | BlazeType::Isize
+        )
+    }
+
+    /// Whether this type is a floating-point type.
+    pub fn is_float(&self) -> bool {
+        matches!(self, BlazeType::Float | BlazeType::F32 | BlazeType::F64)
+    }
+
+    /// Whether this type is any integer or floating-point type.
+    pub fn is_numeric(&self) -> bool {
+        self.is_int() || self.is_float()
+    }
+
+    /// Whether `Any` appears anywhere inside this type (disallowed in `@strict`/`@freestanding`).
+    pub fn contains_any(&self) -> bool {
+        use BlazeType::*;
+        match self {
+            Any => true,
+            List(t) | Set(t) | Slice(t) | Array(t, _) => t.contains_any(),
+            Ptr { inner, .. } => inner.contains_any(),
+            Dict(k, v) => k.contains_any() || v.contains_any(),
+            Tuple(ts) | Union(ts) => ts.iter().any(|t| t.contains_any()),
+            Func(ps, r) => ps.iter().any(|p| p.contains_any()) || r.contains_any(),
+            _ => false,
+        }
+    }
+
     /// Gradual typing's consistency relation, written `~` in the literature.
     ///
     /// It is deliberately not an ordering: `Any ~ Int` and `Int ~ Any` both
@@ -126,8 +189,16 @@ impl BlazeType {
             // An int is accepted where a float is wanted, matching the runtime's
             // arithmetic promotion. Not the reverse.
             (Int, Float) => true,
+            // Default `int` / `float` literals can initialize fixed-width types.
+            (Int, t) if t.is_int() => true,
+            (Float, t) if t.is_float() => true,
             (List(a), List(b)) => a.consistent_with(b),
             (Set(a), Set(b)) => a.consistent_with(b),
+            (Slice(a), Slice(b)) => a.consistent_with(b),
+            (Array(a, n), Array(b, m)) => n == m && a.consistent_with(b),
+            (Ptr { mutable: m1, inner: a }, Ptr { mutable: m2, inner: b }) => {
+                (*m1 || !*m2) && a.consistent_with(b)
+            }
             (Dict(ak, av), Dict(bk, bv)) => ak.consistent_with(bk) && av.consistent_with(bv),
             (Tuple(a), Tuple(b)) => {
                 a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.consistent_with(y))
@@ -158,6 +229,8 @@ impl BlazeType {
             (Int, Float) | (Float, Int) => Float,
             (List(a), List(b)) => List(Box::new(a.join(b))),
             (Set(a), Set(b)) => Set(Box::new(a.join(b))),
+            (Slice(a), Slice(b)) => Slice(Box::new(a.join(b))),
+            (Array(a, n), Array(b, m)) if n == m => Array(Box::new(a.join(b)), *n),
             (Dict(ak, av), Dict(bk, bv)) => Dict(Box::new(ak.join(bk)), Box::new(av.join(bv))),
             (a, b) => BlazeType::union(vec![a.clone(), b.clone()]),
         }
@@ -168,7 +241,19 @@ impl BlazeType {
         use BlazeType::*;
         match self {
             Int => "int".into(),
+            I8 => "i8".into(),
+            I16 => "i16".into(),
+            I32 => "i32".into(),
+            I64 => "i64".into(),
+            U8 => "u8".into(),
+            U16 => "u16".into(),
+            U32 => "u32".into(),
+            U64 => "u64".into(),
+            Usize => "usize".into(),
+            Isize => "isize".into(),
             Float => "float".into(),
+            F32 => "f32".into(),
+            F64 => "f64".into(),
             Str => "str".into(),
             Bytes => "bytes".into(),
             Bool => "bool".into(),
@@ -176,6 +261,10 @@ impl BlazeType {
             Any => "any".into(),
             List(t) => format!("list[{}]", t.render()),
             Set(t) => format!("set[{}]", t.render()),
+            Slice(t) => format!("slice[{}]", t.render()),
+            Array(t, n) => format!("[{}; {}]", t.render(), n),
+            Ptr { mutable: true, inner } => format!("*mut {}", inner.render()),
+            Ptr { mutable: false, inner } => format!("*{}", inner.render()),
             Dict(k, v) => format!("dict[{}, {}]", k.render(), v.render()),
             Tuple(ts) => format!(
                 "tuple[{}]",
@@ -366,7 +455,17 @@ pub enum Expr {
         class_name: String,
         arguments: Vec<Expr>,
         keywords: Vec<(String, Expr)>,
-    }
+    },
+    /// `&expr` or `&mut expr` (raw pointer address-of, used in freestanding/AOT).
+    AddressOf {
+        mutable: bool,
+        target: Box<Expr>,
+    },
+    /// `expr as Type` (numeric / pointer / integer cast).
+    Cast {
+        value: Box<Expr>,
+        ty: BlazeType,
+    },
 }
 
 /// One `case` in a `match`: what to match, an optional guard, and a body.
@@ -424,6 +523,12 @@ pub enum Pattern {
     Or(Vec<Pattern>),
     /// `p as name` — match `p`, and bind the whole value too.
     As(Box<Pattern>, String),
+    /// `Enum.Variant` or `Enum.Variant(p0, p1)` — algebraic enum match.
+    Enum {
+        enum_name: String,
+        variant: String,
+        args: Vec<Pattern>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -589,6 +694,11 @@ pub enum StatementNode {
         /// Runs on both the normal and the exceptional path.
         finally_body: Option<Vec<Statement>>,
     },
+
+    // `unsafe { ... }` — block permitting low-level/unchecked operations.
+    Unsafe {
+        body: Vec<Statement>,
+    },
 }
 
 /// One `catch` of a `try`.
@@ -659,10 +769,53 @@ pub struct ClassDef {
     pub span: std::ops::Range<usize>,
 }
 
+/// A value-type struct definition (`struct Name { field: Type ... }`).
+#[derive(Debug, Clone)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<(String, BlazeType)>,
+    pub methods: Vec<FunctionDef>,
+    pub is_packed: bool,
+    pub align: Option<usize>,
+    pub span: std::ops::Range<usize>,
+}
+
+/// A sum/algebraic enum definition (`enum Name { Variant, Variant(Type) }`).
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub variants: Vec<(String, Vec<BlazeType>)>,
+    pub span: std::ops::Range<usize>,
+}
+
+/// A top-level `const NAME: Type = expr` or `static [mut] NAME: Type = expr`.
+#[derive(Debug, Clone)]
+pub struct GlobalDecl {
+    pub name: String,
+    pub ty: BlazeType,
+    pub value: Expr,
+    pub is_const: bool,
+    pub is_mut: bool,
+    pub span: std::ops::Range<usize>,
+}
+
+/// A top-level `extern def name(p: Type) -> RetType` C-interop declaration.
+#[derive(Debug, Clone)]
+pub struct ExternFn {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub return_type: Option<BlazeType>,
+    pub span: std::ops::Range<usize>,
+}
+
 // 4. The Root of the Tree
 #[derive(Debug, Clone)]
 pub struct Program {
     pub classes: Vec<ClassDef>,
+    pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
+    pub globals: Vec<GlobalDecl>,
+    pub externs: Vec<ExternFn>,
     pub functions: Vec<FunctionDef>,
     pub statements: Vec<Statement>, // Global variables/logic
 }

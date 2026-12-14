@@ -1,7 +1,7 @@
 use blaze::lexer::Token;
 use blaze::{
-    ast, bpm, bundle, compiler, fmt, instructions, parser, stdlib, targets, typechecker, vm,
-    line_col, parse_program, report_invalid_input, report_parse_errors, VERSION,
+    ast, bpm, bundle, compiler, dev, diagnostics, fmt, instructions, parser, stdlib, targets,
+    typechecker, vm, parse_program, report_invalid_input, report_parse_errors, VERSION,
 };
 #[cfg(windows)]
 use blaze::idle;
@@ -40,11 +40,20 @@ fn run_idle_command(_args: &[String]) -> bool {
 fn print_usage() {
     println!("🔥 Blaze Programming Language 🔥");
     println!("Usage:");
+    println!("  blaze new <name> [--template app|freestanding|wasm|pico]");
+    println!("                            Create a new Blaze project with a capability manifest");
     println!("  blaze run <file>          Compile and execute a Blaze script");
+    println!("  blaze check [--strict|--freestanding] <file>");
+    println!("                            Typecheck a Blaze file without executing it");
+    println!("  blaze build [--target <target>] [--debug|-O0] [--linker <linker.ld>] [-o <out>] <file>");
     println!("  blaze compile [target] <file>");
     println!("                            Build a script. Targets: {}", targets::Target::ALL);
     println!("                            (no target means C source, and no C compiler is run)");
+    println!("  blaze dev [dir] [--once] [--port N]");
+    println!("                            Live-rebuild WASM frontend and Blaze server");
     println!("  blaze fmt <path>...       Format .bl files in place (--check to only report)");
+    println!("  blaze pkg <init|install|check|verify> [...]");
+    println!("                            Manage packages, capabilities (blaze.json), and blaze.lock");
     println!("  blaze install <package>   Install a package from GitHub or direct URL");
     println!("  blaze test                Run all test_*.bl files in the tests/ directory");
     println!("  blaze lsp                 Run the language server on stdin/stdout (for editors)");
@@ -157,11 +166,15 @@ fn main() {
                 }
             }
         }
-        "compile" => targets::run(&args[2..]),
+        "new" => run_new(&args[2..]),
+        "check" => run_check(&args[2..]),
+        "build" | "compile" => targets::run(&args[2..]),
+        "dev" => dev::run_dev(&args[2..]),
         "version" => {
             println!("Blaze Version {}", VERSION);
             true
         }
+        "pkg" => run_pkg(&args[2..]),
         "install" => {
             if args.len() < 3 {
                 eprintln!("Usage: blaze install <package-name>");
@@ -201,7 +214,16 @@ fn main() {
                     on_big_stack(move || run_file(&path))
                 }
                 Err(_) => {
-                    eprintln!("Unknown command: {}", command);
+                    eprintln!("❌ Unknown command: {}", command);
+                    if let Some(suggestion) = diagnostics::suggest_closest(
+                        command,
+                        [
+                            "new", "run", "check", "build", "compile", "dev", "fmt", "pkg",
+                            "install", "test", "lsp", "idle", "version",
+                        ],
+                    ) {
+                        eprintln!("   help: did you mean `blaze {}`?", suggestion);
+                    }
                     print_usage();
                     false
                 }
@@ -211,6 +233,234 @@ fn main() {
 
     if !ok {
         std::process::exit(1);
+    }
+}
+
+fn run_new(args: &[String]) -> bool {
+    if args.is_empty() {
+        eprintln!("Usage: blaze new <name> [--template app|freestanding|wasm|pico]");
+        return false;
+    }
+    let name = &args[0];
+    let mut template = "app";
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--template" && i + 1 < args.len() {
+            template = args[i + 1].as_str();
+            i += 2;
+        } else {
+            eprintln!("Unknown option for `blaze new`: {}", args[i]);
+            return false;
+        }
+    }
+
+    let root = Path::new(name);
+    if root.exists() {
+        eprintln!("❌ Directory '{}' already exists", name);
+        return false;
+    }
+    if let Err(e) = fs::create_dir_all(root) {
+        eprintln!("❌ Failed to create '{}': {}", name, e);
+        return false;
+    }
+
+    let (main_src, manifest) = match template {
+        "freestanding" => (
+            "def main() -> i32 {\n    return 0\n}\n",
+            format!("{{\n  \"name\": \"{}\",\n  \"version\": \"0.1.0\",\n  \"capabilities\": []\n}}\n", name),
+        ),
+        "wasm" => (
+            "@wasm_export(\"add\")\ndef add(a: i32, b: i32) -> i32 {\n    return a + b\n}\n",
+            format!("{{\n  \"name\": \"{}\",\n  \"version\": \"0.1.0\",\n  \"capabilities\": []\n}}\n", name),
+        ),
+        "pico" => (
+            "c_import(\"pico/stdlib.h\")\n\nextern def gpio_init(pin: u32) -> nil\nextern def gpio_set_dir(pin: u32, out: bool) -> nil\nextern def gpio_put(pin: u32, value: bool) -> nil\nextern def sleep_ms(ms: u32) -> nil\n\nconst LED_PIN: u32 = 25\n\ndef main() -> i32 {\n    gpio_init(LED_PIN)\n    gpio_set_dir(LED_PIN, true)\n    while true {\n        gpio_put(LED_PIN, true)\n        sleep_ms(500)\n        gpio_put(LED_PIN, false)\n        sleep_ms(500)\n    }\n    return 0\n}\n",
+            format!("{{\n  \"name\": \"{}\",\n  \"version\": \"0.1.0\",\n  \"capabilities\": []\n}}\n", name),
+        ),
+        "app" => (
+            "def main() {\n    print(\"Hello from Blaze!\")\n}\n\nmain()\n",
+            format!("{{\n  \"name\": \"{}\",\n  \"version\": \"0.1.0\",\n  \"capabilities\": [\"files\"]\n}}\n", name),
+        ),
+        other => {
+            eprintln!("❌ Unknown template '{}' (expected app, freestanding, wasm, or pico)", other);
+            let _ = fs::remove_dir_all(root);
+            return false;
+        }
+    };
+
+    if template == "pico" {
+        let cmake = targets::pico_cmake_lists(name, "main.c", false);
+        if let Err(e) = fs::write(root.join("CMakeLists.txt"), cmake) {
+            eprintln!("❌ Failed to write CMakeLists.txt: {}", e);
+            return false;
+        }
+    }
+
+    if let Err(e) = fs::write(root.join("main.bl"), main_src) {
+        eprintln!("❌ Failed to write main.bl: {}", e);
+        return false;
+    }
+    if let Err(e) = fs::write(root.join("blaze.json"), manifest) {
+        eprintln!("❌ Failed to write blaze.json: {}", e);
+        return false;
+    }
+    println!("✅ Created Blaze project '{}' (template: {})", name, template);
+    true
+}
+
+fn run_check(args: &[String]) -> bool {
+    let mut mode = typechecker::CheckMode::Strict;
+    let mut file: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--strict" => mode = typechecker::CheckMode::Strict,
+            "--freestanding" => mode = typechecker::CheckMode::Freestanding,
+            "--advisory" => mode = typechecker::CheckMode::Advisory,
+            _ if arg.starts_with('-') => {
+                eprintln!("Unknown flag for `blaze check`: {}", arg);
+                return false;
+            }
+            path => file = Some(path),
+        }
+    }
+    let Some(path_arg) = file else {
+        eprintln!("Usage: blaze check [--strict|--freestanding] <file>");
+        return false;
+    };
+    let path = match targets::resolve_blaze_file(path_arg) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{}", msg);
+            return false;
+        }
+    };
+    let name = path.display().to_string();
+    let code = match fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("❌ Failed to read {}: {}", name, e);
+            return false;
+        }
+    };
+    let Some(mut program) = parse_program(&code, &name) else {
+        return false;
+    };
+    if mode == typechecker::CheckMode::Freestanding {
+        program = match blaze::codegen::link_freestanding_imports(&path, program) {
+            Ok(linked) => linked,
+            Err(err) => {
+                eprintln!("❌ {}: {}", name, err);
+                return false;
+            }
+        };
+    }
+    match typechecker::check_program_with_mode(&program, mode) {
+        Ok(()) => {
+            println!("✅ {} passed {:?} check", name, mode);
+            true
+        }
+        Err(errors) => {
+            for err in &errors {
+                diagnostics::emit(&diagnostics::Diagnostic {
+                    severity: diagnostics::Severity::Error,
+                    code: Some("E0003"),
+                    title: "type check failed",
+                    file: &name,
+                    source: &code,
+                    span: err.span.clone(),
+                    message: err.message.clone(),
+                    help: None,
+                });
+            }
+            false
+        }
+    }
+}
+
+fn run_pkg(args: &[String]) -> bool {
+    let Some(sub) = args.first().map(|s| s.as_str()) else {
+        eprintln!("Usage: blaze pkg <init [name] | install <pkg> | check [blaze.json] | verify [dir]>");
+        return false;
+    };
+    match sub {
+        "init" => {
+            let name = args.get(1).map(|s| s.as_str()).unwrap_or("blaze-app");
+            let manifest = Path::new("blaze.json");
+            if manifest.exists() {
+                eprintln!("❌ blaze.json already exists in this directory.");
+                return false;
+            }
+            let body = format!(
+                "{{\n  \"name\": \"{}\",\n  \"version\": \"0.1.0\",\n  \"capabilities\": []\n}}\n",
+                name
+            );
+            if let Err(e) = fs::write(manifest, body) {
+                eprintln!("❌ Failed to write blaze.json: {}", e);
+                return false;
+            }
+            println!("Initialized blaze.json for '{}'", name);
+            true
+        }
+        "install" => {
+            let Some(pkg) = args.get(1) else {
+                eprintln!("Usage: blaze pkg install <package>");
+                return false;
+            };
+            if let Err(e) = bpm::install_package(pkg) {
+                eprintln!("❌ Failed to install: {}", e);
+                return false;
+            }
+            true
+        }
+        "check" => {
+            let path = Path::new(args.get(1).map(|s| s.as_str()).unwrap_or("blaze.json"));
+            let raw = match fs::read_to_string(path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("❌ Failed to read {}: {}", path.display(), e);
+                    return false;
+                }
+            };
+            match bpm::parse_manifest(&raw).and_then(|m| {
+                let caps = bpm::resolve_capabilities(&m)?;
+                Ok((m, caps))
+            }) {
+                Ok((m, caps)) => {
+                    println!(
+                        "✅ {} ({} v{}): {} capability rule(s)",
+                        path.display(),
+                        m.name,
+                        m.version,
+                        caps.len()
+                    );
+                    true
+                }
+                Err(e) => {
+                    eprintln!("❌ {}", e);
+                    false
+                }
+            }
+        }
+        "verify" => {
+            let dir = Path::new(args.get(1).map(|s| s.as_str()).unwrap_or("."));
+            match bpm::verify_lockfile(dir) {
+                Ok(count) => {
+                    println!("✅ Verified {} locked package(s) in {}", count, dir.display());
+                    true
+                }
+                Err(e) => {
+                    eprintln!("❌ Lockfile verification failed: {}", e);
+                    false
+                }
+            }
+        }
+        other => {
+            eprintln!("❌ Unknown `blaze pkg` subcommand '{}'", other);
+            if let Some(hint) = diagnostics::suggest_closest(other, ["init", "install", "check", "verify"]) {
+                eprintln!("   help: did you mean `blaze pkg {}`?", hint);
+            }
+            false
+        }
     }
 }
 
@@ -238,7 +488,14 @@ fn run_file(file_path: &str) -> bool {
             return false;
         }
     };
-    run_source(&code, file_path)
+    let capabilities = match bpm::load_project_capabilities(path) {
+        Ok(caps) => caps,
+        Err(e) => {
+            eprintln!("❌ Project policy error: {}", e);
+            return false;
+        }
+    };
+    run_source_with_capabilities(&code, file_path, capabilities.as_deref())
 }
 
 /// Launch a native executable that `blaze run` resolved to, forwarding the
@@ -299,6 +556,14 @@ fn run_native(path: &Path) -> bool {
 /// same, and having one path is what keeps a bundle behaving exactly like
 /// `blaze run` on the same script.
 fn run_source(code: &str, file_path: &str) -> bool {
+    run_source_with_capabilities(code, file_path, None)
+}
+
+fn run_source_with_capabilities(
+    code: &str,
+    file_path: &str,
+    capabilities: Option<&[blaze::sandbox::Capability]>,
+) -> bool {
     let code = code.to_string();
     vm::set_main_source(&code, file_path);
 
@@ -307,26 +572,32 @@ fn run_source(code: &str, file_path: &str) -> bool {
     };
 
     if let Err(e) = typechecker::check_program(&ast_tree) {
-        match &e.span {
-            Some(span) => {
-                let (line, col, _) = line_col(&code, span.start);
-                eprintln!("❌ Typechecker Error at {}:{}:{}: {}", file_path, line, col, e);
-            }
-            None => eprintln!("❌ Typechecker Error: {}", e),
-        }
+        diagnostics::emit(&diagnostics::Diagnostic {
+            severity: diagnostics::Severity::Error,
+            code: Some("E0003"),
+            title: "type error",
+            file: file_path,
+            source: &code,
+            span: e.span.clone(),
+            message: e.message.clone(),
+            help: None,
+        });
         return false;
     }
 
     // Type findings are advisory: reported, but never a reason to refuse to run.
     // A gap in inference must not block a working script.
     for warning in typechecker::collect_warnings(&ast_tree) {
-        match &warning.span {
-            Some(span) => {
-                let (line, col, _) = line_col(&code, span.start);
-                eprintln!("⚠️  {}:{}:{}: {}", file_path, line, col, warning.message);
-            }
-            None => eprintln!("⚠️  {}", warning.message),
-        }
+        diagnostics::emit(&diagnostics::Diagnostic {
+            severity: diagnostics::Severity::Warning,
+            code: Some("W0001"),
+            title: "warning",
+            file: file_path,
+            source: &code,
+            span: warning.span.clone(),
+            message: warning.message.clone(),
+            help: None,
+        });
     }
 
     let bytecode = compiler::compile_to_bytecode(ast_tree, 0);
@@ -336,6 +607,9 @@ fn run_source(code: &str, file_path: &str) -> bool {
     }
 
     let mut my_vm = vm::VM::new(&bytecode);
+    if let Some(caps) = capabilities {
+        my_vm.set_capabilities(caps);
+    }
     if let Err(e) = my_vm.run() {
         eprintln!("💥 Runtime Error: {}", e);
         return false;

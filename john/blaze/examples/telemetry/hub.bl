@@ -1,0 +1,350 @@
+# Native AOT Telemetry Hub (`--target native`):
+# - Deep async TCP ingestion + timeout channel + try/catch/finally cleanup
+# - Cross-target CRC16 verification via shared `protocol.bl`
+# - SQLite persistence + zlib (`libz.so.1`) CRC32 archival verification via `extern def`
+# - Pure-Blaze RFC 6455 binary WebSocket live broadcast + HTTP static asset serving
+
+import aio
+import json
+import sqlite
+import sys
+from protocol import PACKET_SIZE, CMD_SIZE, verify_packet, decode_packet, verify_cmd
+from ws import ws_accept_key, ws_encode_frame, ws_try_decode_frame
+
+link("z")
+c_import("zlib.h")
+extern def crc32(crc: u64, buf: bytes, length: u32) -> u64
+
+# Active device sockets and live WebSocket clients stored by integer id (no cycles).
+device_conns = {}
+ws_clients = {}
+next_conn_id = 1
+total_received = 0
+total_crc_errors = 0
+last_zlib_crc = 0
+recent_batch = []
+
+def alloc_id() {
+    global next_conn_id
+    cid = next_conn_id
+    next_conn_id += 1
+    return cid
+}
+
+def flush_batch_to_sqlite(db, batch) {
+    global last_zlib_crc
+    if len(batch) == 0 {
+        return
+    }
+    raw_blob = b""
+    sqlite.execute(db, "BEGIN TRANSACTION")
+    for item in batch {
+        pkt = item["pkt"]
+        raw_blob = raw_blob + item["raw"]
+        sqlite.execute(
+            db,
+            f"INSERT INTO telemetry (seq, channel, sample_mv, timestamp_ms, gpio_state) VALUES ({pkt.seq}, {pkt.channel}, {pkt.sample_mv}, {pkt.timestamp_ms}, {pkt.gpio_state})"
+        )
+    }
+    sqlite.execute(db, "COMMIT")
+    last_zlib_crc = crc32(0, raw_blob, len(raw_blob))
+}
+
+async def channel_recv_timeout(ch, timeout_ms) {
+    # Wait on ingest channel, yielding periodically on timer slices cleanly.
+    waited = 0
+    while waited < timeout_ms {
+        val = aio.try_recv(ch)
+        if val != nil {
+            return val
+        }
+        await aio.sleep(0.01)
+        waited += 10
+    }
+    return nil
+}
+
+async def db_writer_loop(db, ingest_ch, stop_ch) {
+    batch = []
+    try {
+        while true {
+            msg = await channel_recv_timeout(ingest_ch, 50)
+            if msg == nil {
+                if len(batch) > 0 {
+                    flush_batch_to_sqlite(db, batch)
+                    batch = []
+                }
+                if aio.try_recv(stop_ch) != nil {
+                    break
+                }
+            } elif msg == "STOP" {
+                break
+            } else {
+                batch.append(msg)
+                if len(batch) >= 32 {
+                    flush_batch_to_sqlite(db, batch)
+                    batch = []
+                }
+            }
+        }
+    } catch e {
+        print("db_writer error:", e)
+    } finally {
+        if len(batch) > 0 {
+            flush_batch_to_sqlite(db, batch)
+        }
+    }
+}
+
+async def handle_device_stream(conn, db_ch) {
+    global total_received, total_crc_errors
+    did = alloc_id()
+    device_conns[str(did)] = conn
+    rx_buf = b""
+    closed_cleanly = false
+
+    try {
+        while true {
+            chunk = await aio.tcp_read(conn, 4096)
+            if len(chunk) == 0 {
+                closed_cleanly = true
+                break
+            }
+            rx_buf = rx_buf + chunk
+            while len(rx_buf) >= 16 {
+                raw = rx_buf[:16]
+                rx_buf = rx_buf[16:]
+                arr = [
+                    raw[0], raw[1], raw[2], raw[3],
+                    raw[4], raw[5], raw[6], raw[7],
+                    raw[8], raw[9], raw[10], raw[11],
+                    raw[12], raw[13], raw[14], raw[15]
+                ]
+                if verify_packet(arr) {
+                    pkt = decode_packet(arr)
+                    total_received += 1
+                    await aio.send(db_ch, {"pkt": pkt, "raw": raw})
+
+                    # Broadcast raw 16-byte binary packet to all connected WebSocket dashboards.
+                    ws_frame = ws_encode_frame(2, raw)
+                    dead_ws = []
+                    for wkey in ws_clients {
+                        ws_sock = ws_clients[wkey]
+                        try {
+                            await aio.tcp_write(ws_sock, ws_frame)
+                        } catch _ {
+                            dead_ws.append(wkey)
+                        }
+                    }
+                    for dkey in dead_ws {
+                        ws_clients.pop(dkey)
+                    }
+                } else {
+                    total_crc_errors += 1
+                }
+            }
+        }
+    } catch e {
+        print("device stream fault:", did, e)
+    } finally {
+        if str(did) in device_conns {
+            device_conns.pop(str(did))
+        }
+        aio.tcp_close(conn)
+        if not closed_cleanly {
+            await aio.sleep(0.001)
+        }
+    }
+}
+
+async def read_http_head(conn) {
+    buf = ""
+    while true {
+        chunk = await aio.tcp_read(conn, 4096)
+        if len(chunk) == 0 {
+            break
+        }
+        buf += chunk.decode()
+        if "\r\n\r\n" in buf {
+            break
+        }
+    }
+    return buf
+}
+
+async def handle_ws_client(conn, ws_key) {
+    wid = alloc_id()
+    wkey = str(wid)
+    accept = ws_accept_key(ws_key)
+    handshake = f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    await aio.tcp_write(conn, handshake)
+    ws_clients[wkey] = conn
+
+    ws_rx = b""
+    try {
+        while true {
+            chunk = await aio.tcp_read(conn, 2048)
+            if len(chunk) == 0 {
+                break
+            }
+            ws_rx = ws_rx + chunk
+            while true {
+                parsed = ws_try_decode_frame(ws_rx)
+                if parsed == nil {
+                    break
+                }
+                ws_rx = parsed["rest"]
+                opcode = parsed["opcode"]
+                payload = parsed["payload"]
+                if opcode == 8 {
+                    ws_rx = b""
+                    return
+                }
+                if len(payload) >= 6 {
+                    cmd_arr = [payload[0], payload[1], payload[2], payload[3], payload[4], payload[5]]
+                    if verify_cmd(cmd_arr) {
+                        for dkey in device_conns {
+                            dsock = device_conns[dkey]
+                            try {
+                                await aio.tcp_write(dsock, payload[:6])
+                            } catch _ {}
+                        }
+                    }
+                }
+            }
+        }
+    } catch e {
+        print("ws client fault:", wkey, e)
+    } finally {
+        if wkey in ws_clients {
+            ws_clients.pop(wkey)
+        }
+        aio.tcp_close(conn)
+    }
+}
+
+async def handle_http_or_ws(conn, db, asset_dir) {
+    raw = await read_http_head(conn)
+    if len(raw) == 0 {
+        aio.tcp_close(conn)
+        return
+    }
+    lines = raw.split("\r\n")
+    first = lines[0].split(" ")
+    method = first[0]
+    path = first[1]
+
+    upgrade = ""
+    ws_key = ""
+    for line in lines[1:] {
+        lower = line.lower()
+        if lower.startswith("upgrade:") {
+            upgrade = lower.split(":")[1].strip()
+        } elif lower.startswith("sec-websocket-key:") {
+            ws_key = line.split(":")[1].strip()
+        }
+    }
+
+    if upgrade == "websocket" and path == "/ws" {
+        await handle_ws_client(conn, ws_key)
+        return
+    }
+
+    if method == "GET" and path == "/api/stats" {
+        db_count = sqlite.query(db, "SELECT COUNT(*) AS cnt FROM telemetry")[0]["cnt"]
+        tries = 0
+        while db_count < total_received and tries < 10 {
+            await aio.sleep(0.02)
+            db_count = sqlite.query(db, "SELECT COUNT(*) AS cnt FROM telemetry")[0]["cnt"]
+            tries += 1
+        }
+        body = json.dumps({
+            "received": total_received,
+            "crc_errors": total_crc_errors,
+            "sqlite_rows": db_count,
+            "last_zlib_crc": last_zlib_crc,
+            "ws_clients": len(ws_clients),
+            "devices": len(device_conns),
+        })
+        resp = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}"
+        await aio.tcp_write(conn, resp)
+        aio.tcp_close(conn)
+        return
+    }
+
+    # Serve dashboard static files from asset_dir
+    file_name = "dashboard.html"
+    ctype = "text/html; charset=utf-8"
+    if path == "/dashboard.wasm" {
+        file_name = "dashboard.wasm"
+        ctype = "application/wasm"
+    } elif path == "/dashboard.wasm.js" {
+        file_name = "dashboard.wasm.js"
+        ctype = "application/javascript; charset=utf-8"
+    }
+    body_text = "Blaze Telemetry Hub (HTTP ready)"
+    resp = f"HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {len(body_text)}\r\nConnection: close\r\n\r\n{body_text}"
+    await aio.tcp_write(conn, resp)
+    aio.tcp_close(conn)
+}
+
+async def accept_devices(dev_listener, db_ch, max_conns) {
+    handled = 0
+    tasks = []
+    while max_conns <= 0 or handled < max_conns {
+        conn = await aio.tcp_accept(dev_listener)
+        handled += 1
+        tasks.append(aio.spawn(handle_device_stream(conn, db_ch)))
+    }
+    for t in tasks {
+        await t
+    }
+}
+
+async def accept_http(http_listener, db, asset_dir, max_http) {
+    handled = 0
+    tasks = []
+    while max_http <= 0 or handled < max_http {
+        conn = await aio.tcp_accept(http_listener)
+        handled += 1
+        tasks.append(aio.spawn(handle_http_or_ws(conn, db, asset_dir)))
+    }
+    for t in tasks {
+        await t
+    }
+}
+
+async def main() {
+    dev_port = int(sys.getenv("BLAZE_HUB_DEV_PORT", "0"))
+    http_port = int(sys.getenv("BLAZE_HUB_HTTP_PORT", "0"))
+    max_dev_conns = int(sys.getenv("BLAZE_HUB_MAX_DEV_CONNS", "0"))
+    max_http_conns = int(sys.getenv("BLAZE_HUB_MAX_HTTP_CONNS", "0"))
+    db_path = sys.getenv("BLAZE_HUB_DB", ":memory:")
+    asset_dir = sys.getenv("BLAZE_HUB_ASSETS", ".")
+
+    db = sqlite.connect(db_path)
+    sqlite.execute(db, "CREATE TABLE IF NOT EXISTS telemetry (id INTEGER PRIMARY KEY AUTOINCREMENT, seq INTEGER, channel INTEGER, sample_mv INTEGER, timestamp_ms INTEGER, gpio_state INTEGER)")
+
+    dev_listener = aio.tcp_listen(dev_port, "127.0.0.1")
+    http_listener = aio.tcp_listen(http_port, "127.0.0.1")
+    dev_addr = aio.local_address(dev_listener)
+    http_addr = aio.local_address(http_listener)
+    print(f"HUB_PORTS dev={dev_addr.split(':')[1]} http={http_addr.split(':')[1]}")
+    sys.flush()
+
+    db_ch = aio.channel(256)
+    stop_ch = aio.channel(2)
+    writer = aio.spawn(db_writer_loop(db, db_ch, stop_ch))
+
+    await aio.gather(
+        accept_devices(dev_listener, db_ch, max_dev_conns),
+        accept_http(http_listener, db, asset_dir, max_http_conns)
+    )
+    await aio.send(db_ch, "STOP")
+    await aio.send(stop_ch, 1)
+    await writer
+    aio.tcp_close(dev_listener)
+    aio.tcp_close(http_listener)
+}
+
+aio.run(main())

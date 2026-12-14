@@ -79,8 +79,13 @@ struct Env {
     /// compare against.
     arity: HashMap<String, (usize, Option<usize>)>,
     classes: HashMap<String, ClassInfo>,
+    enums: HashMap<String, Vec<(String, Vec<BlazeType>)>>,
+    externs: std::collections::HashSet<String>,
+    immut_globals: std::collections::HashSet<String>,
     /// Declared return type of the function being checked, if any.
     ret: Option<BlazeType>,
+    /// Whether the checker is currently inside an `unsafe { ... }` block.
+    in_unsafe: bool,
 }
 
 impl Env {
@@ -193,6 +198,17 @@ fn located(span: &std::ops::Range<usize>) -> impl Fn(String) -> CheckError + '_ 
     move |message| CheckError { message, span: Some(span.clone()) }
 }
 
+/// How strict the typechecker should be when validating a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckMode {
+    /// Default VM/scripting mode: advisory warnings only, `Any` allowed.
+    Advisory,
+    /// Native AOT mode: type inconsistencies and `Any` in signatures are hard errors.
+    Strict,
+    /// Bare-metal (`@freestanding` / Arduino / OS kernel): `Strict` plus no GC/VM heap containers (`list`, `dict`, `set`, `str`).
+    Freestanding,
+}
+
 /// Hard checks the compiler relies on. Anything advisory goes through
 /// `collect_warnings` instead.
 pub fn check_program(program: &Program) -> Result<(), CheckError> {
@@ -206,6 +222,11 @@ pub fn check_program(program: &Program) -> Result<(), CheckError> {
     }
     for class in &program.classes {
         for method in &class.methods {
+            check_patterns(&method.body)?;
+        }
+    }
+    for s in &program.structs {
+        for method in &s.methods {
             check_patterns(&method.body)?;
         }
     }
@@ -225,7 +246,127 @@ pub fn check_program(program: &Program) -> Result<(), CheckError> {
             check_function_suspensions(method)?;
         }
     }
+    for s in &program.structs {
+        for method in &s.methods {
+            check_function_suspensions(method)?;
+        }
+    }
     Ok(())
+}
+
+/// Validate a program under a specific strictness tier (`Advisory`, `Strict`, or `Freestanding`).
+pub fn check_program_with_mode(program: &Program, mode: CheckMode) -> Result<(), Vec<CheckError>> {
+    if let Err(e) = check_program(program) {
+        return Err(vec![e]);
+    }
+    if mode == CheckMode::Advisory {
+        return Ok(());
+    }
+
+    let mut errors = Vec::new();
+    let check_ty = |ty: &BlazeType, what: &str, span: &std::ops::Range<usize>, errors: &mut Vec<CheckError>| {
+        if ty.contains_any() {
+            errors.push(CheckError {
+                message: format!("{what} uses dynamic type 'any', which is forbidden in strict/freestanding mode"),
+                span: Some(span.clone()),
+            });
+        }
+        if mode == CheckMode::Freestanding && uses_hosted_heap(ty) {
+            errors.push(CheckError {
+                message: format!("{what} uses hosted heap type '{}', which is forbidden in freestanding mode", ty.render()),
+                span: Some(span.clone()),
+            });
+        }
+    };
+
+    for func in &program.functions {
+        for param in &func.params {
+            check_ty(&param.ty, &format!("parameter '{}' of '{}'", param.name, func.name), &func.span, &mut errors);
+        }
+        if let Some(ret) = &func.return_type {
+            check_ty(ret, &format!("return type of '{}'", func.name), &func.span, &mut errors);
+        }
+    }
+
+    for class in &program.classes {
+        for (name, ty, _) in &class.annotated {
+            check_ty(ty, &format!("field '{}.{}'", class.name, name), &class.span, &mut errors);
+        }
+        for method in &class.methods {
+            for param in &method.params {
+                if param.name == "self" && matches!(param.ty, BlazeType::Any) {
+                    continue;
+                }
+                check_ty(&param.ty, &format!("parameter '{}' of '{}.{}'", param.name, class.name, method.name), &method.span, &mut errors);
+            }
+            if let Some(ret) = &method.return_type {
+                check_ty(ret, &format!("return type of '{}.{}'", class.name, method.name), &method.span, &mut errors);
+            }
+        }
+    }
+
+    for s in &program.structs {
+        for (name, ty) in &s.fields {
+            check_ty(ty, &format!("field '{}.{}'", s.name, name), &s.span, &mut errors);
+        }
+        for method in &s.methods {
+            for param in &method.params {
+                if param.name == "self" && matches!(param.ty, BlazeType::Any) {
+                    continue;
+                }
+                check_ty(&param.ty, &format!("parameter '{}' of '{}.{}'", param.name, s.name, method.name), &method.span, &mut errors);
+            }
+            if let Some(ret) = &method.return_type {
+                check_ty(ret, &format!("return type of '{}.{}'", s.name, method.name), &method.span, &mut errors);
+            }
+        }
+    }
+
+    for e in &program.enums {
+        for (vname, payload_tys) in &e.variants {
+            for (idx, p_ty) in payload_tys.iter().enumerate() {
+                check_ty(p_ty, &format!("variant '{}.{}' payload {}", e.name, vname, idx), &e.span, &mut errors);
+            }
+        }
+    }
+
+    for g in &program.globals {
+        check_ty(&g.ty, &format!("global '{}'", g.name), &g.span, &mut errors);
+    }
+
+    for ext in &program.externs {
+        for p in &ext.params {
+            check_ty(&p.ty, &format!("parameter '{}' of extern '{}'", p.name, ext.name), &ext.span, &mut errors);
+        }
+        if let Some(rt) = &ext.return_type {
+            check_ty(rt, &format!("return type of extern '{}'", ext.name), &ext.span, &mut errors);
+        }
+    }
+
+    for w in collect_warnings(program) {
+        errors.push(CheckError {
+            message: w.message,
+            span: w.span,
+        });
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn uses_hosted_heap(ty: &BlazeType) -> bool {
+    use BlazeType::*;
+    match ty {
+        List(_) | Dict(_, _) | Set(_) | Str => true,
+        Slice(inner) | Array(inner, _) => uses_hosted_heap(inner),
+        Ptr { inner, .. } => uses_hosted_heap(inner),
+        Tuple(ts) | Union(ts) => ts.iter().any(uses_hosted_heap),
+        Func(ps, r) => ps.iter().any(uses_hosted_heap) || uses_hosted_heap(r),
+        _ => false,
+    }
 }
 
 fn check_function_suspensions(func: &FunctionDef) -> Result<(), CheckError> {
@@ -299,7 +440,8 @@ fn walk_suspensions(stmt: &Statement, found: &mut (bool, bool), at: &mut Suspens
         }
         StatementNode::WhileBlock { body, .. }
         | StatementNode::ForBlock { body, .. }
-        | StatementNode::WithBlock { body, .. } => nested(body, found, at),
+        | StatementNode::WithBlock { body, .. }
+        | StatementNode::Unsafe { body } => nested(body, found, at),
         // Guards were scanned above, with the `match`'s own expressions.
         StatementNode::Match { arms, .. } => {
             for arm in arms {
@@ -354,7 +496,10 @@ fn scan_suspensions(expr: &Expr, found: &mut (bool, bool)) {
         | Expr::Super => {}
         // `f(*await xs)` is legitimate, so the spread's operand is scanned like
         // any other subexpression.
-        Expr::Spread { value, .. } | Expr::Walrus { value, .. } => go(value, found),
+        Expr::Spread { value, .. }
+        | Expr::Walrus { value, .. }
+        | Expr::AddressOf { target: value, .. }
+        | Expr::Cast { value, .. } => go(value, found),
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
             items.iter().for_each(|e| go(e, found))
         }
@@ -431,7 +576,8 @@ fn check_patterns(body: &[Statement]) -> Result<(), CheckError> {
             }
             StatementNode::WhileBlock { body, .. }
             | StatementNode::ForBlock { body, .. }
-            | StatementNode::WithBlock { body, .. } => check_patterns(body)?,
+            | StatementNode::WithBlock { body, .. }
+            | StatementNode::Unsafe { body } => check_patterns(body)?,
             StatementNode::TryCatch { try_body, catches, finally_body } => {
                 check_patterns(try_body)?;
                 for clause in catches {
@@ -518,6 +664,7 @@ fn pattern_children(pattern: &Pattern) -> Vec<&Pattern> {
         Pattern::Mapping(entries) => entries.iter().map(|(_, p)| p).collect(),
         Pattern::Class { fields, .. } => fields.iter().map(|(_, p)| p).collect(),
         Pattern::Or(alternatives) => alternatives.iter().collect(),
+        Pattern::Enum { args, .. } => args.iter().collect(),
     }
 }
 
@@ -559,6 +706,7 @@ fn pattern_binding_list(pattern: &Pattern) -> Vec<String> {
             .first()
             .map(pattern_binding_list)
             .unwrap_or_default(),
+        Pattern::Enum { args, .. } => args.iter().flat_map(pattern_binding_list).collect(),
     }
 }
 
@@ -569,12 +717,21 @@ fn pattern_binding_list(pattern: &Pattern) -> Vec<String> {
 /// name as a class would report every correct use of it.
 fn erase_unknown_types(program: &Program) -> Program {
     use std::collections::HashSet;
-    let known: HashSet<String> = program.classes.iter().map(|c| c.name.clone()).collect();
+    let known: HashSet<String> = program
+        .classes
+        .iter()
+        .map(|c| c.name.clone())
+        .chain(program.structs.iter().map(|s| s.name.clone()))
+        .chain(program.enums.iter().map(|e| e.name.clone()))
+        .collect();
 
     fn ty(t: &mut BlazeType, known: &HashSet<String>) {
         match t {
             BlazeType::Custom(name) if !known.contains(name.as_str()) => *t = BlazeType::Any,
-            BlazeType::List(inner) | BlazeType::Set(inner) => ty(inner, known),
+            BlazeType::List(inner) | BlazeType::Set(inner) | BlazeType::Slice(inner) | BlazeType::Array(inner, _) => {
+                ty(inner, known)
+            }
+            BlazeType::Ptr { inner, .. } => ty(inner, known),
             BlazeType::Dict(k, v) => {
                 ty(k, known);
                 ty(v, known);
@@ -619,7 +776,8 @@ fn erase_unknown_types(program: &Program) -> Program {
                 }
                 StatementNode::WhileBlock { body: b, .. }
                 | StatementNode::ForBlock { body: b, .. }
-                | StatementNode::WithBlock { body: b, .. } => body(b, known),
+                | StatementNode::WithBlock { body: b, .. }
+                | StatementNode::Unsafe { body: b } => body(b, known),
                 StatementNode::TryCatch { try_body, catches, finally_body } => {
                     body(try_body, known);
                     catches.iter_mut().for_each(|c| body(&mut c.body, known));
@@ -639,6 +797,26 @@ fn erase_unknown_types(program: &Program) -> Program {
         class.methods.iter_mut().for_each(|m| function(m, &known));
         body(&mut class.fields, &known);
     }
+    for s in &mut program.structs {
+        s.fields.iter_mut().for_each(|(_, t)| ty(t, &known));
+        s.methods.iter_mut().for_each(|m| function(m, &known));
+    }
+    for e in &mut program.enums {
+        e.variants
+            .iter_mut()
+            .for_each(|(_, ts)| ts.iter_mut().for_each(|t| ty(t, &known)));
+    }
+    for g in &mut program.globals {
+        ty(&mut g.ty, &known);
+    }
+    for ext in &mut program.externs {
+        for p in &mut ext.params {
+            ty(&mut p.ty, &known);
+        }
+        if let Some(rt) = &mut ext.return_type {
+            ty(rt, &known);
+        }
+    }
     body(&mut program.statements, &known);
     program
 }
@@ -654,9 +832,45 @@ pub fn collect_warnings(program: &Program) -> Vec<Warning> {
         env.funcs.insert(func.name.clone(), signature_of(func));
         env.arity.insert(func.name.clone(), arity_of(func));
     }
+    for ext in &program.externs {
+        let param_tys: Vec<BlazeType> = ext.params.iter().map(|p| p.ty.clone()).collect();
+        let ret_ty = ext.return_type.clone().unwrap_or(BlazeType::Nil);
+        let n = param_tys.len();
+        env.funcs.insert(ext.name.clone(), BlazeType::Func(param_tys, Box::new(ret_ty)));
+        env.arity.insert(ext.name.clone(), (n, Some(n)));
+        env.externs.insert(ext.name.clone());
+    }
     env.classes = build_classes(program, &env);
+    for e in &program.enums {
+        env.enums.insert(e.name.clone(), e.variants.clone());
+    }
 
     let mut out = Vec::new();
+    for g in &program.globals {
+        let actual = infer(&g.value, &env, &mut out);
+        if !is_constant(&g.value) {
+            out.push(Warning {
+                span: Some(g.span.clone()),
+                message: format!("global '{}' initializer must be a constant expression", g.name),
+            });
+        }
+        let array_ok = matches!((&g.ty, &g.value), (BlazeType::Array(_, n), Expr::List(items)) if items.len() == *n);
+        if !array_ok && !actual.consistent_with(&g.ty) {
+            out.push(Warning {
+                span: Some(g.span.clone()),
+                message: format!(
+                    "global '{}' is declared {} but initialized with {}",
+                    g.name,
+                    g.ty.render(),
+                    actual.render()
+                ),
+            });
+        }
+        env.set(&g.name, g.ty.clone());
+        if g.is_const || !g.is_mut {
+            env.immut_globals.insert(g.name.clone());
+        }
+    }
     let mut global = env.clone();
     check_body(&program.statements, &mut global, &mut out);
 
@@ -668,7 +882,46 @@ pub fn collect_warnings(program: &Program) -> Vec<Warning> {
             check_function(method, &env, Some(&class.name), &mut out);
         }
     }
-    out.extend(crate::names::undefined_names(program));
+    for s in &program.structs {
+        for method in &s.methods {
+            check_function(method, &env, Some(&s.name), &mut out);
+        }
+    }
+    let mut undef = crate::names::undefined_names(program);
+    let known_structs_enums: std::collections::HashSet<&str> = program
+        .structs
+        .iter()
+        .map(|s| s.name.as_str())
+        .chain(program.enums.iter().map(|e| e.name.as_str()))
+        .collect();
+    undef.retain(|w| {
+        if let Some(rest) = w.message.strip_prefix('\'') {
+            if let Some((name, _)) = rest.split_once("' is not defined") {
+                if matches!(
+                    name,
+                    "volatile_read"
+                        | "volatile_write"
+                        | "outb"
+                        | "inb"
+                        | "asm"
+                        | "section"
+                        | "export"
+                        | "interrupt"
+                        | "packed"
+                        | "align"
+                        | "c_import"
+                        | "link"
+                        | "wasm_import"
+                        | "wasm_export"
+                ) || known_structs_enums.contains(name)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    out.extend(undef);
     out.extend(crate::names::pointless_statements(program));
     out
 }
@@ -739,6 +992,32 @@ fn build_classes(program: &Program, base: &Env) -> HashMap<String, ClassInfo> {
         }
 
         classes.insert(class.name.clone(), info);
+    }
+
+    for s in &program.structs {
+        let mut info = ClassInfo::default();
+        for (fname, fty) in &s.fields {
+            info.fields.insert(fname.clone(), fty.clone());
+        }
+        for method in &s.methods {
+            info.methods
+                .insert(method.name.clone(), (bound_signature(method), bound_arity(method)));
+        }
+        if !info.methods.contains_key("init") {
+            let field_types: Vec<BlazeType> = s.fields.iter().map(|(_, ty)| ty.clone()).collect();
+            let n = field_types.len();
+            info.methods.insert(
+                "init".to_string(),
+                (BlazeType::Func(field_types, Box::new(BlazeType::Nil)), (n, Some(n))),
+            );
+        }
+        classes.insert(s.name.clone(), info);
+    }
+
+    for e in &program.enums {
+        let mut info = ClassInfo::default();
+        info.fields.insert("tag".to_string(), BlazeType::I32);
+        classes.insert(e.name.clone(), info);
     }
 
     // Second pass: every `<something>.x = ...` in the program tells us that `x`
@@ -880,7 +1159,8 @@ fn collect_assigned_fields(
             }
             StatementNode::WhileBlock { body, .. }
             | StatementNode::ForBlock { body, .. }
-            | StatementNode::WithBlock { body, .. } => collect_assigned_fields(body, scope, found),
+            | StatementNode::WithBlock { body, .. }
+            | StatementNode::Unsafe { body } => collect_assigned_fields(body, scope, found),
             StatementNode::TryCatch { try_body, catches, finally_body } => {
                 collect_assigned_fields(try_body, scope, found);
                 for clause in catches {
@@ -1084,7 +1364,7 @@ fn check_class_field(class: &ClassDef, stmt: &Statement) -> Result<(), String> {
 fn is_constant(expr: &Expr) -> bool {
     match expr {
         Expr::Int(_) | Expr::Float(_) | Expr::String(_) | Expr::Bool(_) | Expr::Nil => true,
-        Expr::UnaryOp { operand, .. } => is_constant(operand),
+        Expr::UnaryOp { operand, .. } | Expr::Cast { value: operand, .. } => is_constant(operand),
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter().all(is_constant),
         Expr::BinaryOp { left, right, .. } => is_constant(left) && is_constant(right),
         _ => false,
@@ -1123,10 +1403,131 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
                 return;
             }
             for ((name, declared), value) in names.iter().zip(types).zip(values) {
+                if env.immut_globals.contains(name) {
+                    out.push(Warning {
+                        span: None,
+                        message: format!("cannot reassign immutable const/static '{}'", name),
+                    });
+                }
                 let actual = infer(value, env, out);
                 match declared {
                     Some(expected) => {
-                        if !actual.consistent_with(expected) {
+                        let list_init_ok = match (expected, value) {
+                            (BlazeType::Array(elem_ty, len), Expr::List(items)) => {
+                                if items.len() != *len {
+                                    out.push(Warning {
+                                        span: None,
+                                        message: format!(
+                                            "'{}' expects {} element(s) for {}, got {}",
+                                            name,
+                                            len,
+                                            expected.render(),
+                                            items.len()
+                                        ),
+                                    });
+                                }
+                                for item in items {
+                                    let it = infer(item, env, &mut Vec::new());
+                                    if !it.consistent_with(elem_ty) {
+                                        out.push(Warning {
+                                            span: None,
+                                            message: format!(
+                                                "'{}' element expects {} but got {}",
+                                                name,
+                                                elem_ty.render(),
+                                                it.render()
+                                            ),
+                                        });
+                                    }
+                                }
+                                true
+                            }
+                            (BlazeType::Slice(elem_ty), Expr::List(items)) => {
+                                for item in items {
+                                    let it = infer(item, env, &mut Vec::new());
+                                    if !it.consistent_with(elem_ty) {
+                                        out.push(Warning {
+                                            span: None,
+                                            message: format!(
+                                                "'{}' slice element expects {} but got {}",
+                                                name,
+                                                elem_ty.render(),
+                                                it.render()
+                                            ),
+                                        });
+                                    }
+                                }
+                                true
+                            }
+                            (
+                                BlazeType::Slice(elem_ty),
+                                Expr::Comprehension {
+                                    kind: crate::ast::CompKind::List,
+                                    element,
+                                    variable,
+                                    ..
+                                },
+                            ) => {
+                                let prev = env.vars.insert(variable.clone(), BlazeType::Int);
+                                let it = infer(element, env, &mut Vec::new());
+                                match prev {
+                                    Some(old) => { env.vars.insert(variable.clone(), old); }
+                                    None => { env.vars.remove(variable); }
+                                }
+                                if !it.consistent_with(elem_ty) {
+                                    out.push(Warning {
+                                        span: None,
+                                        message: format!(
+                                            "'{}' slice element expects {} but got {}",
+                                            name,
+                                            elem_ty.render(),
+                                            it.render()
+                                        ),
+                                    });
+                                }
+                                true
+                            }
+                            (
+                                BlazeType::Slice(elem_ty),
+                                Expr::BinaryOp {
+                                    left,
+                                    operator: Operator::Mul,
+                                    right,
+                                },
+                            ) => {
+                                let (list_expr, count_expr) = if matches!(&**left, Expr::List(_)) {
+                                    (&**left, &**right)
+                                } else {
+                                    (&**right, &**left)
+                                };
+                                let count_ty = infer(count_expr, env, &mut Vec::new());
+                                if let Expr::List(items) = list_expr {
+                                    if count_ty.is_int() || matches!(count_ty, BlazeType::Any) {
+                                        for item in items {
+                                            let it = infer(item, env, &mut Vec::new());
+                                            if !it.consistent_with(elem_ty) {
+                                                out.push(Warning {
+                                                    span: None,
+                                                    message: format!(
+                                                        "'{}' slice element expects {} but got {}",
+                                                        name,
+                                                        elem_ty.render(),
+                                                        it.render()
+                                                    ),
+                                                });
+                                            }
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => false,
+                        };
+                        if !list_init_ok && !actual.consistent_with(expected) {
                             out.push(Warning {
                                 span: None,
                                 message: format!(
@@ -1203,14 +1604,16 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
             }
             check_body(body, env, out);
         }
+        StatementNode::Unsafe { body } => {
+            let prev = env.in_unsafe;
+            env.in_unsafe = true;
+            check_body(body, env, out);
+            env.in_unsafe = prev;
+        }
         StatementNode::Match { subject, arms } => {
-            infer(subject, env, out);
+            let subject_ty = infer(subject, env, out);
             for arm in arms {
-                // Bindings are `Any`: what a pattern captures depends on the
-                // subject's shape, and the checker does not narrow.
-                for name in crate::resolver::pattern_bindings(&arm.pattern) {
-                    env.set(&name, BlazeType::Any);
-                }
+                bind_pattern_types(&arm.pattern, &subject_ty, env, out);
                 if let Some(guard) = &arm.guard {
                     infer(guard, env, out);
                 }
@@ -1234,12 +1637,42 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
             check_function(func, &snapshot, None, out);
         }
         StatementNode::CompoundAssign { target, value, .. } => {
+            if let Expr::Variable(name) = target {
+                if env.immut_globals.contains(name) {
+                    out.push(Warning {
+                        span: None,
+                        message: format!("cannot mutate immutable const/static '{}'", name),
+                    });
+                }
+            }
             infer(target, env, out);
             infer(value, env, out);
         }
         StatementNode::SetProperty { obj, property, value } => {
-            let receiver = infer(obj, env, out);
+            let raw_receiver = infer(obj, env, out);
             let actual = infer(value, env, out);
+            let receiver = match &raw_receiver {
+                BlazeType::Ptr { mutable, inner } => {
+                    if !env.in_unsafe {
+                        out.push(Warning {
+                            span: None,
+                            message: "writing through a raw pointer requires an 'unsafe { ... }' block".to_string(),
+                        });
+                    }
+                    if !*mutable {
+                        out.push(Warning {
+                            span: None,
+                            message: format!(
+                                "cannot write through immutable pointer '{}'; use '*mut {}'",
+                                raw_receiver.render(),
+                                inner.render()
+                            ),
+                        });
+                    }
+                    (**inner).clone()
+                }
+                other => other.clone(),
+            };
             if let BlazeType::Custom(class) = &receiver {
                 match env.member_of(class, property) {
                     // Writing to a property needs a `@x.setter`. Without one the
@@ -1272,9 +1705,27 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
             }
         }
         StatementNode::SetIndex { target, index, value } => {
-            infer(target, env, out);
+            let target_ty = infer(target, env, out);
             infer(index, env, out);
             infer(value, env, out);
+            if let BlazeType::Ptr { mutable, inner } = &target_ty {
+                if !env.in_unsafe {
+                    out.push(Warning {
+                        span: None,
+                        message: "writing through a raw pointer requires an 'unsafe { ... }' block".to_string(),
+                    });
+                }
+                if !*mutable {
+                    out.push(Warning {
+                        span: None,
+                        message: format!(
+                            "cannot write through immutable pointer '{}'; use '*mut {}'",
+                            target_ty.render(),
+                            inner.render()
+                        ),
+                    });
+                }
+            }
         }
         StatementNode::SetSlice { target, value, .. } => {
             infer(target, env, out);
@@ -1520,10 +1971,77 @@ fn always_exits(body: &[Statement]) -> bool {
     }
 }
 
+/// Bind pattern variables into `env`, preserving concrete types when matching
+/// against known `Enum` variants or scalar subjects.
+fn bind_pattern_types(
+    pattern: &Pattern,
+    subject_ty: &BlazeType,
+    env: &mut Env,
+    out: &mut Vec<Warning>,
+) {
+    match pattern {
+        Pattern::Wildcard | Pattern::Literal(_) => {}
+        Pattern::Capture(name) => env.set(name, subject_ty.clone()),
+        Pattern::As(inner, name) => {
+            bind_pattern_types(inner, subject_ty, env, out);
+            env.set(name, subject_ty.clone());
+        }
+        Pattern::Enum { enum_name, variant, args } => {
+            let payload_tys = if let Some(variants) = env.enums.get(enum_name) {
+                match variants.iter().find(|(v, _)| v == variant) {
+                    Some((_, tys)) => {
+                        if args.len() != tys.len() {
+                            out.push(Warning {
+                                span: None,
+                                message: format!(
+                                    "'{}.{}' expects {} pattern field(s) but {} given",
+                                    enum_name,
+                                    variant,
+                                    tys.len(),
+                                    args.len()
+                                ),
+                            });
+                        }
+                        Some(tys.clone())
+                    }
+                    None => {
+                        out.push(Warning {
+                            span: None,
+                            message: format!("'{}' has no variant '{}'", enum_name, variant),
+                        });
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            for (i, arg_pat) in args.iter().enumerate() {
+                let ty = payload_tys
+                    .as_ref()
+                    .and_then(|ts| ts.get(i).cloned())
+                    .unwrap_or(BlazeType::Any);
+                bind_pattern_types(arg_pat, &ty, env, out);
+            }
+        }
+        Pattern::Or(alternatives) => {
+            if let Some(first) = alternatives.first() {
+                bind_pattern_types(first, subject_ty, env, out);
+            }
+        }
+        other => {
+            for name in crate::resolver::pattern_bindings(other) {
+                env.set(&name, BlazeType::Any);
+            }
+        }
+    }
+}
+
 /// The element type a `for` loop draws from a sequence.
 fn element_of(seq: &BlazeType) -> BlazeType {
     match seq {
-        BlazeType::List(t) | BlazeType::Set(t) => (**t).clone(),
+        BlazeType::List(t) | BlazeType::Set(t) | BlazeType::Slice(t) | BlazeType::Array(t, _) => {
+            (**t).clone()
+        }
         BlazeType::Str => BlazeType::Str,
         // Bytes iterate as integers, not as one-byte slices.
         BlazeType::Bytes => BlazeType::Int,
@@ -1649,6 +2167,15 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                 }
                 _ => infer(right, env, out),
             };
+            if matches!(operator, Operator::Add | Operator::Sub)
+                && (matches!(l, T::Ptr { .. }) || matches!(r, T::Ptr { .. }))
+                && !env.in_unsafe
+            {
+                out.push(Warning {
+                    span: None,
+                    message: "raw pointer arithmetic requires an 'unsafe { ... }' block".to_string(),
+                });
+            }
             binary_result(operator, &l, &r, out)
         }
 
@@ -1659,12 +2186,24 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             // index -- so `xs[n / 2]`, which used to work, is always a mistake.
             // (A dict may be keyed by a float, so only a known sequence counts.)
             if is_true_division(index)
-                && matches!(container, T::List(_) | T::Str | T::Tuple(_) | T::Bytes)
+                && matches!(
+                    container,
+                    T::List(_) | T::Str | T::Tuple(_) | T::Bytes | T::Array(_, _) | T::Slice(_)
+                )
             {
                 out.push(Warning { span: None, message: TRUE_DIVISION_INDEX.to_string() });
             }
             match &container {
-                T::List(t) | T::Set(t) => (**t).clone(),
+                T::List(t) | T::Set(t) | T::Array(t, _) | T::Slice(t) => (**t).clone(),
+                T::Ptr { inner, .. } => {
+                    if !env.in_unsafe {
+                        out.push(Warning {
+                            span: None,
+                            message: "raw pointer dereference/indexing requires an 'unsafe { ... }' block".to_string(),
+                        });
+                    }
+                    (**inner).clone()
+                }
                 T::Dict(_, v) => (**v).clone(),
                 T::Str => T::Str,
                 _ => T::Any,
@@ -1682,6 +2221,7 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             }
             match container {
                 T::Str => T::Str,
+                T::Array(inner, _) | T::Slice(inner) => T::Slice(inner),
                 other => other,
             }
         }
@@ -1738,9 +2278,171 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             // guessing here would report correct programs.
             let spreads = arguments.iter().any(|a| matches!(a, Expr::Spread { .. }));
 
-            // A class is callable: `Rect(3, 4)` builds one, exactly as
+            // A class or struct is callable: `Rect(3, 4)` builds one, exactly as
             // `new Rect(3, 4)` does. Its `init` is what the arguments have to fit.
             if let Expr::Variable(name) = &**callee {
+                match name.as_str() {
+                    "asm" => {
+                        if !env.in_unsafe {
+                            out.push(Warning {
+                                span: None,
+                                message: "inline asm() requires an 'unsafe { ... }' block".to_string(),
+                            });
+                        }
+                        if arguments.len() != 1 || !keywords.is_empty() || spreads {
+                            out.push(Warning {
+                                span: None,
+                                message: "asm() takes exactly 1 string literal argument".to_string(),
+                            });
+                        } else if !matches!(&arguments[0], Expr::String(_)) {
+                            out.push(Warning {
+                                span: None,
+                                message: "asm() requires a string literal argument".to_string(),
+                            });
+                        }
+                        return T::Nil;
+                    }
+                    "c_import" | "link" => {
+                        if arguments.len() != 1 || !keywords.is_empty() || spreads {
+                            out.push(Warning {
+                                span: None,
+                                message: format!("{}() takes exactly 1 string literal argument", name),
+                            });
+                        } else if !matches!(&arguments[0], Expr::String(_)) {
+                            out.push(Warning {
+                                span: None,
+                                message: format!("{}() requires a string literal argument", name),
+                            });
+                        }
+                        return T::Nil;
+                    }
+                    "volatile_read" => {
+                        if !env.in_unsafe {
+                            out.push(Warning {
+                                span: None,
+                                message: "volatile_read() requires an 'unsafe { ... }' block".to_string(),
+                            });
+                        }
+                        if args.len() != 1 || !keywords.is_empty() || spreads {
+                            out.push(Warning {
+                                span: None,
+                                message: format!(
+                                    "volatile_read() takes 1 argument but {} given",
+                                    args.len()
+                                ),
+                            });
+                            return T::Any;
+                        }
+                        return match &args[0] {
+                            T::Ptr { inner, .. } => (**inner).clone(),
+                            T::Usize => T::Usize,
+                            T::Int => T::Int,
+                            T::Any => T::Any,
+                            other => {
+                                out.push(Warning {
+                                    span: None,
+                                    message: format!(
+                                        "volatile_read() expects a pointer or integer address, got {}",
+                                        other.render()
+                                    ),
+                                });
+                                T::Any
+                            }
+                        };
+                    }
+                    "volatile_write" => {
+                        if !env.in_unsafe {
+                            out.push(Warning {
+                                span: None,
+                                message: "volatile_write() requires an 'unsafe { ... }' block".to_string(),
+                            });
+                        }
+                        if args.len() != 2 || !keywords.is_empty() || spreads {
+                            out.push(Warning {
+                                span: None,
+                                message: format!(
+                                    "volatile_write() takes 2 arguments but {} given",
+                                    args.len()
+                                ),
+                            });
+                            return T::Nil;
+                        }
+                        match &args[0] {
+                            T::Ptr { inner, .. } => {
+                                if !args[1].consistent_with(inner) {
+                                    out.push(Warning {
+                                        span: None,
+                                        message: format!(
+                                            "volatile_write(): value is {} but {} expected",
+                                            args[1].render(),
+                                            inner.render()
+                                        ),
+                                    });
+                                }
+                            }
+                            T::Usize | T::Int | T::Any => {}
+                            other => {
+                                out.push(Warning {
+                                    span: None,
+                                    message: format!(
+                                        "volatile_write() expects a pointer or integer address, got {}",
+                                        other.render()
+                                    ),
+                                });
+                            }
+                        }
+                        return T::Nil;
+                    }
+                    "outb" => {
+                        if !env.in_unsafe {
+                            out.push(Warning {
+                                span: None,
+                                message: "outb() requires an 'unsafe { ... }' block".to_string(),
+                            });
+                        }
+                        if args.len() != 2 || !keywords.is_empty() || spreads {
+                            out.push(Warning {
+                                span: None,
+                                message: format!("outb() takes 2 arguments but {} given", args.len()),
+                            });
+                        } else {
+                            if !args[0].consistent_with(&T::U16) {
+                                out.push(Warning {
+                                    span: None,
+                                    message: format!("outb(): port is {} but u16 expected", args[0].render()),
+                                });
+                            }
+                            if !args[1].consistent_with(&T::U8) {
+                                out.push(Warning {
+                                    span: None,
+                                    message: format!("outb(): value is {} but u8 expected", args[1].render()),
+                                });
+                            }
+                        }
+                        return T::Nil;
+                    }
+                    "inb" => {
+                        if !env.in_unsafe {
+                            out.push(Warning {
+                                span: None,
+                                message: "inb() requires an 'unsafe { ... }' block".to_string(),
+                            });
+                        }
+                        if args.len() != 1 || !keywords.is_empty() || spreads {
+                            out.push(Warning {
+                                span: None,
+                                message: format!("inb() takes 1 argument but {} given", args.len()),
+                            });
+                        } else if !args[0].consistent_with(&T::U16) {
+                            out.push(Warning {
+                                span: None,
+                                message: format!("inb(): port is {} but u16 expected", args[0].render()),
+                            });
+                        }
+                        return T::U8;
+                    }
+                    _ => {}
+                }
                 if env.classes.contains_key(name) {
                     check_construction(name, &args, keywords.is_empty() && !spreads, env, out);
                     return T::Custom(name.clone());
@@ -1752,17 +2454,30 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                     Expr::Variable(n) => (n.clone(), None),
                     // `obj.m(...)`: the arity comes from the class, and `self`
                     // is already discounted.
-                    Expr::PropertyAccess { obj, property } => {
-                        let receiver = infer(obj, env, &mut Vec::new());
-                        let arity = match &receiver {
-                            T::Custom(class) => match env.member_of(class, property) {
-                                Some(Member::Method(_, arity)) => Some(arity),
+                    Expr::PropertyAccess { obj, property } => match &**obj {
+                        Expr::Variable(ename)
+                            if !env.vars.contains_key(ename) && env.enums.contains_key(ename) =>
+                        {
+                            (
+                                format!("{ename}.{property}"),
+                                Some((params.len(), Some(params.len()))),
+                            )
+                        }
+                        _ => {
+                            let receiver = match infer(obj, env, &mut Vec::new()) {
+                                T::Ptr { inner, .. } => *inner,
+                                other => other,
+                            };
+                            let arity = match &receiver {
+                                T::Custom(class) => match env.member_of(class, property) {
+                                    Some(Member::Method(_, arity)) => Some(arity),
+                                    _ => None,
+                                },
                                 _ => None,
-                            },
-                            _ => None,
-                        };
-                        (property.clone(), arity)
-                    }
+                            };
+                            (property.clone(), arity)
+                        }
+                    },
                     _ => ("call".to_string(), None),
                 };
                 // Only flag arity when there are no keywords and no vararg
@@ -1789,8 +2504,16 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                         ),
                     });
                 } else if !spreads {
+                    let is_extern = env.externs.contains(&name);
                     for (i, (actual, expected)) in args.iter().zip(params).enumerate() {
-                        if !actual.consistent_with(expected) {
+                        let c_str_ok = is_extern
+                            && matches!(actual, T::Str)
+                            && matches!(
+                                expected,
+                                T::Ptr { mutable: false, inner }
+                                    if matches!(**inner, T::U8 | T::I8)
+                            );
+                        if !c_str_ok && !actual.consistent_with(expected) {
                             out.push(Warning {
                                 span: None,
                                 message: format!(
@@ -1823,7 +2546,39 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         }
 
         Expr::PropertyAccess { obj, property } => {
-            let receiver = infer(obj, env, out);
+            if let Expr::Variable(ename) = &**obj {
+                if !env.vars.contains_key(ename) {
+                    if let Some(variants) = env.enums.get(ename) {
+                        return match variants.iter().find(|(v, _)| v == property) {
+                            Some((_, payload)) if payload.is_empty() => T::Custom(ename.clone()),
+                            Some((_, payload)) => T::Func(
+                                payload.clone(),
+                                Box::new(T::Custom(ename.clone())),
+                            ),
+                            None => {
+                                out.push(Warning {
+                                    span: None,
+                                    message: format!("'{}' has no variant '{}'", ename, property),
+                                });
+                                T::Any
+                            }
+                        };
+                    }
+                }
+            }
+            let raw_receiver = infer(obj, env, out);
+            let receiver = match &raw_receiver {
+                T::Ptr { inner, .. } => {
+                    if !env.in_unsafe {
+                        out.push(Warning {
+                            span: None,
+                            message: "reading through a raw pointer requires an 'unsafe { ... }' block".to_string(),
+                        });
+                    }
+                    (**inner).clone()
+                }
+                other => other.clone(),
+            };
             let T::Custom(class) = &receiver else {
                 // A dict, a module, or something not inferred: no shape to check
                 // the name against.
@@ -1851,6 +2606,39 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
             }
         }
         Expr::Super => T::Any,
+        Expr::AddressOf { mutable, target } => {
+            let inner = infer(target, env, out);
+            T::Ptr {
+                mutable: *mutable,
+                inner: Box::new(inner),
+            }
+        }
+        Expr::Cast { value, ty } => {
+            let src = infer(value, env, out);
+            let allowed = matches!((&src, ty), (T::Any, _) | (_, T::Any))
+                || ((src.is_numeric() || matches!(src, T::Bool))
+                    && (ty.is_numeric() || matches!(ty, T::Bool)))
+                || ((src.is_int() || matches!(src, T::Ptr { .. }))
+                    && (ty.is_int() || matches!(ty, T::Ptr { .. })))
+                || src == *ty;
+            if !allowed {
+                out.push(Warning {
+                    span: None,
+                    message: format!("cannot cast {} to {}", src.render(), ty.render()),
+                });
+            }
+            if matches!(
+                (&src, ty),
+                (T::Ptr { mutable: false, .. }, T::Ptr { mutable: true, .. })
+            ) && !env.in_unsafe
+            {
+                out.push(Warning {
+                    span: None,
+                    message: "casting '*T' to '*mut T' requires an 'unsafe { ... }' block".to_string(),
+                });
+            }
+            ty.clone()
+        }
     }
 }
 
@@ -2059,7 +2847,7 @@ fn binary_result(
         // of a mistake.
         // `Bool` counts: a bool is the integer 0 or 1 throughout the language,
         // so `true + 1` is 2 rather than a mistake.
-        let ok = |t: &BlazeType| matches!(t, T::Int | T::Float | T::Bool | T::Any | T::Custom(_));
+        let ok = |t: &BlazeType| t.is_numeric() || matches!(t, T::Bool | T::Any | T::Custom(_));
         if !ok(l) || !ok(r) {
             out.push(Warning {
                 span: None,
@@ -2075,6 +2863,9 @@ fn binary_result(
         match (l, r) {
             (T::Any, _) | (_, T::Any) => T::Any,
             (T::Float, _) | (_, T::Float) => T::Float,
+            (T::F64, _) | (_, T::F64) => T::F64,
+            (T::F32, _) | (_, T::F32) => T::F32,
+            (a, b) if a == b && a.is_int() => a.clone(),
             _ => T::Int,
         }
     };
@@ -2091,6 +2882,8 @@ fn binary_result(
             (T::Tuple(a), T::Tuple(b)) => {
                 T::Tuple(a.iter().chain(b).cloned().collect())
             }
+            (T::Ptr { .. }, r) if r.is_int() => l.clone(),
+            (l_ty, T::Ptr { .. }) if l_ty.is_int() => r.clone(),
             (T::Any, _) | (_, T::Any) => T::Any,
             (T::Custom(_), _) | (_, T::Custom(_)) => T::Any,
             (T::Str, other) | (other, T::Str) => {
@@ -2116,12 +2909,13 @@ fn binary_result(
         },
         // `"%s" % x`: printf-style formatting, always a string.
         Mod if matches!(l, T::Str) => T::Str,
+        Sub if matches!(l, T::Ptr { .. }) && r.is_int() => l.clone(),
         Sub | Mul | FloorDiv | Mod | Pow => numeric(out),
         // `|`, `&`, and `^` are the set algebra when either side is a set. The
         // shifts are integer-only whatever the operands.
         BitAnd | BitOr | BitXor if is_setwise(l, r) => set_result(l, r),
         BitAnd | BitOr | BitXor | Shl | Shr => {
-            let ok = |t: &BlazeType| matches!(t, T::Int | T::Any);
+            let ok = |t: &BlazeType| t.is_int() || matches!(t, T::Any);
             if !ok(l) || !ok(r) {
                 out.push(Warning {
                     span: None,
@@ -2723,5 +3517,520 @@ if len(\"x\") > 0 { b: int = a }
         // Three members are written out rather than abbreviated.
         let wide = BlazeType::union(vec![BlazeType::Int, BlazeType::Str, BlazeType::Nil]);
         assert_eq!(wide.render(), "int | str | nil");
+    }
+
+    #[test]
+    fn fixed_width_pointers_slices_and_arrays_render_and_check_consistency() {
+        assert!(BlazeType::Int.consistent_with(&BlazeType::U8));
+        assert!(BlazeType::Int.consistent_with(&BlazeType::Usize));
+        assert!(!BlazeType::U8.consistent_with(&BlazeType::I32));
+        assert!(BlazeType::Float.consistent_with(&BlazeType::F32));
+
+        let mut_ptr = BlazeType::Ptr { mutable: true, inner: Box::new(BlazeType::U8) };
+        let const_ptr = BlazeType::Ptr { mutable: false, inner: Box::new(BlazeType::U8) };
+        assert!(mut_ptr.consistent_with(&const_ptr));
+        assert!(!const_ptr.consistent_with(&mut_ptr));
+        assert_eq!(mut_ptr.render(), "*mut u8");
+        assert_eq!(const_ptr.render(), "*u8");
+
+        let arr = BlazeType::Array(Box::new(BlazeType::U8), 16);
+        assert_eq!(arr.render(), "[u8; 16]");
+        let sl = BlazeType::Slice(Box::new(BlazeType::U8));
+        assert_eq!(sl.render(), "slice[u8]");
+    }
+
+    #[test]
+    fn strict_and_freestanding_modes_enforce_concrete_and_no_heap_types() {
+        let mut p = Program {
+            classes: vec![],
+            structs: vec![],
+            enums: vec![],
+            globals: vec![],
+            externs: vec![],
+            functions: vec![FunctionDef {
+                name: "blink".into(),
+                decorators: vec![],
+                params: vec![crate::ast::Param { name: "pin".into(), ty: BlazeType::U8, default: None }],
+                kwonly: 0,
+                vararg: None,
+                kwarg: None,
+                return_type: Some(BlazeType::Nil),
+                body: vec![],
+                is_async: false,
+                span: 0..10,
+            }],
+            statements: vec![],
+        };
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_ok());
+
+        p.functions[0].params.push(crate::ast::Param {
+            name: "buf".into(),
+            ty: BlazeType::List(Box::new(BlazeType::U8)),
+            default: None,
+        });
+        assert!(check_program_with_mode(&p, CheckMode::Strict).is_ok());
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_err());
+
+        p.functions[0].params[1].ty = BlazeType::Any;
+        assert!(check_program_with_mode(&p, CheckMode::Strict).is_err());
+    }
+
+    #[test]
+    fn structs_enums_and_unsafe_checked_in_strict_and_freestanding_modes() {
+        let p = Program {
+            classes: vec![],
+            structs: vec![crate::ast::StructDef {
+                name: "Point".into(),
+                fields: vec![
+                    ("x".into(), BlazeType::F64),
+                    ("y".into(), BlazeType::F64),
+                ],
+                methods: vec![],
+                is_packed: true,
+                align: None,
+                span: 0..10,
+            }],
+            enums: vec![crate::ast::EnumDef {
+                name: "Color".into(),
+                variants: vec![
+                    ("Red".into(), vec![]),
+                    ("Rgb".into(), vec![BlazeType::U8, BlazeType::U8, BlazeType::U8]),
+                ],
+                span: 10..20,
+            }],
+            globals: vec![],
+            externs: vec![],
+            functions: vec![FunctionDef {
+                name: "use_types".into(),
+                decorators: vec![],
+                params: vec![
+                    crate::ast::Param {
+                        name: "pt".into(),
+                        ty: BlazeType::Custom("Point".into()),
+                        default: None,
+                    },
+                    crate::ast::Param {
+                        name: "c".into(),
+                        ty: BlazeType::Custom("Color".into()),
+                        default: None,
+                    },
+                ],
+                kwonly: 0,
+                vararg: None,
+                kwarg: None,
+                return_type: Some(BlazeType::Custom("Point".into())),
+                body: vec![crate::ast::Statement {
+                    node: StatementNode::Unsafe {
+                        body: vec![crate::ast::Statement {
+                            node: StatementNode::Return(Some(crate::ast::Expr::Variable("pt".into()))),
+                            span: 30..40,
+                        }],
+                    },
+                    span: 25..45,
+                }],
+                is_async: false,
+                span: 20..50,
+            }],
+            statements: vec![],
+        };
+
+        // Struct and enum types are known (not erased to Any) and valid in Freestanding.
+        let erased = erase_unknown_types(&p);
+        assert_eq!(erased.functions[0].params[0].ty, BlazeType::Custom("Point".into()));
+        assert_eq!(erased.functions[0].params[1].ty, BlazeType::Custom("Color".into()));
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_ok());
+
+        // Hosted heap field in a struct is rejected in Freestanding.
+        let mut bad = p.clone();
+        bad.structs[0].fields.push(("label".into(), BlazeType::Str));
+        assert!(check_program_with_mode(&bad, CheckMode::Strict).is_ok());
+        assert!(check_program_with_mode(&bad, CheckMode::Freestanding).is_err());
+
+        // Dynamic Any in enum variant payload is rejected in Strict.
+        let mut bad_enum = p;
+        bad_enum.enums[0].variants.push(("Other".into(), vec![BlazeType::Any]));
+        assert!(check_program_with_mode(&bad_enum, CheckMode::Strict).is_err());
+    }
+
+    #[test]
+    fn struct_construction_and_field_access_typechecked_in_freestanding() {
+        let mut p = Program {
+            classes: vec![],
+            structs: vec![crate::ast::StructDef {
+                name: "Vec2".into(),
+                fields: vec![
+                    ("x".into(), BlazeType::U32),
+                    ("y".into(), BlazeType::U32),
+                ],
+                methods: vec![],
+                is_packed: false,
+                align: None,
+                span: 0..10,
+            }],
+            enums: vec![],
+            globals: vec![],
+            externs: vec![],
+            functions: vec![FunctionDef {
+                name: "sum_x".into(),
+                decorators: vec![],
+                params: vec![],
+                kwonly: 0,
+                vararg: None,
+                kwarg: None,
+                return_type: Some(BlazeType::U32),
+                body: vec![
+                    crate::ast::Statement {
+                        node: StatementNode::Assignment {
+                            names: vec!["v".into()],
+                            types: vec![Some(BlazeType::Custom("Vec2".into()))],
+                            values: vec![crate::ast::Expr::Call {
+                                callee: Box::new(crate::ast::Expr::Variable("Vec2".into())),
+                                arguments: vec![
+                                    crate::ast::Expr::Int(3),
+                                    crate::ast::Expr::Int(4),
+                                ],
+                                keywords: vec![],
+                            }],
+                            star: None,
+                        },
+                        span: 15..25,
+                    },
+                    crate::ast::Statement {
+                        node: StatementNode::Return(Some(crate::ast::Expr::PropertyAccess {
+                            obj: Box::new(crate::ast::Expr::Variable("v".into())),
+                            property: "x".into(),
+                        })),
+                        span: 26..35,
+                    },
+                ],
+                is_async: false,
+                span: 10..40,
+            }],
+            statements: vec![],
+        };
+
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_ok());
+
+        // Wrong field name fails in Freestanding/Strict.
+        let mut bad_field = p.clone();
+        bad_field.functions[0].body[1].node = StatementNode::Return(Some(crate::ast::Expr::PropertyAccess {
+            obj: Box::new(crate::ast::Expr::Variable("v".into())),
+            property: "z".into(),
+        }));
+        assert!(check_program_with_mode(&bad_field, CheckMode::Freestanding).is_err());
+
+        // Wrong constructor argument type fails in Freestanding/Strict.
+        p.functions[0].body[0].node = StatementNode::Assignment {
+            names: vec!["v".into()],
+            types: vec![Some(BlazeType::Custom("Vec2".into()))],
+            values: vec![crate::ast::Expr::Call {
+                callee: Box::new(crate::ast::Expr::Variable("Vec2".into())),
+                arguments: vec![
+                    crate::ast::Expr::Bool(true),
+                    crate::ast::Expr::Int(4),
+                ],
+                keywords: vec![],
+            }],
+            star: None,
+        };
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_err());
+    }
+
+    #[test]
+    fn bare_metal_intrinsics_typechecked_in_freestanding() {
+        let ptr_ty = BlazeType::Ptr {
+            mutable: true,
+            inner: Box::new(BlazeType::U32),
+        };
+        let mut p = Program {
+            classes: vec![],
+            structs: vec![],
+            enums: vec![],
+            globals: vec![],
+            externs: vec![],
+            functions: vec![FunctionDef {
+                name: "mmio".into(),
+                decorators: vec![],
+                params: vec![
+                    crate::ast::Param {
+                        name: "reg".into(),
+                        ty: ptr_ty.clone(),
+                        default: None,
+                    },
+                    crate::ast::Param {
+                        name: "addr".into(),
+                        ty: BlazeType::Usize,
+                        default: None,
+                    },
+                ],
+                kwonly: 0,
+                vararg: None,
+                kwarg: None,
+                return_type: Some(BlazeType::U32),
+                body: vec![crate::ast::Statement {
+                    node: StatementNode::Unsafe {
+                        body: vec![
+                            crate::ast::Statement {
+                                node: StatementNode::ExprStatement(crate::ast::Expr::Call {
+                                    callee: Box::new(crate::ast::Expr::Variable("asm".into())),
+                                    arguments: vec![crate::ast::Expr::String("nop".into())],
+                                    keywords: vec![],
+                                }),
+                                span: 10..20,
+                            },
+                            crate::ast::Statement {
+                                node: StatementNode::ExprStatement(crate::ast::Expr::Call {
+                                    callee: Box::new(crate::ast::Expr::Variable("volatile_write".into())),
+                                    arguments: vec![
+                                        crate::ast::Expr::Variable("reg".into()),
+                                        crate::ast::Expr::Int(1),
+                                    ],
+                                    keywords: vec![],
+                                }),
+                                span: 20..30,
+                            },
+                            crate::ast::Statement {
+                                node: StatementNode::Assignment {
+                                    names: vec!["raw".into()],
+                                    types: vec![Some(BlazeType::Usize)],
+                                    values: vec![crate::ast::Expr::Call {
+                                        callee: Box::new(crate::ast::Expr::Variable("volatile_read".into())),
+                                        arguments: vec![crate::ast::Expr::Variable("addr".into())],
+                                        keywords: vec![],
+                                    }],
+                                    star: None,
+                                },
+                                span: 30..40,
+                            },
+                            crate::ast::Statement {
+                                node: StatementNode::Return(Some(crate::ast::Expr::Call {
+                                    callee: Box::new(crate::ast::Expr::Variable("volatile_read".into())),
+                                    arguments: vec![crate::ast::Expr::Variable("reg".into())],
+                                    keywords: vec![],
+                                })),
+                                span: 40..50,
+                            },
+                        ],
+                    },
+                    span: 5..52,
+                }],
+                is_async: false,
+                span: 0..55,
+            }],
+            statements: vec![],
+        };
+
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_ok());
+
+        // Calling asm() outside `unsafe { ... }` is rejected in Strict/Freestanding.
+        let mut outside_unsafe = p.clone();
+        outside_unsafe.functions[0].body = vec![crate::ast::Statement {
+            node: StatementNode::ExprStatement(crate::ast::Expr::Call {
+                callee: Box::new(crate::ast::Expr::Variable("asm".into())),
+                arguments: vec![crate::ast::Expr::String("nop".into())],
+                keywords: vec![],
+            }),
+            span: 10..20,
+        }];
+        assert!(check_program_with_mode(&outside_unsafe, CheckMode::Freestanding).is_err());
+
+        // Non-literal asm argument is rejected.
+        let mut bad_asm = p.clone();
+        bad_asm.functions[0].body = vec![crate::ast::Statement {
+            node: StatementNode::Unsafe {
+                body: vec![crate::ast::Statement {
+                    node: StatementNode::ExprStatement(crate::ast::Expr::Call {
+                        callee: Box::new(crate::ast::Expr::Variable("asm".into())),
+                        arguments: vec![crate::ast::Expr::Variable("addr".into())],
+                        keywords: vec![],
+                    }),
+                    span: 10..20,
+                }],
+            },
+            span: 5..25,
+        }];
+        assert!(check_program_with_mode(&bad_asm, CheckMode::Freestanding).is_err());
+
+        // Wrong value type in volatile_write is rejected.
+        p.functions[0].body = vec![crate::ast::Statement {
+            node: StatementNode::Unsafe {
+                body: vec![crate::ast::Statement {
+                    node: StatementNode::ExprStatement(crate::ast::Expr::Call {
+                        callee: Box::new(crate::ast::Expr::Variable("volatile_write".into())),
+                        arguments: vec![
+                            crate::ast::Expr::Variable("reg".into()),
+                            crate::ast::Expr::Bool(false),
+                        ],
+                        keywords: vec![],
+                    }),
+                    span: 20..30,
+                }],
+            },
+            span: 5..35,
+        }];
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_err());
+    }
+
+    #[test]
+    fn c_import_and_wasm_intrinsics_typechecked_in_freestanding() {
+        let mut p = Program {
+            classes: vec![],
+            structs: vec![],
+            enums: vec![],
+            globals: vec![],
+            externs: vec![],
+            functions: vec![FunctionDef {
+                name: "exported_fn".into(),
+                decorators: vec![
+                    crate::ast::Expr::Call {
+                        callee: Box::new(crate::ast::Expr::Variable("wasm_export".into())),
+                        arguments: vec![crate::ast::Expr::String("exported_fn".into())],
+                        keywords: vec![],
+                    },
+                    crate::ast::Expr::Call {
+                        callee: Box::new(crate::ast::Expr::Variable("wasm_import".into())),
+                        arguments: vec![
+                            crate::ast::Expr::String("env".into()),
+                            crate::ast::Expr::String("log".into()),
+                        ],
+                        keywords: vec![],
+                    },
+                ],
+                params: vec![crate::ast::Param {
+                    name: "x".into(),
+                    ty: BlazeType::I32,
+                    default: None,
+                }],
+                kwonly: 0,
+                vararg: None,
+                kwarg: None,
+                return_type: Some(BlazeType::Nil),
+                body: vec![crate::ast::Statement {
+                    node: StatementNode::ExprStatement(crate::ast::Expr::Call {
+                        callee: Box::new(crate::ast::Expr::Variable("c_import".into())),
+                        arguments: vec![crate::ast::Expr::String("stdint.h".into())],
+                        keywords: vec![],
+                    }),
+                    span: 5..20,
+                }],
+                is_async: false,
+                span: 0..25,
+            }],
+            statements: vec![],
+        };
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_ok());
+
+        // Non-literal c_import argument is rejected.
+        p.functions[0].body[0].node = StatementNode::ExprStatement(crate::ast::Expr::Call {
+            callee: Box::new(crate::ast::Expr::Variable("c_import".into())),
+            arguments: vec![crate::ast::Expr::Variable("x".into())],
+            keywords: vec![],
+        });
+        assert!(check_program_with_mode(&p, CheckMode::Freestanding).is_err());
+    }
+
+    #[test]
+    fn unsafe_enforcement_slice_align_and_enum_match_in_freestanding() {
+        let ok_src = r#"
+@packed
+@align(16)
+struct Packet {
+    kind: u8
+    len: u16
+    def total(self: *Packet) -> u16 {
+        unsafe {
+            return self.len
+        }
+    }
+}
+
+enum Event {
+    Empty,
+    Data(u8, u16),
+}
+
+def handle(p: *mut Packet, buf: []u8, ev: Event) -> u16 {
+    sum: u16 = 0
+    arr: [u8; 2] = [1, 2]
+    for b in arr {
+        sum += b
+    }
+    for b in buf {
+        sum += b
+    }
+    match ev {
+        case Event.Empty {
+            sum += 0
+        }
+        case Event.Data(a, b) {
+            sum += a + b
+        }
+    }
+    unsafe {
+        p.len = sum
+        return p.total()
+    }
+}
+"#;
+        let prog = crate::parse_program(ok_src, "test.bl").expect("parse ok");
+        assert!(
+            check_program_with_mode(&prog, CheckMode::Freestanding).is_ok(),
+            "{:?}",
+            check_program_with_mode(&prog, CheckMode::Freestanding).err()
+        );
+
+        // Raw pointer deref outside `unsafe` is rejected.
+        let bad_ptr_deref = r#"
+def read_byte(p: *u8) -> u8 {
+    return p[0]
+}
+"#;
+        let prog_bad = crate::parse_program(bad_ptr_deref, "bad1.bl").expect("parse");
+        assert!(check_program_with_mode(&prog_bad, CheckMode::Freestanding).is_err());
+
+        // Writing through immutable `*u8` even inside `unsafe` is rejected.
+        let bad_immut_write = r#"
+def write_byte(p: *u8) -> nil {
+    unsafe {
+        p[0] = 1
+    }
+}
+"#;
+        let prog_immut = crate::parse_program(bad_immut_write, "bad2.bl").expect("parse");
+        assert!(check_program_with_mode(&prog_immut, CheckMode::Freestanding).is_err());
+    }
+
+    #[test]
+    fn address_of_casts_and_static_const_globals_typecheck() {
+        let src = r#"
+const VGA_ADDR: usize = 753664
+static mut TICKS: u64 = 0
+
+def bump(x: u32) -> u32 {
+    p: *mut u32 = &mut x
+    vga: *mut u16 = VGA_ADDR as *mut u16
+    unsafe {
+        p[0] = p[0] + 1
+        volatile_write(vga, 65 as u16)
+        TICKS += 1
+        return p[0]
+    }
+}
+"#;
+        let prog = crate::parse_program(src, "globals.bl").expect("parse");
+        assert!(
+            check_program_with_mode(&prog, CheckMode::Freestanding).is_ok(),
+            "{:?}",
+            check_program_with_mode(&prog, CheckMode::Freestanding).err()
+        );
+
+        let bad_const_write = r#"
+const LIMIT: u32 = 10
+def f() -> nil {
+    LIMIT = 20
+}
+"#;
+        let prog_bad = crate::parse_program(bad_const_write, "bad_const.bl").expect("parse");
+        assert!(check_program_with_mode(&prog_bad, CheckMode::Freestanding).is_err());
     }
 }

@@ -90,7 +90,7 @@ pub fn embedded_source(name: &str) -> Option<&'static str> {
 /// that check the two lists have not drifted apart.
 pub const NATIVE_MODULES: &[&str] = &[
     "sys", "math", "time", "random", "fs", "json", "net", "thread", "crypto", "sqlite", "ffi",
-    "process", "aio", "regex", "tkinter", "lang", "struct",
+    "process", "aio", "regex", "tkinter", "lang", "struct", "web",
 ];
 
 /// The error for an `import` that resolved to nothing.
@@ -211,6 +211,8 @@ pub fn load_module(name: &str) -> Option<Value> {
         "lang" => Some(crate::lang::load()),
         // Binary pack/unpack matching CPython struct format specifications.
         "struct" => Some(crate::struct_mod::load()),
+        // Browser bindings (DOM, events, fetch, WebSocket, Canvas) — simulated in VM, native imports on wasm32.
+        "web" => Some(load_web()),
         _ => None,
     }
 }
@@ -2448,9 +2450,21 @@ fn load_thread() -> Value {
             };
 
             // Read here, in the spawning thread: the new thread starts with an
-            // isolate of its own, which knows no source until it is told.
-            let source: Option<(String, String)> = crate::instructions::with_isolate(|isolate| {
-                isolate.main_source.borrow().as_ref().map(|(code, file)| (code.to_string(), file.to_string()))
+            // isolate of its own, which knows no source until it is told, and
+            // inherits the spawning isolate's capabilities and resource limits.
+            let (source, parent_limits, parent_caps) = crate::instructions::with_isolate(|isolate| {
+                let source = isolate
+                    .main_source
+                    .borrow()
+                    .as_ref()
+                    .map(|(code, file)| (code.to_string(), file.to_string()));
+                let limits = isolate.sandbox.limits.get();
+                let caps: Vec<crate::sandbox::Capability> = crate::sandbox::Capability::ALL
+                    .iter()
+                    .copied()
+                    .filter(|&c| isolate.sandbox.allows(c))
+                    .collect();
+                (source, limits, caps)
             });
             let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK_BYTES)
@@ -2470,6 +2484,9 @@ fn load_thread() -> Value {
                         Ok(ast_tree) => {
                             let bytecode = crate::compiler::compile_to_bytecode(ast_tree, 0);
                             let mut thread_vm = crate::vm::VM::new(&bytecode);
+                            thread_vm.isolate.sandbox.set_granted(&parent_caps);
+                            thread_vm.isolate.sandbox.limits.set(parent_limits);
+                            thread_vm.isolate.sandbox.begin_run();
                             // Skip the module's top-level statements: re-running
                             // them would repeat every side effect the program has
                             // already had, once per thread.
@@ -3154,6 +3171,96 @@ fn load_ffi() -> Value {
         crate::ffi::call_ffi(lib_id, &func_name, arg_types, &ret_type, ffi_args)
     }));
 
+    dict.insert("alloc".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(size)) = args.first() else {
+            return Err("ffi.alloc expects (size: int)".to_string());
+        };
+        let sz = usize::try_from(*size).map_err(|_| format!("ffi.alloc invalid size {size}"))?;
+        let ptr = crate::ffi::alloc_buffer(sz)?;
+        Ok(Value::Int(ptr as i64))
+    }));
+
+    dict.insert("free".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(ptr)) = args.first() else {
+            return Err("ffi.free expects (ptr: int)".to_string());
+        };
+        crate::ffi::free_buffer(*ptr as usize)?;
+        Ok(Value::Nil)
+    }));
+
+    dict.insert("read_bytes".to_string(), Value::NativeFunction(|args| {
+        let (Some(Value::Int(ptr)), Some(Value::Int(offset)), Some(Value::Int(len))) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Err("ffi.read_bytes expects (ptr: int, offset: int, len: int)".to_string());
+        };
+        let off = usize::try_from(*offset).map_err(|_| "ffi.read_bytes negative offset".to_string())?;
+        let l = usize::try_from(*len).map_err(|_| "ffi.read_bytes negative len".to_string())?;
+        let bytes = crate::ffi::read_bytes(*ptr as usize, off, l)?;
+        Ok(Value::Bytes(std::rc::Rc::new(bytes)))
+    }));
+
+    dict.insert("write_bytes".to_string(), Value::NativeFunction(|args| {
+        let (Some(Value::Int(ptr)), Some(Value::Int(offset)), Some(data)) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Err("ffi.write_bytes expects (ptr: int, offset: int, data: bytes|str)".to_string());
+        };
+        let off = usize::try_from(*offset).map_err(|_| "ffi.write_bytes negative offset".to_string())?;
+        let raw: &[u8] = match data {
+            Value::Bytes(b) => b.as_slice(),
+            Value::Str(s) => s.as_str().as_bytes(),
+            _ => return Err("ffi.write_bytes data must be bytes or string".to_string()),
+        };
+        crate::ffi::write_bytes(*ptr as usize, off, raw)?;
+        Ok(Value::Nil)
+    }));
+
+    dict.insert("read_i32".to_string(), Value::NativeFunction(|args| {
+        let (Some(Value::Int(ptr)), Some(Value::Int(offset))) = (args.first(), args.get(1)) else {
+            return Err("ffi.read_i32 expects (ptr: int, offset: int)".to_string());
+        };
+        let off = usize::try_from(*offset).map_err(|_| "ffi.read_i32 negative offset".to_string())?;
+        Ok(Value::Int(crate::ffi::read_i32(*ptr as usize, off)?))
+    }));
+
+    dict.insert("write_i32".to_string(), Value::NativeFunction(|args| {
+        let (Some(Value::Int(ptr)), Some(Value::Int(offset)), Some(Value::Int(val))) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Err("ffi.write_i32 expects (ptr: int, offset: int, val: int)".to_string());
+        };
+        let off = usize::try_from(*offset).map_err(|_| "ffi.write_i32 negative offset".to_string())?;
+        crate::ffi::write_i32(*ptr as usize, off, *val)?;
+        Ok(Value::Nil)
+    }));
+
+    dict.insert("read_u64".to_string(), Value::NativeFunction(|args| {
+        let (Some(Value::Int(ptr)), Some(Value::Int(offset))) = (args.first(), args.get(1)) else {
+            return Err("ffi.read_u64 expects (ptr: int, offset: int)".to_string());
+        };
+        let off = usize::try_from(*offset).map_err(|_| "ffi.read_u64 negative offset".to_string())?;
+        Ok(Value::Int(crate::ffi::read_u64(*ptr as usize, off)?))
+    }));
+
+    dict.insert("write_u64".to_string(), Value::NativeFunction(|args| {
+        let (Some(Value::Int(ptr)), Some(Value::Int(offset)), Some(Value::Int(val))) =
+            (args.first(), args.get(1), args.get(2))
+        else {
+            return Err("ffi.write_u64 expects (ptr: int, offset: int, val: int)".to_string());
+        };
+        let off = usize::try_from(*offset).map_err(|_| "ffi.write_u64 negative offset".to_string())?;
+        crate::ffi::write_u64(*ptr as usize, off, *val)?;
+        Ok(Value::Nil)
+    }));
+
+    dict.insert("read_cstr".to_string(), Value::NativeFunction(|args| {
+        let Some(Value::Int(ptr)) = args.first() else {
+            return Err("ffi.read_cstr expects (ptr: int)".to_string());
+        };
+        Ok(Value::Str(crate::text::Text::from(crate::ffi::read_cstr(*ptr as usize)?)))
+    }));
+
     crate::instructions::dict_from_strings(dict)
 }
 
@@ -3536,6 +3643,168 @@ mod math_tests {
         let err = factorial_checked(huge).unwrap_err();
         assert!(err.contains("too large"), "{}", err);
     }
+}
+
+fn load_web() -> Value {
+    use std::cell::RefCell;
+    thread_local! {
+        static MOCK_DOM_TEXT: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+        static MOCK_DOM_VAL: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+        static MOCK_CANVAS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    let mut dict: HashMap<String, Value> = HashMap::new();
+    fn sarg(args: &[Value], i: usize) -> Result<String, String> {
+        match args.get(i) {
+            Some(Value::Str(s)) => Ok(s.to_string()),
+            _ => Err(format!("web argument {} must be str", i + 1)),
+        }
+    }
+    fn iarg(args: &[Value], i: usize) -> Result<i64, String> {
+        match args.get(i) {
+            Some(Value::Int(v)) => Ok(*v),
+            _ => Err(format!("web argument {} must be int", i + 1)),
+        }
+    }
+
+    dict.insert("log".to_string(), Value::NativeFunction(|args| {
+        if let Some(v) = args.first() {
+            println!("{}", crate::instructions::format_value(v, false));
+        }
+        Ok(Value::Nil)
+    }));
+    dict.insert("log_int".to_string(), Value::NativeFunction(|args| {
+        println!("{}", iarg(&args, 0)?);
+        Ok(Value::Nil)
+    }));
+    dict.insert("dom_set_text".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let txt = sarg(&args, 1)?;
+        MOCK_DOM_TEXT.with(|m| m.borrow_mut().insert(sel, txt));
+        Ok(Value::Nil)
+    }));
+    dict.insert("dom_get_text".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let out = MOCK_DOM_TEXT.with(|m| m.borrow().get(&sel).cloned().unwrap_or_default());
+        Ok(Value::Str(out.into()))
+    }));
+    dict.insert("dom_set_value".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let val = sarg(&args, 1)?;
+        MOCK_DOM_VAL.with(|m| m.borrow_mut().insert(sel, val));
+        Ok(Value::Nil)
+    }));
+    dict.insert("dom_get_value".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let out = MOCK_DOM_VAL.with(|m| m.borrow().get(&sel).cloned().unwrap_or_default());
+        Ok(Value::Str(out.into()))
+    }));
+    dict.insert("dom_set_html".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let html = sarg(&args, 1)?;
+        MOCK_DOM_TEXT.with(|m| m.borrow_mut().insert(sel, html));
+        Ok(Value::Nil)
+    }));
+    dict.insert("dom_add_class".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, sarg(&args, 1)?);
+        Ok(Value::Nil)
+    }));
+    dict.insert("dom_remove_class".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, sarg(&args, 1)?);
+        Ok(Value::Nil)
+    }));
+    dict.insert("dom_set_attr".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, sarg(&args, 1)?, sarg(&args, 2)?);
+        Ok(Value::Nil)
+    }));
+    dict.insert("dom_append".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let html = sarg(&args, 1)?;
+        MOCK_DOM_TEXT.with(|m| {
+            let mut map = m.borrow_mut();
+            let entry = map.entry(sel).or_default();
+            entry.push_str(&html);
+        });
+        Ok(Value::Nil)
+    }));
+    dict.insert("on_event".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, sarg(&args, 1)?, args.get(2));
+        Ok(Value::Nil)
+    }));
+    dict.insert("fetch_get".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, args.get(1));
+        Ok(Value::Nil)
+    }));
+    dict.insert("fetch_post".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, sarg(&args, 1)?, args.get(2));
+        Ok(Value::Nil)
+    }));
+    dict.insert("ws_connect".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, args.get(1));
+        Ok(Value::Int(0))
+    }));
+    dict.insert("ws_send".to_string(), Value::NativeFunction(|args| {
+        let _ = (iarg(&args, 0)?, sarg(&args, 1)?);
+        Ok(Value::Nil)
+    }));
+    dict.insert("canvas_clear".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let color = sarg(&args, 1)?;
+        MOCK_CANVAS.with(|c| c.borrow_mut().push(format!("clear:{sel}:{color}")));
+        Ok(Value::Nil)
+    }));
+    dict.insert("canvas_fill_rect".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let (x, y, w, h) = (iarg(&args, 1)?, iarg(&args, 2)?, iarg(&args, 3)?, iarg(&args, 4)?);
+        let color = sarg(&args, 5)?;
+        MOCK_CANVAS.with(|c| c.borrow_mut().push(format!("rect:{sel}:{x},{y},{w},{h}:{color}")));
+        Ok(Value::Nil)
+    }));
+    dict.insert("canvas_fill_circle".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let (cx, cy, r) = (iarg(&args, 1)?, iarg(&args, 2)?, iarg(&args, 3)?);
+        let color = sarg(&args, 4)?;
+        MOCK_CANVAS.with(|c| c.borrow_mut().push(format!("circle:{sel}:{cx},{cy},{r}:{color}")));
+        Ok(Value::Nil)
+    }));
+    dict.insert("canvas_draw_text".to_string(), Value::NativeFunction(|args| {
+        let sel = sarg(&args, 0)?;
+        let text = sarg(&args, 1)?;
+        let (x, y) = (iarg(&args, 2)?, iarg(&args, 3)?);
+        let color = sarg(&args, 4)?;
+        MOCK_CANVAS.with(|c| c.borrow_mut().push(format!("text:{sel}:{text}:{x},{y}:{color}")));
+        Ok(Value::Nil)
+    }));
+    dict.insert("canvas_begin_path".to_string(), Value::NativeFunction(|args| {
+        let _ = sarg(&args, 0)?;
+        Ok(Value::Nil)
+    }));
+    dict.insert("canvas_move_to".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, iarg(&args, 1)?, iarg(&args, 2)?);
+        Ok(Value::Nil)
+    }));
+    dict.insert("canvas_line_to".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, iarg(&args, 1)?, iarg(&args, 2)?);
+        Ok(Value::Nil)
+    }));
+    dict.insert("canvas_stroke".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, sarg(&args, 1)?, iarg(&args, 2)?);
+        Ok(Value::Nil)
+    }));
+    dict.insert("request_animation_frame".to_string(), Value::NativeFunction(|args| {
+        let _ = args.first();
+        Ok(Value::Nil)
+    }));
+    dict.insert("ws_connect_bin".to_string(), Value::NativeFunction(|args| {
+        let _ = (sarg(&args, 0)?, args.get(1));
+        Ok(Value::Int(0))
+    }));
+    dict.insert("ws_send_bytes".to_string(), Value::NativeFunction(|args| {
+        let _ = (iarg(&args, 0)?, args.get(1), args.get(2));
+        Ok(Value::Nil)
+    }));
+
+    crate::instructions::dict_from_strings(dict)
 }
 
 #[cfg(test)]

@@ -146,7 +146,7 @@ fn a_session_publishes_diagnostics_as_the_document_changes() {
 #[test]
 fn unknown_and_malformed_messages_do_not_stop_the_server() {
     let uri = "file:///work/b.bl";
-    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/hover", "params": {}}));
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/moniker", "params": {}}));
     // A notification it does not know is ignored, as the protocol requires.
     input.extend(frame(&json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 1}})));
     // A known notification with missing parameters fails inside the handler.
@@ -421,4 +421,73 @@ fn autocomplete_in_scope_and_after_dot() {
     assert!(math_members.contains(&"sqrt".to_string()));
     assert!(math_members.contains(&"sin".to_string()));
     assert!(!math_members.contains(&"radius".to_string()));
+}
+
+#[test]
+fn hover_freestanding_diagnostics_and_auto_import_work() {
+    let uri = "file:///work/fw.bl";
+    let bad_freestanding = concat!(
+        "# @freestanding\n",
+        "struct Vec2 {\n",
+        "    x: i32\n",
+        "    y: i32\n",
+        "}\n",
+        "def add_one(n: i32) -> i32 {\n",
+        "    \"\"\"Add one cleanly.\"\"\"\n",
+        "    return n + 1\n",
+        "}\n",
+        "def leak(s: str) -> nil {\n",
+        "    print(s)\n",
+        "}\n",
+        "r = add_one(4)\n",
+        "v = Vec2(1, 2)\n",
+    );
+    let mut input = frame(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"capabilities": {}}}));
+    input.extend(frame(&open(uri, bad_freestanding)));
+    // Hover on `add_one` call on line 12
+    input.extend(frame(&json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+                               "params": {"textDocument": {"uri": uri},
+                                          "position": {"line": 12, "character": 5}}})));
+    // Hover on `Vec2` on line 13
+    input.extend(frame(&json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover",
+                               "params": {"textDocument": {"uri": uri},
+                                          "position": {"line": 13, "character": 5}}})));
+    // Completions should offer stdlib auto-import items (e.g. json with additionalTextEdits)
+    input.extend(frame(&json!({"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion",
+                               "params": {"textDocument": {"uri": uri},
+                                          "position": {"line": 12, "character": 0}}})));
+    input.extend(shutdown_and_exit());
+
+    let (messages, code, stderr) = session(&input);
+    assert_eq!(code, Some(0), "{}", stderr);
+
+    let caps = &messages[0]["result"]["capabilities"];
+    assert_eq!(caps["hoverProvider"], true);
+
+    let diags = diagnostics_for(&messages, uri);
+    assert!(!diags.is_empty());
+    let first_diags = diags[0].as_array().unwrap();
+    assert!(
+        first_diags.iter().any(|d| d["message"].as_str().unwrap().contains("hosted heap type 'str'")),
+        "expected freestanding str diagnostic, got: {:?}",
+        first_diags
+    );
+
+    let answer = |id: i64| messages.iter().find(|m| m["id"] == id).expect("an answer");
+    let fn_hover = answer(2)["result"]["contents"]["value"].as_str().unwrap();
+    assert!(fn_hover.contains("def add_one(n: i32) -> i32"), "{fn_hover}");
+    assert!(fn_hover.contains("Add one cleanly."), "{fn_hover}");
+
+    let struct_hover = answer(3)["result"]["contents"]["value"].as_str().unwrap();
+    assert!(struct_hover.contains("struct Vec2"), "{struct_hover}");
+    assert!(struct_hover.contains("x: i32"), "{struct_hover}");
+
+    let comp_items = answer(4)["result"].as_array().unwrap();
+    let json_item = comp_items
+        .iter()
+        .find(|i| i["label"] == "json")
+        .expect("json auto-import item");
+    assert_eq!(json_item["detail"], "auto-import module");
+    assert_eq!(json_item["additionalTextEdits"][0]["newText"], "import json\n");
 }

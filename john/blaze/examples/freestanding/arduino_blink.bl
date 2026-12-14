@@ -1,0 +1,26 @@
+# Freestanding Blaze example for AVR Arduino (ATmega328P)
+# Compile with: blaze compile avr-arduino examples/freestanding/arduino_blink.bl
+
+def delay_cycles(count: u32) -> nil {
+    i: u32 = 0
+    while i < count {
+        unsafe {
+            asm("nop")
+        }
+        i += 1
+    }
+}
+
+def blink_pin(ddrb: *mut u8, portb: *mut u8, mask: u8) -> nil {
+    unsafe {
+        dir: u8 = volatile_read(ddrb)
+        volatile_write(ddrb, dir | mask)
+    }
+    while true {
+        unsafe {
+            cur: u8 = volatile_read(portb)
+            volatile_write(portb, cur ^ mask)
+        }
+        delay_cycles(50000)
+    }
+}

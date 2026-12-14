@@ -1,0 +1,20 @@
+# Freestanding Blaze example for WebAssembly (wasm32)
+# Compile with: blaze compile wasm32 examples/freestanding/web_counter.bl
+
+struct CounterState {
+    value: i32
+    step: i32
+}
+
+@wasm_export("counter_init")
+def counter_init(start: i32, step: i32) -> CounterState {
+    return CounterState(start, step)
+}
+
+@wasm_export("counter_next")
+def counter_next(state: *mut CounterState) -> i32 {
+    unsafe {
+        state.value = state.value + state.step
+        return state.value
+    }
+}

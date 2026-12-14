@@ -157,6 +157,18 @@ pub enum Target {
     /// The interpreter with the script appended to it: one self-contained
     /// executable that runs the **whole** language, not the C subset.
     Bundle,
+    /// Freestanding AVR / Arduino Uno (`ATmega328P`) `.hex` image via `avr-gcc` + `avr-objcopy`.
+    AvrArduino,
+    /// Freestanding `x86_64` bare-metal kernel ELF via `x86_64-elf-gcc`, `clang`, or host `gcc` + `ld`.
+    X86_64Kernel,
+    /// Freestanding `riscv64` bare-metal kernel ELF via `riscv64-unknown-elf-gcc` or `clang`.
+    Riscv64Kernel,
+    /// Freestanding WebAssembly (`wasm32`) module via `clang`.
+    Wasm32,
+    /// Raspberry Pi Pico (`RP2040`, Cortex-M0+) firmware via Pico SDK or `arm-none-eabi-gcc`.
+    Rp2040,
+    /// Raspberry Pi Pico 2 (`RP2350`, Cortex-M33) firmware via Pico SDK or `arm-none-eabi-gcc`.
+    Rp2350,
 }
 
 impl Target {
@@ -167,17 +179,23 @@ impl Target {
     pub fn parse(word: &str) -> Option<Target> {
         match word {
             "c" => Some(Target::C),
-            "host" => Some(Target::Host),
+            "host" | "native" => Some(Target::Host),
             "exe" => Some(Target::Exe),
             "asm" => Some(Target::Asm),
             "apk" => Some(Target::Apk),
             "dmg" => Some(Target::Dmg),
             "bundle" => Some(Target::Bundle),
+            "avr-arduino" => Some(Target::AvrArduino),
+            "x86_64-kernel" => Some(Target::X86_64Kernel),
+            "riscv64-kernel" => Some(Target::Riscv64Kernel),
+            "wasm32" => Some(Target::Wasm32),
+            "rp2040" | "pico" => Some(Target::Rp2040),
+            "rp2350" | "pico2" => Some(Target::Rp2350),
             _ => None,
         }
     }
 
-    pub const ALL: &'static str = "c, host, exe, asm, apk, dmg, bundle";
+    pub const ALL: &'static str = "c, host, exe, asm, apk, dmg, bundle, avr-arduino, x86_64-kernel, riscv64-kernel, wasm32, native, rp2040, rp2350";
 
     /// Whether this target lowers the program to C.
     ///
@@ -188,30 +206,200 @@ impl Target {
     fn lowers_to_c(self) -> bool {
         !matches!(self, Target::Bundle)
     }
+
+    /// Whether this target uses pure freestanding C11 without libc/`Value` boxing.
+    pub fn is_freestanding(self) -> bool {
+        matches!(
+            self,
+            Target::AvrArduino
+                | Target::X86_64Kernel
+                | Target::Riscv64Kernel
+                | Target::Wasm32
+                | Target::Rp2040
+                | Target::Rp2350
+        )
+    }
 }
 
-/// `blaze compile [target] <file>`.
-///
-/// One argument is always the file, so a script named `host.bl` still compiles
-/// with `blaze compile host` — the target keyword is only read when a second
-/// argument follows it.
-pub fn run(args: &[String]) -> bool {
-    let (target, input) = match args {
-        [file] => (Target::C, file),
-        [word, file] => match Target::parse(word) {
-            Some(target) => (target, file),
+struct CompileOptions {
+    target: Target,
+    input: String,
+    linker: Option<PathBuf>,
+    output: Option<PathBuf>,
+    debug: bool,
+}
+
+fn parse_compile_args(args: &[String]) -> Result<CompileOptions, ()> {
+    if args.is_empty() {
+        eprintln!(
+            "Usage: blaze build [--target <target>] [--debug|-O0] [--linker <linker.ld>] [-o <out>] <file>\n       blaze compile [{}] <file>",
+            Target::ALL
+        );
+        return Err(());
+    }
+
+    let has_flags = args.iter().any(|a| a.starts_with('-'));
+    if !has_flags {
+        return match args {
+            [file] => Ok(CompileOptions {
+                target: Target::C,
+                input: file.clone(),
+                linker: None,
+                output: None,
+                debug: false,
+            }),
+            [word, file] => match Target::parse(word) {
+                Some(target) => Ok(CompileOptions {
+                    target,
+                    input: file.clone(),
+                    linker: None,
+                    output: None,
+                    debug: false,
+                }),
+                None => {
+                    eprintln!(
+                        "Unknown compile target '{}'. Expected one of: {}",
+                        word,
+                        Target::ALL
+                    );
+                    Err(())
+                }
+            },
+            _ => {
+                eprintln!("Usage: blaze compile [{}] <file>", Target::ALL);
+                Err(())
+            }
+        };
+    }
+
+    let mut target: Option<Target> = None;
+    let mut linker: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut debug = false;
+    let mut positionals: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--target" {
+            i += 1;
+            let Some(val) = args.get(i) else {
+                eprintln!("Missing value for --target");
+                return Err(());
+            };
+            match Target::parse(val) {
+                Some(t) => target = Some(t),
+                None => {
+                    eprintln!(
+                        "Unknown compile target '{}'. Expected one of: {}",
+                        val,
+                        Target::ALL
+                    );
+                    let all_targets: Vec<&str> = Target::ALL.split(", ").collect();
+                    if let Some(hint) = crate::diagnostics::suggest_closest(val, all_targets) {
+                        eprintln!("   help: did you mean `--target {}`?", hint);
+                    }
+                    return Err(());
+                }
+            }
+        } else if let Some(val) = arg.strip_prefix("--target=") {
+            match Target::parse(val) {
+                Some(t) => target = Some(t),
+                None => {
+                    eprintln!(
+                        "Unknown compile target '{}'. Expected one of: {}",
+                        val,
+                        Target::ALL
+                    );
+                    let all_targets: Vec<&str> = Target::ALL.split(", ").collect();
+                    if let Some(hint) = crate::diagnostics::suggest_closest(val, all_targets) {
+                        eprintln!("   help: did you mean `--target {}`?", hint);
+                    }
+                    return Err(());
+                }
+            }
+        } else if arg == "--linker" || arg == "-T" {
+            i += 1;
+            let Some(val) = args.get(i) else {
+                eprintln!("Missing path for {}", arg);
+                return Err(());
+            };
+            linker = Some(PathBuf::from(val));
+        } else if let Some(val) = arg.strip_prefix("--linker=") {
+            linker = Some(PathBuf::from(val));
+        } else if arg == "-o" || arg == "--output" {
+            i += 1;
+            let Some(val) = args.get(i) else {
+                eprintln!("Missing path for {}", arg);
+                return Err(());
+            };
+            output = Some(PathBuf::from(val));
+        } else if arg == "--debug" || arg == "-O0" {
+            debug = true;
+        } else if arg == "-O2" || arg == "--release" {
+            debug = false;
+        } else if arg.starts_with('-') {
+            eprintln!("Unknown option '{}'", arg);
+            return Err(());
+        } else {
+            positionals.push(arg.clone());
+        }
+        i += 1;
+    }
+
+    let (resolved_target, input) = match positionals.as_slice() {
+        [file] => (target.unwrap_or(Target::C), file.clone()),
+        [word, file] if target.is_none() => match Target::parse(word) {
+            Some(t) => (t, file.clone()),
             None => {
-                eprintln!("Unknown compile target '{}'. Expected one of: {}", word, Target::ALL);
-                return false;
+                eprintln!(
+                    "Unknown compile target '{}'. Expected one of: {}",
+                    word,
+                    Target::ALL
+                );
+                let all_targets: Vec<&str> = Target::ALL.split(", ").collect();
+                if let Some(hint) = crate::diagnostics::suggest_closest(word, all_targets) {
+                    eprintln!("   help: did you mean `--target {}`?", hint);
+                }
+                return Err(());
             }
         },
         _ => {
-            eprintln!("Usage: blaze compile [{}] <file>", Target::ALL);
-            return false;
+            eprintln!(
+                "Usage: blaze build [--target <target>] [--linker <linker.ld>] [-o <out>] <file>"
+            );
+            return Err(());
         }
     };
 
-    let source = match resolve_blaze_file(input) {
+    Ok(CompileOptions {
+        target: resolved_target,
+        input,
+        linker,
+        output,
+        debug,
+    })
+}
+
+/// `blaze compile [target] <file>` / `blaze build [--target <t>] [--linker <ld>] <file>`.
+///
+/// One argument is always the file, so a script named `host.bl` still compiles
+/// with `blaze compile host` — the target keyword is only read when a second
+/// argument follows it (or when `--target` is passed).
+pub fn run(args: &[String]) -> bool {
+    let opts = match parse_compile_args(args) {
+        Ok(o) => o,
+        Err(()) => return false,
+    };
+
+    if let Some(ref ld_script) = opts.linker {
+        if !ld_script.is_file() {
+            eprintln!("Error: Linker script '{}' not found.", ld_script.display());
+            return false;
+        }
+    }
+
+    let source = match resolve_blaze_file(&opts.input) {
         Ok(path) => path,
         Err(message) => {
             eprintln!("{}", message);
@@ -223,26 +411,55 @@ pub fn run(args: &[String]) -> bool {
     // subset to be limited by. Every other target goes through the C backend,
     // which is where an unsupported construct is reported -- once, before any
     // toolchain runs.
-    if !target.lowers_to_c() {
+    if !opts.target.lowers_to_c() {
         return build_bundle(&source);
     }
 
-    let c_path = match transpile_to_c(&source) {
-        Some(path) => path,
+    let out_or = |ext: &str| {
+        opts.output
+            .clone()
+            .unwrap_or_else(|| output_path(&source, ext))
+    };
+
+    if matches!(opts.target, Target::Wasm32) {
+        return build_wasm32_direct(&source, &out_or("wasm"), !opts.debug);
+    }
+
+    let (c_path, link_libs) = match transpile_to_c_with_libs(&source, opts.target.is_freestanding()) {
+        Some(res) => res,
         None => return false,
     };
 
-    match target {
+    match opts.target {
         Target::C => {
             println!("Wrote {}", c_path.display());
             eprintln!("Note: this writes C source; it does not invoke a C compiler.");
             true
         }
-        Target::Host => build_native(&c_path, &output_path(&source, host_exe_suffix()), &[]),
-        Target::Exe => build_windows(&c_path, &output_path(&source, "exe")),
+        Target::Host => {
+            let mut flag_strs: Vec<String> = Vec::new();
+            if opts.debug {
+                flag_strs.push("-O0".to_string());
+                flag_strs.push("-g".to_string());
+            } else {
+                flag_strs.push("-O2".to_string());
+            }
+            for l in &link_libs {
+                flag_strs.push(format!("-l{l}"));
+            }
+            let flag_refs: Vec<&str> = flag_strs.iter().map(|s| s.as_str()).collect();
+            build_native(&c_path, &out_or(host_exe_suffix()), &flag_refs)
+        }
+        Target::Exe => build_windows(&c_path, &out_or("exe")),
         Target::Asm => build_assembly(&c_path, &source),
         Target::Apk => build_apk(&c_path, &source),
         Target::Dmg => build_dmg(&c_path, &source),
+        Target::AvrArduino => build_avr_arduino(&c_path, &source),
+        Target::X86_64Kernel => build_x86_64_kernel(&c_path, &out_or("elf"), opts.linker.as_deref()),
+        Target::Riscv64Kernel => build_riscv64_kernel(&c_path, &out_or("elf"), opts.linker.as_deref()),
+        Target::Wasm32 => build_wasm32(&c_path, &out_or("wasm")),
+        Target::Rp2040 => build_pico(&c_path, &source, &out_or("elf"), opts.linker.as_deref(), false),
+        Target::Rp2350 => build_pico(&c_path, &source, &out_or("elf"), opts.linker.as_deref(), true),
         Target::Bundle => unreachable!("handled above, before the C backend"),
     }
 }
@@ -303,7 +520,7 @@ fn build_bundle(source: &Path) -> bool {
 /// Lex, parse, check against the backend's subset, and write `<file>.c`.
 ///
 /// Returns the path written, or `None` after reporting why it could not be.
-fn transpile_to_c(source: &Path) -> Option<PathBuf> {
+fn transpile_to_c_with_libs(source: &Path, freestanding: bool) -> Option<(PathBuf, Vec<String>)> {
     let name = source.display().to_string();
     let code = match std::fs::read_to_string(source) {
         Ok(code) => code,
@@ -313,25 +530,74 @@ fn transpile_to_c(source: &Path) -> Option<PathBuf> {
         }
     };
 
-    let ast = crate::parse_program(&code, &name)?;
+    let mut ast = crate::parse_program(&code, &name)?;
+
+    if freestanding {
+        ast = match crate::codegen::link_freestanding_imports(source, ast) {
+            Ok(linked) => linked,
+            Err(err) => {
+                eprintln!("❌ Freestanding import error: {}", err);
+                return None;
+            }
+        };
+        if let Err(errors) = crate::typechecker::check_program_with_mode(
+            &ast,
+            crate::typechecker::CheckMode::Freestanding,
+        ) {
+            for err in &errors {
+                crate::diagnostics::emit(&crate::diagnostics::Diagnostic {
+                    severity: crate::diagnostics::Severity::Error,
+                    code: Some("E0003"),
+                    title: "freestanding check",
+                    file: &name,
+                    source: &code,
+                    span: err.span.clone(),
+                    message: err.message.clone(),
+                    help: None,
+                });
+            }
+            return None;
+        }
+    } else {
+        ast = match crate::codegen::link_hosted_imports(source, ast) {
+            Ok(linked) => linked,
+            Err(err) => {
+                eprintln!("❌ Import error: {}", err);
+                return None;
+            }
+        };
+    }
+
+    let mode = if freestanding {
+        crate::codegen::CodegenMode::Freestanding
+    } else {
+        crate::codegen::CodegenMode::Hosted
+    };
 
     // The backend covers a subset. Emitting C that quietly drops a construct is
     // worse than not compiling at all.
-    let unsupported = crate::codegen::unsupported_constructs(&ast);
+    let unsupported = crate::codegen::unsupported_constructs_for_mode(&ast, mode);
     if !unsupported.is_empty() {
         crate::report_unsupported(&code, &name, &unsupported);
         return None;
     }
 
-    let mut transpiler = crate::codegen::Codegen::new();
-    let c_code = transpiler.transpile(&ast.functions, &ast.classes, &ast.statements);
+    let link_libs = if freestanding {
+        Vec::new()
+    } else {
+        crate::codegen::collect_native_link_libs(&ast)
+    };
+    let is_strict = code.lines().any(|l| l.trim() == "# @strict");
+    let mut transpiler = crate::codegen::Codegen::with_mode(mode);
+    transpiler.set_strict(is_strict);
+    let c_code = transpiler.transpile_program(&ast);
 
     let c_path = source.with_extension("c");
     if let Err(e) = std::fs::write(&c_path, c_code) {
         eprintln!("❌ Failed to write {}: {}", c_path.display(), e);
         return None;
     }
-    Some(c_path)
+    Some((c_path, link_libs))
 }
 
 /// `<source>` with a new extension, or with none at all on Unix.
@@ -394,6 +660,14 @@ fn invoke(compiler: &str, c_path: &Path, output: &Path, extra: &[&str]) -> bool 
         // MSVC spells everything differently: `/Fe:` for the executable, `/Fa`
         // for assembly, and no `-o` at all.
         command.arg("/nologo").arg(c_path);
+        for f in extra {
+            match *f {
+                "-O2" => { command.arg("/O2"); }
+                "-O0" => { command.arg("/Od"); }
+                "-g" => { command.arg("/Zi"); }
+                _ => { command.arg(f); }
+            }
+        }
         if extra.contains(&"-S") {
             command.arg("/FA").arg(format!("/Fa{}", output.display()));
         } else {
@@ -470,6 +744,427 @@ fn build_assembly(c_path: &Path, source: &Path) -> bool {
     invoke(&compiler, c_path, &output_path(source, extension), &["-S"])
 }
 
+// --- freestanding targets -----------------------------------------------------
+
+/// Run an arbitrary command, printing `Wrote <output>` on success or an error on failure.
+fn run_toolchain_step(program: &str, args: &[&str], output: Option<&Path>) -> bool {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let described = format!("{} {}", program, args.join(" "));
+    match cmd.status() {
+        Ok(status) if status.success() => {
+            if let Some(out) = output {
+                println!("Wrote {}", out.display());
+            }
+            true
+        }
+        Ok(status) => {
+            eprintln!("❌ {} failed with {}", described, status);
+            false
+        }
+        Err(e) => {
+            eprintln!("❌ Could not run {}: {}", program, e);
+            false
+        }
+    }
+}
+
+fn build_avr_arduino(c_path: &Path, source: &Path) -> bool {
+    let Some(avr_gcc) = find_tool(&["avr-gcc"]) else {
+        eprintln!("❌ `avr-gcc` not found on PATH.");
+        eprintln!("   Install AVR toolchain (Debian/Ubuntu: `apt install gcc-avr binutils-avr avr-libc`).");
+        eprintln!("   {} was written and is valid freestanding C.", c_path.display());
+        return false;
+    };
+
+    let elf_path = output_path(source, "elf");
+    let hex_path = output_path(source, "hex");
+    let c_str = c_path.to_string_lossy();
+    let elf_str = elf_path.to_string_lossy();
+    let hex_str = hex_path.to_string_lossy();
+
+    let gcc_ok = run_toolchain_step(
+        &avr_gcc,
+        &[
+            "-std=c11",
+            "-mmcu=atmega328p",
+            "-Os",
+            "-DF_CPU=16000000UL",
+            &c_str,
+            "-o",
+            &elf_str,
+        ],
+        Some(&elf_path),
+    );
+    if !gcc_ok {
+        return false;
+    }
+
+    let Some(objcopy) = find_tool(&["avr-objcopy"]) else {
+        eprintln!("❌ `avr-objcopy` not found on PATH (needed to produce .hex from {}).", elf_path.display());
+        return false;
+    };
+
+    run_toolchain_step(
+        &objcopy,
+        &["-O", "ihex", "-R", ".eeprom", &elf_str, &hex_str],
+        Some(&hex_path),
+    )
+}
+
+fn build_x86_64_kernel(c_path: &Path, output: &Path, linker: Option<&Path>) -> bool {
+    let c_str = c_path.to_string_lossy();
+    let out_str = output.to_string_lossy();
+    let ld_str = linker.map(|p| p.to_string_lossy().into_owned());
+
+    if let Some(gcc) = find_tool(&["x86_64-elf-gcc"]) {
+        let mut args = vec!["-std=c11", "-ffreestanding", "-nostdlib"];
+        if let Some(ref ld) = ld_str {
+            args.push("-T");
+            args.push(ld);
+        }
+        args.extend([&*c_str, "-o", &*out_str]);
+        return run_toolchain_step(&gcc, &args, Some(output));
+    }
+
+    if let Some(clang) = find_tool(&["clang"]) {
+        let mut args = vec![
+            "-std=c11",
+            "--target=x86_64-unknown-none",
+            "-ffreestanding",
+            "-nostdlib",
+        ];
+        if let Some(ref ld) = ld_str {
+            args.push("-T");
+            args.push(ld);
+        }
+        args.extend([&*c_str, "-o", &*out_str]);
+        return run_toolchain_step(&clang, &args, Some(output));
+    }
+
+    if cfg!(target_arch = "x86_64") {
+        if let (Some(gcc), Some(ld)) = (find_tool(&["gcc"]), find_tool(&["ld"])) {
+            let obj_path = output.with_extension("o");
+            let obj_str = obj_path.to_string_lossy().into_owned();
+            let cc_ok = run_toolchain_step(
+                &gcc,
+                &[
+                    "-std=c11",
+                    "-m64",
+                    "-ffreestanding",
+                    "-nostdlib",
+                    "-fno-pic",
+                    "-fno-pie",
+                    "-fno-stack-protector",
+                    "-mno-red-zone",
+                    "-c",
+                    &c_str,
+                    "-o",
+                    &obj_str,
+                ],
+                None,
+            );
+            if !cc_ok {
+                let _ = std::fs::remove_file(&obj_path);
+                return false;
+            }
+            let mut ld_args = vec!["-nostdlib"];
+            if let Some(ref script) = ld_str {
+                ld_args.push("-T");
+                ld_args.push(script);
+            }
+            ld_args.extend([&*obj_str, "-o", &*out_str]);
+            let link_ok = run_toolchain_step(&ld, &ld_args, Some(output));
+            let _ = std::fs::remove_file(&obj_path);
+            return link_ok;
+        }
+    }
+
+    eprintln!("❌ No bare-metal x86_64 compiler found. Tried: x86_64-elf-gcc, clang, host gcc+ld.");
+    eprintln!("   {} was written and is valid freestanding C.", c_path.display());
+    false
+}
+
+fn build_riscv64_kernel(c_path: &Path, output: &Path, linker: Option<&Path>) -> bool {
+    let c_str = c_path.to_string_lossy();
+    let out_str = output.to_string_lossy();
+    let ld_str = linker.map(|p| p.to_string_lossy().into_owned());
+
+    if let Some(gcc) = find_tool(&["riscv64-unknown-elf-gcc", "riscv64-linux-gnu-gcc"]) {
+        let mut args = vec!["-std=c11", "-ffreestanding", "-nostdlib"];
+        if let Some(ref ld) = ld_str {
+            args.push("-T");
+            args.push(ld);
+        }
+        args.extend([&*c_str, "-o", &*out_str]);
+        return run_toolchain_step(&gcc, &args, Some(output));
+    }
+
+    if let Some(clang) = find_tool(&["clang"]) {
+        let mut args = vec![
+            "-std=c11",
+            "--target=riscv64-unknown-none",
+            "-ffreestanding",
+            "-nostdlib",
+        ];
+        if let Some(ref ld) = ld_str {
+            args.push("-T");
+            args.push(ld);
+        }
+        args.extend([&*c_str, "-o", &*out_str]);
+        return run_toolchain_step(&clang, &args, Some(output));
+    }
+
+    eprintln!("❌ No bare-metal riscv64 compiler found. Tried: riscv64-unknown-elf-gcc, riscv64-linux-gnu-gcc, clang.");
+    eprintln!("   {} was written and is valid freestanding C.", c_path.display());
+    false
+}
+
+fn maybe_run_wasm_opt(wasm_path: &Path, optimize: bool) {
+    if !optimize {
+        return;
+    }
+    if let Some(wasm_opt) = find_tool(&["wasm-opt"]) {
+        let _ = Command::new(wasm_opt)
+            .arg("-O3")
+            .arg(wasm_path)
+            .arg("-o")
+            .arg(wasm_path)
+            .status();
+    }
+}
+
+fn build_wasm32_direct(source: &Path, output: &Path, optimize: bool) -> bool {
+    let name = source.display().to_string();
+    let code = match std::fs::read_to_string(source) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("❌ Failed to read {}: {}", name, e);
+            return false;
+        }
+    };
+    let Some(ast) = crate::parse_program(&code, &name) else {
+        return false;
+    };
+    let linked = match crate::codegen::link_freestanding_imports(source, ast) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("❌ WASM import error: {}", err);
+            return false;
+        }
+    };
+
+    if crate::wasm::program_requires_clang(&linked) {
+        let Some((c_path, _)) = transpile_to_c_with_libs(source, true) else {
+            return false;
+        };
+        return build_wasm32(&c_path, output);
+    }
+
+    if let Err(errors) = crate::typechecker::check_program_with_mode(
+        &linked,
+        crate::typechecker::CheckMode::Strict,
+    ) {
+        for err in &errors {
+            crate::diagnostics::emit(&crate::diagnostics::Diagnostic {
+                severity: crate::diagnostics::Severity::Error,
+                code: Some("E0003"),
+                title: "wasm32 type check",
+                file: &name,
+                source: &code,
+                span: err.span.clone(),
+                message: err.message.clone(),
+                help: None,
+            });
+        }
+        return false;
+    }
+
+    match crate::wasm::compile_program_to_wasm(&linked) {
+        Ok(artifact) => {
+            if let Err(e) = std::fs::write(output, &artifact.bytes) {
+                eprintln!("❌ Failed to write {}: {}", output.display(), e);
+                return false;
+            }
+            maybe_run_wasm_opt(output, optimize);
+            let final_len = std::fs::metadata(output)
+                .map(|m| m.len() as usize)
+                .unwrap_or(artifact.bytes.len());
+            let wasm_name = output
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("app.wasm");
+            let js_path = output.with_extension("wasm.js");
+            let glue = crate::wasm_glue::generate_js_glue(wasm_name, &artifact);
+            if let Err(e) = std::fs::write(&js_path, glue) {
+                eprintln!("❌ Failed to write {}: {}", js_path.display(), e);
+                return false;
+            }
+            println!(
+                "Wrote {} ({} bytes) and {} ({} exports)",
+                output.display(),
+                final_len,
+                js_path.display(),
+                artifact.exports.len()
+            );
+            true
+        }
+        Err(err) => {
+            eprintln!("❌ WASM codegen failed: {}", err);
+            false
+        }
+    }
+}
+
+fn build_wasm32(c_path: &Path, output: &Path) -> bool {
+    let Some(clang) = find_tool(&["clang"]) else {
+        eprintln!("❌ `clang` not found on PATH (required for `--target=wasm32`).");
+        eprintln!("   {} was written and is valid freestanding C.", c_path.display());
+        return false;
+    };
+
+    let c_str = c_path.to_string_lossy();
+    let out_str = output.to_string_lossy();
+    run_toolchain_step(
+        &clang,
+        &[
+            "-std=c11",
+            "--target=wasm32",
+            "-nostdlib",
+            "-Wl,--no-entry",
+            "-Wl,--export-all",
+            &c_str,
+            "-o",
+            &out_str,
+        ],
+        Some(output),
+    )
+}
+
+pub fn pico_cmake_lists(project_name: &str, c_filename: &str, is_rp2350: bool) -> String {
+    let board = if is_rp2350 { "pico2" } else { "pico" };
+    let platform = if is_rp2350 { "rp2350" } else { "rp2040" };
+    format!(
+        r#"cmake_minimum_required(VERSION 3.13)
+set(PICO_BOARD {board})
+set(PICO_PLATFORM {platform})
+include($ENV{{PICO_SDK_PATH}}/external/pico_sdk_import.cmake)
+project({project_name} C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+pico_sdk_init()
+add_executable({project_name} {c_filename})
+target_link_libraries({project_name} pico_stdlib)
+pico_add_extra_outputs({project_name})
+"#
+    )
+}
+
+fn build_pico(
+    c_path: &Path,
+    source: &Path,
+    output: &Path,
+    linker: Option<&Path>,
+    is_rp2350: bool,
+) -> bool {
+    let sdk_path = std::env::var("PICO_SDK_PATH").ok().filter(|s| !s.is_empty());
+    let dir = source.parent().unwrap_or_else(|| Path::new("."));
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("blaze_pico");
+    let c_name = c_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main.c");
+
+    if let (Some(sdk), Some(cmake)) = (sdk_path, find_tool(&["cmake"])) {
+        let cmake_file = dir.join("CMakeLists.txt");
+        if !cmake_file.exists() {
+            let content = pico_cmake_lists(stem, c_name, is_rp2350);
+            if let Err(e) = std::fs::write(&cmake_file, content) {
+                eprintln!("❌ Failed to write {}: {}", cmake_file.display(), e);
+                return false;
+            }
+        }
+        let build_dir = dir.join("build");
+        let dir_str = dir.to_string_lossy();
+        let build_str = build_dir.to_string_lossy();
+        let sdk_arg = format!("-DPICO_SDK_PATH={sdk}");
+        let board_arg = if is_rp2350 { "-DPICO_BOARD=pico2" } else { "-DPICO_BOARD=pico" };
+        if !run_toolchain_step(&cmake, &["-S", &dir_str, "-B", &build_str, &sdk_arg, board_arg], None) {
+            return false;
+        }
+        let uf2 = build_dir.join(format!("{stem}.uf2"));
+        return run_toolchain_step(&cmake, &["--build", &build_str], Some(&uf2));
+    }
+
+    if let Some(arm_gcc) = find_tool(&["arm-none-eabi-gcc"]) {
+        let mcpu = if is_rp2350 { "-mcpu=cortex-m33" } else { "-mcpu=cortex-m0plus" };
+        let c_str = c_path.to_string_lossy();
+        let out_str = output.to_string_lossy();
+        let ld_str = linker.map(|p| p.to_string_lossy().into_owned());
+        let mut args = vec!["-std=c11", mcpu, "-mthumb", "-Os", "-ffreestanding", "-nostdlib"];
+        if let Some(ref ld) = ld_str {
+            args.push("-T");
+            args.push(ld);
+        }
+        args.extend([&*c_str, "-o", &*out_str]);
+        if !run_toolchain_step(&arm_gcc, &args, Some(output)) {
+            return false;
+        }
+        if let Some(elf2uf2) = find_tool(&["elf2uf2"]) {
+            let uf2 = output.with_extension("uf2");
+            let uf2_str = uf2.to_string_lossy();
+            return run_toolchain_step(&elf2uf2, &[&*out_str, &*uf2_str], Some(&uf2));
+        }
+        if let Some(picotool) = find_tool(&["picotool"]) {
+            let uf2 = output.with_extension("uf2");
+            let uf2_str = uf2.to_string_lossy();
+            return run_toolchain_step(&picotool, &["uf2", "convert", &*out_str, &*uf2_str], Some(&uf2));
+        }
+        return true;
+    }
+
+    if !is_rp2350 {
+        let code = match std::fs::read_to_string(source) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("❌ Failed to read {}: {}", source.display(), e);
+                return false;
+            }
+        };
+        if let Some(ast) = crate::parse_program(&code, &source.display().to_string()) {
+            if let Ok(linked) = crate::codegen::link_freestanding_imports(source, ast) {
+                if !crate::rp2040::program_uses_c_interop(&linked) {
+                    match crate::rp2040::compile_program_to_uf2(&linked) {
+                        Ok(uf2) => {
+                            let uf2_path = output.with_extension("uf2");
+                            if let Err(e) = std::fs::write(&uf2_path, &uf2) {
+                                eprintln!("❌ Failed to write {}: {}", uf2_path.display(), e);
+                                return false;
+                            }
+                            println!(
+                                "Wrote {} ({} bytes, native RP2040 Thumb-1)",
+                                uf2_path.display(),
+                                uf2.len()
+                            );
+                            return true;
+                        }
+                        Err(err) => {
+                            eprintln!("⚠️  Native RP2040 compiler fallback: {err}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    eprintln!("❌ Neither `PICO_SDK_PATH`+`cmake` nor `arm-none-eabi-gcc` found.");
+    eprintln!("   Install ARM toolchain (`apt install gcc-arm-none-eabi`) and set PICO_SDK_PATH.");
+    eprintln!("   {} was written and is valid freestanding C.", c_path.display());
+    false
+}
+
 // --- experimental targets -----------------------------------------------------
 //
 // Both are stubs, and say so. They do the part that is real -- the C is already
@@ -529,10 +1224,27 @@ mod tests {
     fn every_target_keyword_parses_and_nothing_else_does() {
         assert_eq!(Target::parse("c"), Some(Target::C));
         assert_eq!(Target::parse("host"), Some(Target::Host));
+        assert_eq!(Target::parse("native"), Some(Target::Host));
         assert_eq!(Target::parse("exe"), Some(Target::Exe));
         assert_eq!(Target::parse("asm"), Some(Target::Asm));
         assert_eq!(Target::parse("apk"), Some(Target::Apk));
         assert_eq!(Target::parse("dmg"), Some(Target::Dmg));
+        assert_eq!(Target::parse("bundle"), Some(Target::Bundle));
+        assert_eq!(Target::parse("avr-arduino"), Some(Target::AvrArduino));
+        assert_eq!(Target::parse("x86_64-kernel"), Some(Target::X86_64Kernel));
+        assert_eq!(Target::parse("riscv64-kernel"), Some(Target::Riscv64Kernel));
+        assert_eq!(Target::parse("wasm32"), Some(Target::Wasm32));
+        assert_eq!(Target::parse("rp2040"), Some(Target::Rp2040));
+        assert_eq!(Target::parse("pico"), Some(Target::Rp2040));
+        assert_eq!(Target::parse("rp2350"), Some(Target::Rp2350));
+        assert_eq!(Target::parse("pico2"), Some(Target::Rp2350));
+        assert!(Target::AvrArduino.is_freestanding());
+        assert!(Target::X86_64Kernel.is_freestanding());
+        assert!(Target::Riscv64Kernel.is_freestanding());
+        assert!(Target::Wasm32.is_freestanding());
+        assert!(Target::Rp2040.is_freestanding());
+        assert!(Target::Rp2350.is_freestanding());
+        assert!(!Target::Host.is_freestanding());
         // A filename must not be mistaken for a target.
         assert_eq!(Target::parse("app"), None);
         assert_eq!(Target::parse("app.bl"), None);
@@ -665,5 +1377,34 @@ mod tests {
             output_path(Path::new("dir/app.bl"), "apk"),
             PathBuf::from("dir/app.apk")
         );
+    }
+
+    #[test]
+    fn parse_compile_args_supports_flags_and_positionals() {
+        let s = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+
+        let o1 = parse_compile_args(&s(&["--target", "native", "app.bl"])).unwrap();
+        assert_eq!(o1.target, Target::Host);
+        assert_eq!(o1.input, "app.bl");
+        assert!(o1.linker.is_none());
+
+        let o2 = parse_compile_args(&s(&[
+            "--target=x86_64-kernel",
+            "--linker",
+            "linker.ld",
+            "-o",
+            "kernel.elf",
+            "kernel.bl",
+        ]))
+        .unwrap();
+        assert_eq!(o2.target, Target::X86_64Kernel);
+        assert_eq!(o2.linker, Some(PathBuf::from("linker.ld")));
+        assert_eq!(o2.output, Some(PathBuf::from("kernel.elf")));
+        assert_eq!(o2.input, "kernel.bl");
+
+        let o3 = parse_compile_args(&s(&["riscv64-kernel", "-T", "rv.ld", "main.bl"])).unwrap();
+        assert_eq!(o3.target, Target::Riscv64Kernel);
+        assert_eq!(o3.linker, Some(PathBuf::from("rv.ld")));
+        assert_eq!(o3.input, "main.bl");
     }
 }

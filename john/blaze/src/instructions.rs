@@ -1631,6 +1631,16 @@ impl Value {
         }
     }
 
+    /// The elements of a range, for the places that genuinely need them all,
+    /// checked against the active isolate's collection length limit.
+    pub fn try_range_to_vec(start: i64, stop: i64, step: i64) -> Result<Vec<Value>, String> {
+        let len = range_len(start, stop, step);
+        crate::sandbox::check_collection_len(len, std::mem::size_of::<Value>(), "range")?;
+        Ok((0..len)
+            .map(|i| Value::Int(start + i as i64 * step))
+            .collect())
+    }
+
     /// The elements of a range, for the places that genuinely need them all.
     pub fn range_to_vec(start: i64, stop: i64, step: i64) -> Vec<Value> {
         (0..range_len(start, stop, step))

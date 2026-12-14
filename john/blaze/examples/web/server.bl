@@ -1,0 +1,106 @@
+# Blaze full-stack HTTP backend serving the WASM client and sharing `shared.bl` validation.
+
+import aio
+import json
+import sys
+from shared import TaskInput, validate_task, validation_message
+
+tasks = []
+
+async def read_http_request(conn) {
+    buf = ""
+    while true {
+        chunk = await aio.tcp_read(conn, 4096)
+        if len(chunk) == 0 {
+            break
+        }
+        buf += chunk.decode()
+        hdr_end = buf.find("\r\n\r\n")
+        if hdr_end >= 0 {
+            headers = buf[:hdr_end]
+            content_len = 0
+            for line in headers.split("\r\n") {
+                lower = line.lower()
+                if lower.startswith("content-length:") {
+                    val = lower.split(":")[1].strip()
+                    content_len = int(val)
+                }
+            }
+            body_have = len(buf) - (hdr_end + 4)
+            if body_have >= content_len {
+                break
+            }
+        }
+    }
+    return buf
+}
+
+async def handle_request(conn) {
+    raw = await read_http_request(conn)
+    if len(raw) == 0 {
+        aio.tcp_close(conn)
+        return
+    }
+    first_line = raw.split("\r\n")[0]
+    parts = first_line.split(" ")
+    method = parts[0]
+    path = parts[1]
+    body_idx = raw.find("\r\n\r\n")
+    body = ""
+    if body_idx >= 0 {
+        body = raw[body_idx + 4:]
+    }
+
+    if method == "GET" and path == "/api/tasks" {
+        payload = json.dumps({"count": len(tasks), "tasks": tasks})
+        resp = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nConnection: close\r\n\r\n{payload}"
+        await aio.tcp_write(conn, resp)
+        aio.tcp_close(conn)
+        return
+    }
+
+    if method == "POST" and path == "/api/tasks" {
+        data = json.loads(body)
+        title = data.get("title") ?? ""
+        priority = data.get("priority") ?? 0
+        code = validate_task(title, priority)
+        if code != 0 {
+            err_json = json.dumps({"ok": false, "code": code, "error": validation_message(code)})
+            resp = f"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {len(err_json)}\r\nConnection: close\r\n\r\n{err_json}"
+            await aio.tcp_write(conn, resp)
+            aio.tcp_close(conn)
+            return
+        }
+        tasks.append({"title": title, "priority": priority})
+        ok_json = json.dumps({"ok": true, "count": len(tasks), "title": title, "priority": priority})
+        resp = f"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {len(ok_json)}\r\nConnection: close\r\n\r\n{ok_json}"
+        await aio.tcp_write(conn, resp)
+        aio.tcp_close(conn)
+        return
+    }
+
+    err = "Not Found"
+    resp = f"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: {len(err)}\r\nConnection: close\r\n\r\n{err}"
+    await aio.tcp_write(conn, resp)
+    aio.tcp_close(conn)
+}
+
+async def serve(port, max_requests) {
+    listener = aio.tcp_listen(port, "127.0.0.1")
+    addr = aio.local_address(listener)
+    bound_port = int(addr.split(":")[1])
+    print(f"LISTENING {bound_port}")
+    sys.flush()
+
+    handled = 0
+    while max_requests <= 0 or handled < max_requests {
+        conn = await aio.tcp_accept(listener)
+        handled += 1
+        await handle_request(conn)
+    }
+    aio.tcp_close(listener)
+}
+
+port = int(sys.getenv("BLAZE_DEV_PORT", "0"))
+max_reqs = int(sys.getenv("BLAZE_MAX_REQUESTS", "0"))
+aio.run(serve(port, max_reqs))

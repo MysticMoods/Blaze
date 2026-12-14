@@ -1,0 +1,57 @@
+# Blaze WASM browser client using typed `web` bindings and shared validation.
+
+import web
+from shared import TaskInput, validate_task, validation_message
+
+static mut task_count: i32 = 0
+
+@wasm_export("render_canvas")
+def render_canvas(count: i32) -> nil {
+    web.canvas_clear("#chart", "#0f172a")
+    bar_w: i32 = 40 + (count * 30)
+    if bar_w > 340 {
+        bar_w = 340
+    }
+    web.canvas_fill_rect("#chart", 20, 40, bar_w, 36, "#f97316")
+    web.canvas_draw_text("#chart", "Blaze WASM Tasks", 20, 26, "#f8fafc")
+}
+
+@wasm_export("on_tasks_loaded")
+def on_tasks_loaded(body: str) -> nil {
+    web.dom_set_text("#api-response", body)
+    web.dom_add_class("#status", "synced")
+}
+
+@wasm_export("submit_task")
+def submit_task(title: str, priority: i32) -> i32 {
+    task = TaskInput(title, priority)
+    code: i32 = validate_task(task.title, task.priority)
+    msg: str = validation_message(code)
+    web.dom_set_text("#status", msg)
+    if code != 0 {
+        web.dom_add_class("#status", "error")
+        return code
+    }
+    web.dom_remove_class("#status", "error")
+    task_count += 1
+    render_canvas(task_count)
+    web.dom_append("#task-list", title)
+    return 0
+}
+
+@wasm_export("sync_from_input")
+def sync_from_input(api_url: str, json_payload: str) -> i32 {
+    title: str = web.dom_get_value("#task-title")
+    status: i32 = submit_task(title, 3)
+    if status == 0 {
+        web.fetch_post(api_url, json_payload, on_tasks_loaded)
+    }
+    return status
+}
+
+@wasm_export("init")
+def init() -> nil {
+    web.dom_set_text("#status", "Blaze WASM Ready")
+    render_canvas(0)
+    web.on_event("#add-btn", "click", sync_from_input)
+}

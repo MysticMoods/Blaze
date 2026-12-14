@@ -56,8 +56,18 @@ fn optional(v: &Value) -> Option<&Value> {
 /// user class with `__iter__` counts as iterable here exactly as it does in a
 /// `for` loop. One definition of "iterable", not two.
 fn items_of(vm: &mut VM, v: &Value, who: &str) -> Result<Vec<Value>, String> {
-    vm.iterable_to_vec(v)
-        .map_err(|e| format!("{}() requires an iterable: {}", who, e))
+    vm.iterable_to_vec(v).map_err(|e| {
+        if e.starts_with("MemoryError:")
+            || e.starts_with("RecursionError:")
+            || e.starts_with("OverflowError:")
+            || e.starts_with("TimeoutError:")
+            || e.starts_with("KeyboardInterrupt:")
+        {
+            e
+        } else {
+            format!("{}() requires an iterable: {}", who, e)
+        }
+    })
 }
 
 /// A cursor over each of a variadic parameter's iterables.
@@ -1303,6 +1313,9 @@ pub fn method_for(receiver: &Value, prop: &str) -> Option<&'static NativeVmDef> 
         (Value::Generator(_), "throw") => Some(&GEN_THROW),
         (Value::Generator(_), "close") => Some(&GEN_CLOSE),
         (Value::Object(..), name) if crate::files::is_file(receiver) => crate::files::method_for(name),
+        (Value::Object(..), name) if crate::aio::is_channel(receiver) => {
+            crate::aio::channel_method_for(name)
+        }
         _ => None,
     }
 }

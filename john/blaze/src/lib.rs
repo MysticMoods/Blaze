@@ -20,6 +20,18 @@ pub mod fmt;
 #[doc(hidden)]
 pub mod targets;
 #[doc(hidden)]
+pub mod rp2040;
+#[doc(hidden)]
+pub mod wasm;
+#[doc(hidden)]
+pub mod wasm_glue;
+#[doc(hidden)]
+pub mod dev;
+#[doc(hidden)]
+pub mod diagnostics;
+#[doc(hidden)]
+pub mod c_shims;
+#[doc(hidden)]
 pub mod bundle;
 #[doc(hidden)]
 pub mod builtins;
@@ -94,21 +106,26 @@ pub fn line_col(code: &str, offset: usize) -> (usize, usize, &str) {
 #[doc(hidden)]
 pub fn report_parse_errors(code: &str, file: &str, errors: &[chumsky::error::Simple<Token>]) {
     for e in errors {
-        let (line, col, text) = line_col(code, e.span().start);
-        eprintln!("❌ Parse error at {}:{}:{}", file, line, col);
-        // A custom reason says what is wrong in words; the found token is only
-        // where the parser gave up.
-        if let chumsky::error::SimpleReason::Custom(reason) = e.reason() {
-            eprintln!("   {}", reason);
-        } else {
-            match e.found() {
-                Some(tok) => eprintln!("   unexpected {:?}", tok),
-                None => eprintln!("   unexpected end of input"),
-            }
-        }
-        if !text.trim().is_empty() {
-            eprintln!("   {}", text.trim_end());
-        }
+        let span = e.span();
+        let message = match e.reason() {
+            chumsky::error::SimpleReason::Custom(reason) => reason.clone(),
+            _ => match e.found() {
+                Some(tok) => format!("unexpected {:?}", tok),
+                None => "unexpected end of input".to_string(),
+            },
+        };
+        let found_str = e.found().map(|t| format!("{t:?}"));
+        let help = diagnostics::parse_hint(code, &span, found_str.as_deref());
+        diagnostics::emit(&diagnostics::Diagnostic {
+            severity: diagnostics::Severity::Error,
+            code: Some("E0002"),
+            title: "syntax error here",
+            file,
+            source: code,
+            span: Some(span),
+            message,
+            help,
+        });
     }
 }
 
@@ -121,12 +138,17 @@ pub fn report_parse_errors(code: &str, file: &str, errors: &[chumsky::error::Sim
 pub fn report_invalid_input(code: &str, file: &str) -> bool {
     let bad = lexer::invalid_spans(code);
     for span in &bad {
-        let (line, col, text) = line_col(code, span.start);
-        eprintln!("❌ Invalid input at {}:{}:{}", file, line, col);
-        eprintln!("   {}", lexer::describe_invalid(&code[span.clone()]));
-        if !text.trim().is_empty() {
-            eprintln!("   {}", text.trim_end());
-        }
+        let desc = lexer::describe_invalid(&code[span.clone()]);
+        diagnostics::emit(&diagnostics::Diagnostic {
+            severity: diagnostics::Severity::Error,
+            code: Some("E0001"),
+            title: "invalid token",
+            file,
+            source: code,
+            span: Some(span.clone()),
+            message: desc.to_string(),
+            help: None,
+        });
     }
     !bad.is_empty()
 }
@@ -197,19 +219,18 @@ pub fn report_unsupported(code: &str, file: &str, items: &[codegen::Unsupported]
         file
     );
     for item in items.iter().take(MAX_REPORTED_UNSUPPORTED) {
-        match &item.span {
-            Some(span) => {
-                let (line, col, text) = line_col(code, span.start);
-                eprintln!("   {}:{}:{}: {}", file, line, col, item.what);
-                if !text.trim().is_empty() {
-                    eprintln!("      {}", text.trim());
-                }
-            }
-            None => eprintln!("   {}", item.what),
-        }
+        diagnostics::emit(&diagnostics::Diagnostic {
+            severity: diagnostics::Severity::Error,
+            code: Some("E0004"),
+            title: "unsupported by this target",
+            file,
+            source: code,
+            span: item.span.clone(),
+            message: item.what.clone(),
+            help: Some("The C/freestanding backend covers a subset of Blaze; use `blaze run` for full dynamic semantics.".to_string()),
+        });
     }
     if items.len() > MAX_REPORTED_UNSUPPORTED {
         eprintln!("   ... and {} more", items.len() - MAX_REPORTED_UNSUPPORTED);
     }
-    eprintln!("   The C backend covers a subset of Blaze. Use `blaze run` instead.");
 }

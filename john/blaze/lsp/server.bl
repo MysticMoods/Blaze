@@ -151,6 +151,7 @@ def initialize(params) {
             "referencesProvider": true,
             "renameProvider": {"prepareProvider": true},
             "completionProvider": {"triggerCharacters": ["."]},
+            "hoverProvider": true,
         },
         "serverInfo": {"name": "blaze-lsp", "version": VERSION},
     }
@@ -275,6 +276,16 @@ def completion(params) {
     return lang.completions(text, at["line"], at["character"], path_of(uri))
 }
 
+def hover(params) {
+    uri = params["textDocument"]["uri"]
+    text = documents.get(uri)
+    if text == nil {
+        return nil
+    }
+    at = params["position"]
+    return lang.hover(text, at["line"], at["character"], path_of(uri))
+}
+
 def did_open(params) {
     document = params["textDocument"]
     documents[document["uri"]] = document["text"]
@@ -311,6 +322,7 @@ requests = {
     "textDocument/prepareRename": prepare_rename,
     "textDocument/rename": rename,
     "textDocument/completion": completion,
+    "textDocument/hover": hover,
 }
 notifications = {
     "textDocument/didOpen": did_open,

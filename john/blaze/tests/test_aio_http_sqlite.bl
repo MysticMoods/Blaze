@@ -1,0 +1,137 @@
+# Verification Gate 3: non-blocking async HTTP + JSON API + SQLite via aio poll loop.
+import aio
+import json
+import sqlite
+
+def expect(label, actual, wanted) {
+    if actual != wanted {
+        throw f"{label}: expected {wanted}, got {actual}"
+    }
+    print(f"{label}: PASSED")
+}
+
+async def read_http_request(conn) {
+    buf = ""
+    expected_len = -1
+    while true {
+        chunk = await aio.tcp_read(conn, 4096)
+        if len(chunk) == 0 {
+            break
+        }
+        buf = buf + chunk.decode()
+        sep = buf.find("\r\n\r\n")
+        if sep >= 0 {
+            if expected_len < 0 {
+                expected_len = 0
+                for line in buf[:sep].split("\r\n") {
+                    if line.lower().startswith("content-length:") {
+                        expected_len = int(line.split(":")[1].strip())
+                    }
+                }
+            }
+            if len(buf) >= sep + 4 + expected_len {
+                break
+            }
+        }
+    }
+    return buf
+}
+
+async def handle_client(conn, db) {
+    raw = await read_http_request(conn)
+    first_line = raw.split("\r\n")[0]
+    parts = first_line.split(" ")
+    method = parts[0]
+    path = parts[1]
+    body_idx = raw.find("\r\n\r\n")
+    body = ""
+    if body_idx >= 0 {
+        body = raw[body_idx + 4:]
+    }
+
+    status = "200 OK"
+    payload = {}
+
+    if method == "POST" and path == "/items" {
+        item = json.loads(body)
+        name = item["name"]
+        qty = item["qty"]
+        sqlite.execute(db, f"INSERT INTO items (name, qty) VALUES ('{name}', {qty})")
+        status = "201 Created"
+        payload = {"stored": name, "qty": qty}
+    } elif method == "GET" and path == "/items" {
+        rows = sqlite.query(db, "SELECT name, qty FROM items ORDER BY id")
+        payload = {"count": len(rows), "items": rows}
+    } else {
+        status = "404 Not Found"
+        payload = {"error": "not found"}
+    }
+
+    resp_json = json.dumps(payload)
+    resp = f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{resp_json}"
+    await aio.tcp_write(conn, resp)
+    aio.tcp_close(conn)
+}
+
+async def server_task(listener, db, total_requests) {
+    workers = []
+    for _ in range(total_requests) {
+        conn = await aio.tcp_accept(listener)
+        workers.append(aio.spawn(handle_client(conn, db)))
+    }
+    for w in workers {
+        await w
+    }
+    aio.tcp_close(listener)
+}
+
+async def http_request(port, method, path, body_obj) {
+    sock = await aio.tcp_connect("127.0.0.1", port)
+    body = ""
+    if body_obj != nil {
+        body = json.dumps(body_obj)
+    }
+    req = f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}"
+    await aio.tcp_write(sock, req)
+    raw = (await aio.tcp_read_all(sock)).decode()
+    aio.tcp_close(sock)
+    sep = raw.find("\r\n\r\n")
+    head = raw[:sep]
+    resp_body = raw[sep + 4:]
+    return {"head": head, "json": json.loads(resp_body)}
+}
+
+async def main() {
+    db = sqlite.connect(":memory:")
+    sqlite.execute(db, "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, qty INTEGER NOT NULL)")
+
+    listener = aio.tcp_listen(0, "127.0.0.1")
+    addr = aio.local_address(listener)
+    port = int(addr.split(":")[1])
+    expect("listener port assigned", port > 0, true)
+
+    srv = aio.spawn(server_task(listener, db, 3))
+
+    r1, r2 = await aio.gather(
+        http_request(port, "POST", "/items", {"name": "pico", "qty": 2}),
+        http_request(port, "POST", "/items", {"name": "sensor", "qty": 5})
+    )
+    expect("POST 1 status", "201 Created" in r1["head"], true)
+    expect("POST 2 status", "201 Created" in r2["head"], true)
+
+    r3 = await http_request(port, "GET", "/items", nil)
+    expect("GET status", "200 OK" in r3["head"], true)
+    data = r3["json"]
+    expect("SQLite row count", data["count"], 2)
+
+    names = [row["name"] for row in data["items"]]
+    expect("stored pico", "pico" in names, true)
+    expect("stored sensor", "sensor" in names, true)
+
+    await srv
+    return data["count"]
+}
+
+count = aio.run(main())
+expect("final count", count, 2)
+print("test_aio_http_sqlite: ALL PASSED")

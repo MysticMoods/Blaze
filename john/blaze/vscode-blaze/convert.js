@@ -59,7 +59,20 @@ function completionItem(vscode, item) {
   const kind = item.kind ? item.kind - 1 : (vscode.CompletionItemKind ? vscode.CompletionItemKind.Variable : 5);
   const out = new vscode.CompletionItem(item.label, kind);
   if (item.detail) out.detail = item.detail;
+  if (Array.isArray(item.additionalTextEdits) && vscode.TextEdit) {
+    out.additionalTextEdits = item.additionalTextEdits.map((e) =>
+      vscode.TextEdit.replace(range(vscode, e.range), e.newText),
+    );
+  }
   return out;
 }
 
-module.exports = { range, severity, diagnostic, documentSymbol, location, workspaceEdit, completionItem };
+function hover(vscode, h) {
+  if (!h || !h.contents) return undefined;
+  const text = typeof h.contents === "string" ? h.contents : h.contents.value || "";
+  const md = vscode.MarkdownString ? new vscode.MarkdownString(text) : text;
+  const r = h.range ? range(vscode, h.range) : undefined;
+  return new vscode.Hover(md, r);
+}
+
+module.exports = { range, severity, diagnostic, documentSymbol, location, workspaceEdit, completionItem, hover };

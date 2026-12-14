@@ -259,6 +259,11 @@ impl VM {
         Self::in_isolate(program, Rc::new(crate::instructions::Isolate::new()))
     }
 
+    /// Restrict this VM's sandbox to exactly `capabilities`.
+    pub fn set_capabilities(&mut self, capabilities: &[crate::sandbox::Capability]) {
+        self.isolate.sandbox.set_granted(capabilities);
+    }
+
     fn in_isolate(program: &CompiledProgram, isolate: Rc<crate::instructions::Isolate>) -> Self {
         // The builtins and globals built below are allocations of this VM's.
         let _entered = crate::instructions::enter_isolate(&isolate);
@@ -321,7 +326,7 @@ impl VM {
                         .to_string(),
                 ),
                 other => {
-                    let items = sequence_items(other).ok_or_else(|| {
+                    let items = try_sequence_items(other)?.ok_or_else(|| {
                         format!("bytes() requires text or a sequence, got {}", type_name(other))
                     })?;
                     let mut out = Vec::with_capacity(items.len());
@@ -349,7 +354,15 @@ impl VM {
                     if *n < 0 {
                         return Err("bytearray: negative count".to_string());
                     }
-                    Ok(Value::new_list(vec![Value::Int(0); *n as usize]))
+                    let count = usize::try_from(*n).map_err(|_| {
+                        format!("MemoryError: bytearray length {} exceeds addressable memory", n)
+                    })?;
+                    crate::sandbox::check_collection_len(
+                        count,
+                        std::mem::size_of::<Value>(),
+                        "bytearray",
+                    )?;
+                    Ok(Value::new_list(vec![Value::Int(0); count]))
                 }
                 Some(Value::Bytes(b)) => {
                     let items = b.iter().map(|&x| Value::Int(x as i64)).collect();
@@ -360,7 +373,7 @@ impl VM {
                     Ok(Value::new_list(items))
                 }
                 Some(other) => {
-                    let items = sequence_items(other).ok_or_else(|| {
+                    let items = try_sequence_items(other)?.ok_or_else(|| {
                         format!("bytearray() requires int, text or a sequence, got {}", type_name(other))
                     })?;
                     let mut out = Vec::with_capacity(items.len());
@@ -1312,6 +1325,14 @@ impl VM {
         {
             return false;
         }
+        if self
+            .isolate
+            .sandbox
+            .check_depth(self.frames.len() + 1, self.stack.len() + sig.slot_count)
+            .is_err()
+        {
+            return false;
+        }
         self.stack.truncate(self.stack.len() - callee);
         // The arguments are already in place as the callee's first slots; a
         // bound receiver goes beneath them as slot 0, and the rest of the
@@ -1430,6 +1451,14 @@ impl VM {
                     || sig.is_async
                     || sig.slot_count < count + 1
                     || self.stack.len() < count + 1
+                {
+                    return false;
+                }
+                if self
+                    .isolate
+                    .sandbox
+                    .check_depth(self.frames.len() + 1, self.stack.len() + sig.slot_count)
+                    .is_err()
                 {
                     return false;
                 }
@@ -1819,12 +1848,16 @@ impl VM {
 
     /// Push `frame`, with `slots` -- from `bind_arguments` -- as its locals on
     /// top of the stack.
-    pub(crate) fn enter_frame(&mut self, mut frame: Frame, slots: Vec<Value>) {
+    pub(crate) fn enter_frame(&mut self, mut frame: Frame, slots: Vec<Value>) -> Result<(), String> {
+        let next_depth = self.frames.len() + 1;
+        let next_stack = self.stack.len().saturating_add(slots.len());
+        self.isolate.sandbox.check_depth(next_depth, next_stack)?;
         frame.base = self.stack.len();
         frame.locals = slots.len();
         self.stack.extend(slots);
         self.frames.push(frame);
         self.sync_base();
+        Ok(())
     }
 
     /// Run instructions through `fast_step` until one of them needs the general
@@ -2023,18 +2056,34 @@ impl VM {
                             // `extend`.
                             let res = match (&a, &b) {
                                 (Value::Str(x), Value::Str(y)) => {
-                                    let mut joined = String::with_capacity(x.len() + y.len());
+                                    let total = x.len().checked_add(y.len()).ok_or_else(|| {
+                                        "MemoryError: string concatenation size overflow".to_string()
+                                    })?;
+                                    crate::sandbox::check_string_bytes(total, "string concatenation")?;
+                                    let mut joined = String::with_capacity(total);
                                     joined.push_str(x);
                                     joined.push_str(y);
                                     Value::Str(joined.into())
                                 }
                                 (Value::Bytes(x), Value::Bytes(y)) => {
-                                    let mut out = Vec::with_capacity(x.len() + y.len());
+                                    let total = x.len().checked_add(y.len()).ok_or_else(|| {
+                                        "MemoryError: bytes concatenation size overflow".to_string()
+                                    })?;
+                                    crate::sandbox::check_string_bytes(total, "bytes concatenation")?;
+                                    let mut out = Vec::with_capacity(total);
                                     out.extend_from_slice(x);
                                     out.extend_from_slice(y);
                                     Value::Bytes(Rc::new(out))
                                 }
                                 (Value::List(x), Value::List(y)) => {
+                                    let total = x.borrow().len().checked_add(y.borrow().len()).ok_or_else(|| {
+                                        "MemoryError: list concatenation length overflow".to_string()
+                                    })?;
+                                    crate::sandbox::check_collection_len(
+                                        total,
+                                        std::mem::size_of::<Value>(),
+                                        "list concatenation",
+                                    )?;
                                     let mut out = x.borrow().clone();
                                     // Borrowed separately, since `xs + xs` is the
                                     // same cell twice and a second `borrow_mut`
@@ -2043,6 +2092,14 @@ impl VM {
                                     Value::new_list(out)
                                 }
                                 (Value::Tuple(x), Value::Tuple(y)) => {
+                                    let total = x.len().checked_add(y.len()).ok_or_else(|| {
+                                        "MemoryError: tuple concatenation length overflow".to_string()
+                                    })?;
+                                    crate::sandbox::check_collection_len(
+                                        total,
+                                        std::mem::size_of::<Value>(),
+                                        "tuple concatenation",
+                                    )?;
                                     let mut out = x.to_vec();
                                     out.extend(y.iter().cloned());
                                     Value::Tuple(out.into())
@@ -2921,7 +2978,7 @@ impl VM {
                                         self.stack.push(Self::new_generator(frame, slots));
                                     } else {
                                         self.frames.last_mut().unwrap().pc = pc;
-                                        self.enter_frame(frame, slots);
+                                        self.enter_frame(frame, slots)?;
                                         pc = start_pc;
                                     }
                                 }
@@ -2997,7 +3054,7 @@ impl VM {
                                         self.stack.push(Self::new_generator(frame, new_variables));
                                     } else {
                                         self.frames.last_mut().unwrap().pc = pc;
-                                        self.enter_frame(frame, new_variables);
+                                        self.enter_frame(frame, new_variables)?;
                                         pc = start_pc;
                                     }
                                 }
@@ -3058,7 +3115,7 @@ impl VM {
                                         self.stack.push(Self::new_generator(frame, new_variables));
                                     } else {
                                         self.frames.last_mut().unwrap().pc = pc;
-                                        self.enter_frame(frame, new_variables);
+                                        self.enter_frame(frame, new_variables)?;
                                         pc = start_pc;
                                     }
                                 }
@@ -3385,7 +3442,7 @@ impl VM {
 
                             match replacement {
                                 Some(value) => {
-                                    let items = sequence_items(&value)
+                                    let items = try_sequence_items(&value)?
                                         .ok_or_else(|| {
                                             format!(
                                                 "Can only assign a sequence to a slice, got {}",
@@ -3488,7 +3545,7 @@ impl VM {
                         }
                         Instruction::ToSet => {
                             let value = self.stack.pop().ok_or("Stack underflow")?;
-                            let items = sequence_items(&value)
+                            let items = try_sequence_items(&value)?
                                 .ok_or_else(|| format!("Cannot build a set from {}", type_name(&value)))?;
                             let mut unique: Vec<Value> = Vec::new();
                             for item in items {
@@ -4311,7 +4368,7 @@ impl VM {
             discard_return: false,
         },
             Vec::new(),
-        );
+        )?;
         self.native_depth += 1;
         let outcome = self.run_until(base);
         self.native_depth -= 1;
@@ -4388,7 +4445,7 @@ impl VM {
             discard_return: false,
         },
             Vec::new(),
-        );
+        )?;
         let outcome = self
             .run_until(frames)
             .map_err(|e| if e.starts_with("Traceback") { e } else { self.traceback(&e) });
@@ -4625,7 +4682,7 @@ impl VM {
             discard_return: false,
         },
             slots,
-        );
+        )?;
         Ok(Some(entry.start))
     }
 
@@ -5407,7 +5464,7 @@ impl VM {
             discard_return: true,
         },
             slots,
-        );
+        )?;
         Ok(Some(init.start))
     }
 
@@ -5576,6 +5633,13 @@ impl VM {
         let base_frames = self.frames.len();
         let base_stack = self.stack.len();
         let base_handlers = self.try_handlers.len();
+        if let Err(err) = self.isolate.sandbox.check_depth(
+            base_frames + 1,
+            base_stack.saturating_add(saved_stack.len()).saturating_add(1),
+        ) {
+            self.throwing = None;
+            return Err(err);
+        }
         self.stack.extend(saved_stack);
         // Re-install the body's own `try` handlers, rebased onto where the frame
         // and stack sit *this* time — a later resume is at a different depth, and
@@ -5726,7 +5790,7 @@ impl VM {
     /// (`sorted`, `sum`, `list`, ...) call, so `sorted(iter(xs))` and
     /// `sum(my_iterable)` work rather than reporting "not iterable".
     pub fn iterable_to_vec(&mut self, value: &Value) -> Result<Vec<Value>, String> {
-        if let Some(items) = sequence_items(value) {
+        if let Some(items) = try_sequence_items(value)? {
             return Ok(items);
         }
         let iter = self.make_iterator(value.clone())?;
@@ -5737,6 +5801,11 @@ impl VM {
         self.root(iter.clone());
         let mut items = Vec::new();
         while let Some(v) = self.advance_iterator(&state)? {
+            self.isolate.sandbox.check_collection_len(
+                items.len() + 1,
+                std::mem::size_of::<Value>(),
+                "iterable",
+            )?;
             // Each step may run Blaze code (a generator body, a `__next__`, a
             // `map` function) and so a collection; what has been drained so far
             // is held only here.
@@ -6200,7 +6269,7 @@ impl VM {
         }
 
         let base = self.frames.len();
-        self.enter_frame(frame, slots);
+        self.enter_frame(frame, slots)?;
 
         self.native_depth += 1;
         let outcome = self.run_until(base);
@@ -6233,6 +6302,15 @@ pub(crate) fn resolve_index(idx: i64, len: usize, kind: &str) -> Result<usize, S
         ));
     }
     Ok(adjusted as usize)
+}
+
+/// The elements of anything list-like, as an owned vector, checking
+/// collection-size limits before materializing a lazy `range`.
+pub(crate) fn try_sequence_items(v: &Value) -> Result<Option<Vec<Value>>, String> {
+    match v {
+        Value::Range(r) => Ok(Some(Value::try_range_to_vec(r.0, r.1, r.2)?)),
+        _ => Ok(sequence_items(v)),
+    }
 }
 
 /// The elements of anything list-like, as an owned vector.
@@ -6288,30 +6366,69 @@ fn slice_insert_point(start: Option<i64>, len: usize) -> usize {
 /// result is capped so that `"x" * 10_000_000_000` reports a length rather than
 /// trying to allocate it.
 fn repeat_sequence(sequence: &Value, count: &Value) -> Option<Result<Value, String>> {
-    const MAX_REPEAT: i64 = 1 << 30;
-
     let times = match count {
         Value::Int(n) => *n,
         Value::Bool(b) => i64::from(*b),
         _ => return None,
     };
 
-    let length = match sequence {
-        Value::Str(s) => s.len() as i64,
-        Value::Bytes(b) => b.len() as i64,
-        Value::List(items) => items.borrow().len() as i64,
-        Value::Tuple(items) => items.len() as i64,
+    let (byte_len, elem_len, is_bytes) = match sequence {
+        Value::Str(s) => (s.len(), s.len(), true),
+        Value::Bytes(b) => (b.len(), b.len(), true),
+        Value::List(items) => (0, items.borrow().len(), false),
+        Value::Tuple(items) => (0, items.len(), false),
         _ => return None,
     };
 
-    if times > 0 && length.saturating_mul(times) > MAX_REPEAT {
-        return Some(Err(format!(
-            "repeating this sequence {} times would need {} elements",
-            times,
-            length.saturating_mul(times)
-        )));
+    let n = if times <= 0 {
+        0usize
+    } else {
+        match usize::try_from(times) {
+            Ok(n) => n,
+            Err(_) => {
+                if elem_len == 0 {
+                    0
+                } else {
+                    return Some(Err(format!(
+                        "MemoryError: repeating this sequence {} times exceeds addressable memory",
+                        times
+                    )));
+                }
+            }
+        }
+    };
+
+    if is_bytes {
+        let total_bytes = match byte_len.checked_mul(n) {
+            Some(total) => total,
+            None => {
+                return Some(Err(format!(
+                    "MemoryError: repeating this sequence {} times overflows size",
+                    times
+                )));
+            }
+        };
+        if let Err(e) = crate::sandbox::check_string_bytes(total_bytes, "sequence repetition") {
+            return Some(Err(e));
+        }
+    } else {
+        let total_elems = match elem_len.checked_mul(n) {
+            Some(total) => total,
+            None => {
+                return Some(Err(format!(
+                    "MemoryError: repeating this sequence {} times overflows length",
+                    times
+                )));
+            }
+        };
+        if let Err(e) = crate::sandbox::check_collection_len(
+            total_elems,
+            std::mem::size_of::<Value>(),
+            "sequence repetition",
+        ) {
+            return Some(Err(e));
+        }
     }
-    let n = times.max(0) as usize;
 
     Some(Ok(match sequence {
         Value::Str(s) => Value::Str(crate::text::Text::from(s.repeat(n))),

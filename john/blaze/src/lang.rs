@@ -139,6 +139,37 @@ pub fn load() -> Value {
             _ => Err("lang.completions expects (source, line, character, [path])".to_string()),
         }),
     );
+    dict.insert(
+        "hover".to_string(),
+        Value::NativeFunction(|args| match (args.first(), args.get(1), args.get(2)) {
+            (Some(Value::Str(source)), Some(Value::Int(line)), Some(Value::Int(character))) => {
+                let path = match args.get(3) {
+                    Some(Value::Str(p)) => Some(std::path::PathBuf::from(p.as_str())),
+                    _ => None,
+                };
+                let offset = offset_of(source, (*line).max(0) as usize, (*character).max(0) as usize);
+                Ok(match hover(source, offset, path.as_deref()) {
+                    Some((span, markdown)) => {
+                        let mut contents = HashMap::new();
+                        contents.insert(
+                            "kind".to_string(),
+                            Value::Str(crate::text::Text::from("markdown")),
+                        );
+                        contents.insert(
+                            "value".to_string(),
+                            Value::Str(crate::text::Text::from(markdown)),
+                        );
+                        let mut fields = HashMap::new();
+                        fields.insert("contents".to_string(), dict_from_strings(contents));
+                        fields.insert("range".to_string(), range_value(source, &span));
+                        dict_from_strings(fields)
+                    }
+                    None => Value::Nil,
+                })
+            }
+            _ => Err("lang.hover expects (source, line, character, [path])".to_string()),
+        }),
+    );
     dict_from_strings(dict)
 }
 
@@ -330,6 +361,12 @@ fn resolve(
     }
     if let Some(c) = program.classes.iter().find(|c| c.name == name) {
         return Some(name_in(source, &c.span, &c.name));
+    }
+    if let Some(s) = program.structs.iter().find(|s| s.name == name) {
+        return Some(name_in(source, &s.span, &s.name));
+    }
+    if let Some(e) = program.enums.iter().find(|e| e.name == name) {
+        return Some(name_in(source, &e.span, &e.name));
     }
     first_binding(source, &program.statements, name)
 }
@@ -713,6 +750,26 @@ fn symbols(source: &str) -> Vec<Symbol> {
             children,
         });
     }
+    for s in &program.structs {
+        let mut children: Vec<Symbol> = s.methods.iter().map(|m| function(m, "method")).collect();
+        children.sort_by_key(|c| c.span.start);
+        out.push(Symbol {
+            name: s.name.clone(),
+            kind: "class",
+            name_span: name_in(source, &s.span, &s.name),
+            span: s.span.clone(),
+            children,
+        });
+    }
+    for e in &program.enums {
+        out.push(Symbol {
+            name: e.name.clone(),
+            kind: "class",
+            name_span: name_in(source, &e.span, &e.name),
+            span: e.span.clone(),
+            children: Vec::new(),
+        });
+    }
     // The parser desugars `@deco def f` into an `f = deco(f)` statement placed
     // on the `def`; that is not a variable of the module.
     let functions: std::collections::HashSet<&str> =
@@ -793,26 +850,305 @@ fn check(source: &str) -> Vec<Diagnostic> {
         }
     };
 
+    let mode = detect_check_mode(source, &program);
     let mut out = Vec::new();
-    if let Err(error) = crate::typechecker::check_program(&program) {
-        out.push(Diagnostic {
-            span: error.span.unwrap_or(0..0),
-            severity: "error",
-            message: error.message,
-        });
-    }
-    for warning in crate::typechecker::collect_warnings(&program) {
-        out.push(Diagnostic {
-            span: warning.span.unwrap_or(0..0),
-            severity: "warning",
-            message: warning.message,
-        });
+    match mode {
+        crate::typechecker::CheckMode::Advisory => {
+            if let Err(error) = crate::typechecker::check_program(&program) {
+                out.push(Diagnostic {
+                    span: error.span.unwrap_or(0..0),
+                    severity: "error",
+                    message: error.message,
+                });
+            }
+            for warning in crate::typechecker::collect_warnings(&program) {
+                out.push(Diagnostic {
+                    span: warning.span.unwrap_or(0..0),
+                    severity: "warning",
+                    message: warning.message,
+                });
+            }
+        }
+        strict_or_freestanding => {
+            if let Err(errors) =
+                crate::typechecker::check_program_with_mode(&program, strict_or_freestanding)
+            {
+                for error in errors {
+                    out.push(Diagnostic {
+                        span: error.span.unwrap_or(0..0),
+                        severity: "error",
+                        message: error.message,
+                    });
+                }
+            }
+        }
     }
     out
 }
 
+fn detect_check_mode(source: &str, program: &crate::ast::Program) -> crate::typechecker::CheckMode {
+    let has_dec = |name: &str| {
+        program.functions.iter().any(|f| {
+            f.decorators.iter().any(|d| match d {
+                crate::ast::Expr::Variable(v) => v == name,
+                crate::ast::Expr::Call { callee, .. } => {
+                    matches!(&**callee, crate::ast::Expr::Variable(v) if v == name)
+                }
+                _ => false,
+            })
+        })
+    };
+    if source.lines().any(|l| l.trim() == "# @freestanding")
+        || has_dec("section")
+        || has_dec("interrupt")
+        || !program.externs.is_empty()
+        || program.functions.iter().any(|f| {
+            f.decorators.iter().any(|d| matches!(d, crate::ast::Expr::Call { callee, .. } if matches!(&**callee, crate::ast::Expr::Variable(v) if v == "section" || v == "interrupt")))
+        })
+    {
+        return crate::typechecker::CheckMode::Freestanding;
+    }
+    if source.lines().any(|l| l.trim() == "# @strict") || has_dec("wasm_export") || has_dec("strict") {
+        return crate::typechecker::CheckMode::Strict;
+    }
+    crate::typechecker::CheckMode::Advisory
+}
+
+pub fn hover(
+    source: &str,
+    offset: usize,
+    path: Option<&std::path::Path>,
+) -> Option<(std::ops::Range<usize>, String)> {
+    let program = parse(source)?;
+    let tokens = name_tokens(source);
+    let at = tokens
+        .iter()
+        .find(|t| t.span.start <= offset && offset <= t.span.end)?;
+
+    if at.attribute {
+        if let Some((obj, obj_at)) = at.object.as_ref() {
+            if obj == "web" {
+                if let Some(wb) = crate::wasm::lookup_web_binding(&at.name) {
+                    let ps: Vec<String> = wb
+                        .param_types
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            let ts = match t {
+                                crate::wasm::BlazeTypeTag::Str => "str",
+                                crate::wasm::BlazeTypeTag::I32 => "i32",
+                            };
+                            format!("arg{}: {}", i, ts)
+                        })
+                        .collect();
+                    let ret = match wb.return_tag {
+                        Some(crate::wasm::BlazeTypeTag::Str) => "str",
+                        Some(crate::wasm::BlazeTypeTag::I32) => "i32",
+                        None => "nil",
+                    };
+                    return Some((
+                        at.span.clone(),
+                        format!("```blaze\ndef web.{}({}) -> {}\n```", wb.name, ps.join(", "), ret),
+                    ));
+                }
+            }
+            if let Some(bound) = resolve(source, &program, obj, *obj_at) {
+                let binding = import_binding(source, &program.statements, bound.start).or_else(|| {
+                    program
+                        .functions
+                        .iter()
+                        .chain(program.classes.iter().flat_map(|c| c.methods.iter()))
+                        .find_map(|f| import_binding(source, &f.body, bound.start))
+                });
+                if let Some(ImportBinding::Module(module)) = binding {
+                    if let Some(mfile) = module_file(&module, path) {
+                        if let Ok(mtext) = std::fs::read_to_string(&mfile) {
+                            if let Some(mprog) = parse(&mtext) {
+                                if let Some(md) = describe_symbol_in_program(&mprog, &at.name, offset) {
+                                    return Some((at.span.clone(), md));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(md) = describe_symbol_in_program(&program, &at.name, offset) {
+        return Some((at.span.clone(), md));
+    }
+
+    // Check cross-file `from module import name` definitions.
+    if let Some(found) = definition_anywhere(source, offset, path) {
+        if found.file.is_some() {
+            if let Some(mprog) = parse(&found.text) {
+                if let Some(md) = describe_symbol_in_program(&mprog, &at.name, found.span.start) {
+                    return Some((at.span.clone(), md));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn describe_symbol_in_program(
+    program: &crate::ast::Program,
+    name: &str,
+    offset: usize,
+) -> Option<String> {
+    if let Some(f) = program.functions.iter().find(|f| f.name == name) {
+        return Some(format_func_hover(f));
+    }
+    if let Some(s) = program.structs.iter().find(|s| s.name == name) {
+        let fields: Vec<String> = s
+            .fields
+            .iter()
+            .map(|(fnm, fty)| format!("    {}: {}", fnm, fty.render()))
+            .collect();
+        let body = if fields.is_empty() {
+            String::new()
+        } else {
+            format!("\n{}\n", fields.join("\n"))
+        };
+        return Some(format!("```blaze\nstruct {} {{{}}}\n```", s.name, body));
+    }
+    if let Some(e) = program.enums.iter().find(|e| e.name == name) {
+        let vars: Vec<String> = e
+            .variants
+            .iter()
+            .map(|(v, ts)| {
+                if ts.is_empty() {
+                    format!("    {v}")
+                } else {
+                    let pt: Vec<String> = ts.iter().map(|t| t.render()).collect();
+                    format!("    {v}({})", pt.join(", "))
+                }
+            })
+            .collect();
+        return Some(format!("```blaze\nenum {} {{\n{}\n}}\n```", e.name, vars.join("\n")));
+    }
+    if let Some(c) = program.classes.iter().find(|c| c.name == name) {
+        let bases = if c.extends.is_empty() {
+            String::new()
+        } else {
+            format!(" extends {}", c.extends.join(", "))
+        };
+        return Some(format!("```blaze\nclass {}{}\n```", c.name, bases));
+    }
+    if let Some(g) = program.globals.iter().find(|g| g.name == name) {
+        let kw = if g.is_const {
+            "const"
+        } else if g.is_mut {
+            "static mut"
+        } else {
+            "static"
+        };
+        return Some(format!("```blaze\n{kw} {}: {}\n```", g.name, g.ty.render()));
+    }
+    if let Some(ext) = program.externs.iter().find(|e| e.name == name) {
+        let ps: Vec<String> = ext
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, p.ty.render()))
+            .collect();
+        let ret = ext
+            .return_type
+            .as_ref()
+            .map(|t| format!(" -> {}", t.render()))
+            .unwrap_or_default();
+        return Some(format!("```blaze\nextern def {}({}){}\n```", ext.name, ps.join(", "), ret));
+    }
+
+    // Parameters / annotated locals inside enclosing function.
+    let mut candidates: Vec<&crate::ast::FunctionDef> = program.functions.iter().collect();
+    candidates.extend(program.classes.iter().flat_map(|c| c.methods.iter()));
+    candidates.extend(program.structs.iter().flat_map(|s| s.methods.iter()));
+    while let Some(inside) = candidates.iter().copied().find(|f| f.span.contains(&offset)) {
+        if let Some(p) = inside.params.iter().find(|p| p.name == name) {
+            return Some(format!("```blaze\n(parameter) {}: {}\n```", p.name, p.ty.render()));
+        }
+        if let Some(ty) = find_assigned_type(&inside.body, name) {
+            return Some(format!("```blaze\n(local) {}: {}\n```", name, ty));
+        }
+        candidates = nested_functions(&inside.body);
+    }
+    if let Some(ty) = find_assigned_type(&program.statements, name) {
+        return Some(format!("```blaze\n(variable) {}: {}\n```", name, ty));
+    }
+    None
+}
+
+fn format_func_hover(f: &crate::ast::FunctionDef) -> String {
+    let prefix = if f.is_async { "async def" } else { "def" };
+    let ps: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| {
+            if matches!(p.ty, crate::ast::BlazeType::Any) {
+                p.name.clone()
+            } else {
+                format!("{}: {}", p.name, p.ty.render())
+            }
+        })
+        .collect();
+    let ret = f
+        .return_type
+        .as_ref()
+        .map(|t| format!(" -> {}", t.render()))
+        .unwrap_or_default();
+    let doc = match f.body.first().map(|s| &s.node) {
+        Some(crate::ast::StatementNode::ExprStatement(crate::ast::Expr::String(d))) => {
+            format!("\n\n{}", d.trim())
+        }
+        _ => String::new(),
+    };
+    format!("```blaze\n{} {}({}){}\n```{}", prefix, f.name, ps.join(", "), ret, doc)
+}
+
+fn find_assigned_type(body: &[crate::ast::Statement], name: &str) -> Option<String> {
+    for stmt in body {
+        if let crate::ast::StatementNode::Assignment { names, types, values, .. } = &stmt.node {
+            for (idx, n) in names.iter().enumerate() {
+                if n == name {
+                    if let Some(Some(t)) = types.get(idx) {
+                        return Some(t.render());
+                    }
+                    if let Some(v) = values.get(idx) {
+                        return Some(match v {
+                            crate::ast::Expr::Int(_) | crate::ast::Expr::BigInt(_) => "int".to_string(),
+                            crate::ast::Expr::Float(_) => "float".to_string(),
+                            crate::ast::Expr::String(_) => "str".to_string(),
+                            crate::ast::Expr::Bytes(_) => "bytes".to_string(),
+                            crate::ast::Expr::Bool(_) => "bool".to_string(),
+                            crate::ast::Expr::Nil => "nil".to_string(),
+                            crate::ast::Expr::List(_) => "list".to_string(),
+                            crate::ast::Expr::Dict(_, ) => "dict".to_string(),
+                            crate::ast::Expr::Call { callee, .. } => {
+                                if let crate::ast::Expr::Variable(cn) = &**callee {
+                                    cn.clone()
+                                } else {
+                                    "any".to_string()
+                                }
+                            }
+                            crate::ast::Expr::Instantiate { class_name, .. } => class_name.clone(),
+                            _ => "any".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        for inner in blocks_of(stmt) {
+            if let Some(t) = find_assigned_type(inner, name) {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
 /// A byte offset as a 0-based (line, UTF-16 character) pair.
-fn position(source: &str, offset: usize) -> (usize, usize) {
+pub fn position(source: &str, offset: usize) -> (usize, usize) {
     let mut offset = offset.min(source.len());
     while !source.is_char_boundary(offset) {
         offset -= 1;
@@ -848,6 +1184,24 @@ impl CompletionItem {
         fields.insert("kind".to_string(), Value::Int(self.kind as i64));
         if let Some(detail) = &self.detail {
             fields.insert("detail".to_string(), Value::Str(crate::text::Text::from(detail.clone())));
+            if detail == "auto-import module" {
+                let mut pos = HashMap::new();
+                pos.insert("line".to_string(), Value::Int(0));
+                pos.insert("character".to_string(), Value::Int(0));
+                let mut range = HashMap::new();
+                range.insert("start".to_string(), dict_from_strings(pos.clone()));
+                range.insert("end".to_string(), dict_from_strings(pos));
+                let mut edit = HashMap::new();
+                edit.insert("range".to_string(), dict_from_strings(range));
+                edit.insert(
+                    "newText".to_string(),
+                    Value::Str(crate::text::Text::from(format!("import {}\n", self.label))),
+                );
+                fields.insert(
+                    "additionalTextEdits".to_string(),
+                    Value::new_list(vec![dict_from_strings(edit)]),
+                );
+            }
         }
         dict_from_strings(fields)
     }
@@ -991,6 +1345,26 @@ fn add_class_members(
             add_class_members(base, program, items, seen);
         }
     }
+}
+
+fn struct_members(s: &crate::ast::StructDef) -> Vec<CompletionItem> {
+    let mut items = Vec::new();
+    for (fname, fty) in &s.fields {
+        items.push(CompletionItem {
+            label: fname.clone(),
+            kind: KIND_FIELD,
+            detail: Some(format!("field {}: {}", fname, fty.render())),
+        });
+    }
+    for m in &s.methods {
+        items.push(CompletionItem {
+            label: m.name.clone(),
+            kind: KIND_METHOD,
+            detail: Some(format!("method {}(...)", m.name)),
+        });
+    }
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    items
 }
 
 fn scan_self_fields(
@@ -1154,6 +1528,20 @@ fn completions_including_hidden(
                 }
             }
             if let Some(ref program) = program {
+                if let Some(e) = program.enums.iter().find(|e| e.name == receiver) {
+                    return e
+                        .variants
+                        .iter()
+                        .map(|(v, _)| CompletionItem {
+                            label: v.clone(),
+                            kind: KIND_CONSTANT,
+                            detail: Some(format!("variant {}.{}", e.name, v)),
+                        })
+                        .collect();
+                }
+                if let Some(s) = program.structs.iter().find(|s| s.name == receiver) {
+                    return struct_members(s);
+                }
                 if let Some(class) = program.classes.iter().find(|c| c.name == receiver) {
                     let mut items = Vec::new();
                     let mut seen = HashSet::new();
@@ -1162,6 +1550,9 @@ fn completions_including_hidden(
                     return items;
                 }
                 if let Some(class_name) = find_instantiated_class(program, &receiver, offset) {
+                    if let Some(s) = program.structs.iter().find(|s| s.name == class_name) {
+                        return struct_members(s);
+                    }
                     if let Some(class) = program.classes.iter().find(|c| c.name == class_name) {
                         let mut items = Vec::new();
                         let mut seen = HashSet::new();
@@ -1302,6 +1693,27 @@ fn completions_including_hidden(
                 detail: Some(format!("class {}", c.name)),
             });
         }
+        for s in &program.structs {
+            map.entry(s.name.clone()).or_insert_with(|| CompletionItem {
+                label: s.name.clone(),
+                kind: KIND_CLASS,
+                detail: Some(format!("struct {}", s.name)),
+            });
+        }
+        for e in &program.enums {
+            map.entry(e.name.clone()).or_insert_with(|| CompletionItem {
+                label: e.name.clone(),
+                kind: KIND_CLASS,
+                detail: Some(format!("enum {}", e.name)),
+            });
+        }
+        for g in &program.globals {
+            map.entry(g.name.clone()).or_insert_with(|| CompletionItem {
+                label: g.name.clone(),
+                kind: KIND_CONSTANT,
+                detail: Some(format!("global {}", g.ty.render())),
+            });
+        }
         let mut globals = HashSet::new();
         crate::names::bind_all(&program.statements, &mut globals);
         for name in globals {
@@ -1414,6 +1826,18 @@ fn completions_including_hidden(
             label: kw.to_string(),
             kind: KIND_KEYWORD,
             detail: Some("keyword".to_string()),
+        });
+    }
+
+    // Auto-import completions for stdlib modules not yet imported in this file.
+    for m in crate::stdlib::NATIVE_MODULES
+        .iter()
+        .chain(crate::stdlib::EMBEDDED_MODULES.iter())
+    {
+        map.entry((*m).to_string()).or_insert_with(|| CompletionItem {
+            label: (*m).to_string(),
+            kind: KIND_MODULE,
+            detail: Some("auto-import module".to_string()),
         });
     }
 

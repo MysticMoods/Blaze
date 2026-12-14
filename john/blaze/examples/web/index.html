@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Blaze Full-Stack Web App</title>
+</head>
+<body>
+  <h1>Blaze WASM + Backend Demo</h1>
+  <input id="task-title" value="Ship Blaze 1.0" />
+  <button id="add-btn">Add Task</button>
+  <p id="status">Loading...</p>
+  <ul id="task-list"></ul>
+  <p id="api-response"></p>
+  <canvas id="chart" width="400" height="120"></canvas>
+  <script type="module">
+    import { loadBlazeWasm } from "./client.wasm.js";
+    const app = await loadBlazeWasm("./client.wasm");
+    app.init();
+  </script>
+</body>
+</html>

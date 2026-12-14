@@ -65,6 +65,18 @@ pub fn undefined_names(program: &Program) -> Vec<Warning> {
     for class in &program.classes {
         module.insert(class.name.clone());
     }
+    for s in &program.structs {
+        module.insert(s.name.clone());
+    }
+    for e in &program.enums {
+        module.insert(e.name.clone());
+    }
+    for g in &program.globals {
+        module.insert(g.name.clone());
+    }
+    for ext in &program.externs {
+        module.insert(ext.name.clone());
+    }
     for func in &program.functions {
         module.insert(func.name.clone());
         collect_globals(&func.body, &mut module);
@@ -270,6 +282,7 @@ impl Checker<'_> {
                 }
             }
             StatementNode::NestedFunction(def) => self.function(def, span),
+            StatementNode::Unsafe { body } => self.body(body),
             StatementNode::TryCatch { try_body, catches, finally_body } => {
                 self.body(try_body);
                 // The types in `catch e (TypeError)` are error kinds, which
@@ -313,6 +326,12 @@ impl Checker<'_> {
                 }
             }
             Pattern::As(p, _) => self.pattern(p, span),
+            Pattern::Enum { enum_name, args, .. } => {
+                self.names(std::iter::once(enum_name.as_str()), span);
+                for p in args {
+                    self.pattern(p, span);
+                }
+            }
         }
     }
 
@@ -374,7 +393,9 @@ fn children(e: &Expr) -> Vec<&Expr> {
             std::iter::once(&**first).chain(rest.iter().map(|(_, e)| e)).collect()
         }
         Expr::Conditional { condition, then_val, else_val } => vec![condition, then_val, else_val],
-        Expr::UnaryOp { operand, .. } => vec![operand],
+        Expr::UnaryOp { operand, .. }
+        | Expr::AddressOf { target: operand, .. }
+        | Expr::Cast { value: operand, .. } => vec![operand],
         Expr::Index { array, index } => vec![array, index],
         Expr::Comprehension { element, value, iterable, condition, .. } => {
             let mut out: Vec<&Expr> = vec![iterable, element];
@@ -449,6 +470,7 @@ fn statement_exprs(stmt: &Statement) -> Vec<&Expr> {
         | StatementNode::Global(_)
         | StatementNode::Nonlocal(_)
         | StatementNode::NestedFunction(_)
+        | StatementNode::Unsafe { .. }
         | StatementNode::TryCatch { .. } => Vec::new(),
     }
 }
@@ -500,7 +522,8 @@ fn pointless_in(statements: &[Statement], out: &mut Vec<Warning>) {
             }
             StatementNode::WhileBlock { body, .. }
             | StatementNode::ForBlock { body, .. }
-            | StatementNode::WithBlock { body, .. } => pointless_in(body, out),
+            | StatementNode::WithBlock { body, .. }
+            | StatementNode::Unsafe { body } => pointless_in(body, out),
             StatementNode::TryCatch { try_body, catches, finally_body } => {
                 pointless_in(try_body, out);
                 for clause in catches {
@@ -539,7 +562,9 @@ fn is_pure(e: &Expr) -> bool {
         Expr::Conditional { condition, then_val, else_val } => {
             is_pure(condition) && is_pure(then_val) && is_pure(else_val)
         }
-        Expr::UnaryOp { operand, .. } => is_pure(operand),
+        Expr::UnaryOp { operand, .. }
+        | Expr::AddressOf { target: operand, .. }
+        | Expr::Cast { value: operand, .. } => is_pure(operand),
         Expr::BinaryOp { left, right, .. } => is_pure(left) && is_pure(right),
         // A chain may call a method or read a property; neither is pure.
         Expr::NilCheck { value, .. } | Expr::OptionalChain(value) => is_pure(value),
@@ -600,7 +625,7 @@ pub(crate) fn bind_all(statements: &[Statement], out: &mut HashSet<String>) {
                     bind_all(else_body, out);
                 }
             }
-            StatementNode::WhileBlock { body, .. } => bind_all(body, out),
+            StatementNode::WhileBlock { body, .. } | StatementNode::Unsafe { body } => bind_all(body, out),
             StatementNode::Match { arms, .. } => {
                 for arm in arms {
                     bind_pattern(&arm.pattern, out);
@@ -659,6 +684,11 @@ fn bind_pattern(pattern: &Pattern, out: &mut HashSet<String>) {
             bind_pattern(p, out);
             out.insert(name.clone());
         }
+        Pattern::Enum { args, .. } => {
+            for p in args {
+                bind_pattern(p, out);
+            }
+        }
     }
 }
 
@@ -677,7 +707,8 @@ fn collect_globals(statements: &[Statement], out: &mut HashSet<String>) {
             }
             StatementNode::WhileBlock { body, .. }
             | StatementNode::ForBlock { body, .. }
-            | StatementNode::WithBlock { body, .. } => collect_globals(body, out),
+            | StatementNode::WithBlock { body, .. }
+            | StatementNode::Unsafe { body } => collect_globals(body, out),
             StatementNode::TryCatch { try_body, catches, finally_body } => {
                 collect_globals(try_body, out);
                 for clause in catches {

@@ -1,0 +1,132 @@
+# WASM32 60 FPS Live Oscilloscope Dashboard (`--target wasm32`).
+# Connects over WebSocket, decodes binary packets using shared `protocol.bl`,
+# draws a scrolling waveform on HTML5 Canvas with zero heap growth, and sends
+# binary control commands back to the Telemetry Hub / Pico.
+
+import web
+from protocol import TelemetryPacket, TelemetryCmd, verify_packet, decode_packet, encode_cmd
+
+static mut samples_mv: [i32; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+static mut cmd_tx_buf: [u8; 6] = [0, 0, 0, 0, 0, 0]
+static mut ws_handle: i32 = -1
+static mut write_head: i32 = 0
+static mut total_frames: i32 = 0
+static mut bad_crc_frames: i32 = 0
+static mut last_mv: i32 = 0
+static mut last_seq: i32 = 0
+static mut last_gpio: i32 = 0
+static mut anim_running: i32 = 0
+
+@wasm_export("on_ws_packet")
+def on_ws_packet(buf: [u8; 16], nbytes: i32) -> i32 {
+    if nbytes < 16 {
+        return -1
+    }
+    if not verify_packet(buf) {
+        bad_crc_frames += 1
+        return -2
+    }
+    pkt: TelemetryPacket = decode_packet(buf)
+    last_mv = pkt.sample_mv as i32
+    last_seq = pkt.seq as i32
+    last_gpio = pkt.gpio_state as i32
+    total_frames += 1
+    samples_mv[write_head] = last_mv
+    write_head = (write_head + 1) & 63
+    return last_mv
+}
+
+@wasm_export("draw_once")
+def draw_once() -> nil {
+    web.canvas_clear("#scope", "#090d16")
+    # Horizontal reference grid lines (0V, 1.65V, 3.3V)
+    web.canvas_fill_rect("#scope", 0, 120, 640, 1, "#1e293b")
+    web.canvas_fill_rect("#scope", 0, 60, 640, 1, "#172033")
+    web.canvas_fill_rect("#scope", 0, 180, 640, 1, "#172033")
+
+    web.canvas_begin_path("#scope")
+    for i in range(64) {
+        idx: i32 = (write_head + i) & 63
+        mv: i32 = samples_mv[idx]
+        x: i32 = i * 10
+        y: i32 = 220 - ((mv * 200) // 3300)
+        if i == 0 {
+            web.canvas_move_to("#scope", x, y)
+        } else {
+            web.canvas_line_to("#scope", x, y)
+        }
+    }
+    web.canvas_stroke("#scope", "#22d3ee", 2)
+
+    if last_gpio != 0 {
+        web.canvas_fill_circle("#scope", 616, 22, 8, "#22c55e")
+    } else {
+        web.canvas_fill_circle("#scope", 616, 22, 8, "#334155")
+    }
+    web.canvas_draw_text("#scope", "BLAZE 60FPS SCOPE", 12, 22, "#94a3b8")
+}
+
+@wasm_export("render_loop")
+def render_loop() -> nil {
+    draw_once()
+    if anim_running != 0 {
+        web.request_animation_frame(render_loop)
+    }
+}
+
+@wasm_export("start_scope")
+def start_scope(ws_url: str) -> i32 {
+    ws_handle = web.ws_connect_bin(ws_url, on_ws_packet)
+    anim_running = 1
+    render_loop()
+    web.dom_set_text("#scope-status", "Connected")
+    return ws_handle
+}
+
+@wasm_export("stop_scope")
+def stop_scope() -> nil {
+    anim_running = 0
+}
+
+@wasm_export("send_rate_cmd")
+def send_rate_cmd(hz: i32) -> i32 {
+    encode_cmd(1 as u8, hz as u16, cmd_tx_buf)
+    if ws_handle >= 0 {
+        web.ws_send_bytes(ws_handle, cmd_tx_buf, 6)
+    }
+    return 1
+}
+
+@wasm_export("send_toggle_gpio")
+def send_toggle_gpio() -> i32 {
+    encode_cmd(2 as u8, 1 as u16, cmd_tx_buf)
+    if ws_handle >= 0 {
+        web.ws_send_bytes(ws_handle, cmd_tx_buf, 6)
+    }
+    return 1
+}
+
+@wasm_export("get_total_frames")
+def get_total_frames() -> i32 {
+    return total_frames
+}
+
+@wasm_export("get_bad_crc_frames")
+def get_bad_crc_frames() -> i32 {
+    return bad_crc_frames
+}
+
+@wasm_export("get_last_mv")
+def get_last_mv() -> i32 {
+    return last_mv
+}
+
+@wasm_export("get_last_seq")
+def get_last_seq() -> i32 {
+    return last_seq
+}

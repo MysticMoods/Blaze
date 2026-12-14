@@ -95,12 +95,18 @@ test("diagnostics, the outline, and go-to-definition over one session", async ()
   });
   assert.equal(none, null);
 
+  const hover = await client.request("textDocument/hover", {
+    textDocument: { uri },
+    position: { line: 4, character: 7 },
+  });
+  assert.ok(hover && hover.contents && hover.contents.value.includes("def twice"), "expected hover signature");
+
   await client.stop();
 });
 
 test("an unknown request is an error, and the server carries on", async () => {
   const { client } = await connect();
-  await assert.rejects(client.request("textDocument/hover", {}), (error) => error.code === -32601);
+  await assert.rejects(client.request("textDocument/moniker", {}), (error) => error.code === -32601);
   const symbols = await client.request("textDocument/documentSymbol", { textDocument: { uri: "file:///none.bl" } });
   assert.deepEqual(symbols, []);
   await client.stop();

@@ -21,7 +21,6 @@ enum Alignment {
 
 #[derive(Debug, Clone)]
 enum FieldType {
-    Pad,
     Bool,
     Char,
     Int8,
@@ -121,7 +120,13 @@ fn parse_format(fmt: &str) -> Result<ParsedFormat, String> {
             while let Some(&d) = chars.peek() {
                 if d.is_ascii_digit() {
                     chars.next();
-                    num = num * 10 + d.to_digit(10).unwrap() as usize;
+                    let digit = d.to_digit(10).unwrap() as usize;
+                    num = num
+                        .checked_mul(10)
+                        .and_then(|n| n.checked_add(digit))
+                        .ok_or_else(|| {
+                            "OverflowError: struct format repeat count too large".to_string()
+                        })?;
                 } else {
                     break;
                 }
@@ -144,27 +149,32 @@ fn parse_format(fmt: &str) -> Result<ParsedFormat, String> {
 
         match type_char {
             'x' => {
-                for _ in 0..repeat {
-                    fields.push(ParsedField {
-                        offset,
-                        field_type: FieldType::Pad,
-                    });
-                    offset += 1;
-                }
+                offset = offset
+                    .checked_add(repeat)
+                    .ok_or_else(|| "OverflowError: struct format size overflow".to_string())?;
+                crate::sandbox::check_string_bytes(offset, "struct format")?;
             }
             's' => {
+                let end = offset
+                    .checked_add(repeat)
+                    .ok_or_else(|| "OverflowError: struct format size overflow".to_string())?;
+                crate::sandbox::check_string_bytes(end, "struct format")?;
                 fields.push(ParsedField {
                     offset,
                     field_type: FieldType::Bytes(repeat),
                 });
-                offset += repeat;
+                offset = end;
             }
             'p' => {
+                let end = offset
+                    .checked_add(repeat)
+                    .ok_or_else(|| "OverflowError: struct format size overflow".to_string())?;
+                crate::sandbox::check_string_bytes(end, "struct format")?;
                 fields.push(ParsedField {
                     offset,
                     field_type: FieldType::Pascal(repeat),
                 });
-                offset += repeat;
+                offset = end;
             }
             '?' | 'c' | 'b' | 'B' | 'h' | 'H' | 'i' | 'I' | 'l' | 'L' | 'q' | 'Q' | 'f' | 'd' => {
                 let (elem_size, align) = match type_char {
@@ -193,9 +203,31 @@ fn parse_format(fmt: &str) -> Result<ParsedFormat, String> {
                     _ => unreachable!(),
                 };
 
+                let total_fields = fields
+                    .len()
+                    .checked_add(repeat)
+                    .ok_or_else(|| "OverflowError: struct field count overflow".to_string())?;
+                crate::sandbox::check_collection_len(
+                    total_fields,
+                    std::mem::size_of::<ParsedField>(),
+                    "struct fields",
+                )?;
+                let needed_bytes = repeat
+                    .checked_mul(elem_size)
+                    .and_then(|b| offset.checked_add(b))
+                    .ok_or_else(|| "OverflowError: struct format size overflow".to_string())?;
+                crate::sandbox::check_string_bytes(needed_bytes, "struct format")?;
+
                 for _ in 0..repeat {
                     if alignment == Alignment::Native && align > 1 {
-                        offset = offset.div_ceil(align) * align;
+                        let rem = offset % align;
+                        if rem != 0 {
+                            offset = offset
+                                .checked_add(align - rem)
+                                .ok_or_else(|| {
+                                    "OverflowError: struct format size overflow".to_string()
+                                })?;
+                        }
                         if align > max_align {
                             max_align = align;
                         }
@@ -204,8 +236,11 @@ fn parse_format(fmt: &str) -> Result<ParsedFormat, String> {
                         offset,
                         field_type: ft.clone(),
                     });
-                    offset += elem_size;
+                    offset = offset
+                        .checked_add(elem_size)
+                        .ok_or_else(|| "OverflowError: struct format size overflow".to_string())?;
                 }
+                crate::sandbox::check_string_bytes(offset, "struct format")?;
             }
             other => {
                 return Err(format!(
@@ -217,7 +252,13 @@ fn parse_format(fmt: &str) -> Result<ParsedFormat, String> {
     }
 
     if alignment == Alignment::Native && max_align > 1 {
-        offset = offset.div_ceil(max_align) * max_align;
+        let rem = offset % max_align;
+        if rem != 0 {
+            offset = offset
+                .checked_add(max_align - rem)
+                .ok_or_else(|| "OverflowError: struct format size overflow".to_string())?;
+        }
+        crate::sandbox::check_string_bytes(offset, "struct format")?;
     }
 
     Ok(ParsedFormat {
@@ -228,11 +269,8 @@ fn parse_format(fmt: &str) -> Result<ParsedFormat, String> {
 }
 
 fn pack_fields(parsed: &ParsedFormat, values: &[Value]) -> Result<Vec<u8>, String> {
-    let val_fields: Vec<&ParsedField> = parsed
-        .fields
-        .iter()
-        .filter(|f| !matches!(f.field_type, FieldType::Pad))
-        .collect();
+    crate::sandbox::check_string_bytes(parsed.size, "struct.pack")?;
+    let val_fields = &parsed.fields;
 
     if values.len() != val_fields.len() {
         return Err(format!(
@@ -246,7 +284,6 @@ fn pack_fields(parsed: &ParsedFormat, values: &[Value]) -> Result<Vec<u8>, Strin
 
     for (field, val) in val_fields.iter().zip(values.iter()) {
         match field.field_type {
-            FieldType::Pad => unreachable!(),
             FieldType::Bool => {
                 let b = match val {
                     Value::Bool(b) => *b,
@@ -514,7 +551,6 @@ fn unpack_fields(parsed: &ParsedFormat, buf: &[u8]) -> Result<Vec<Value>, String
 
     for field in &parsed.fields {
         match field.field_type {
-            FieldType::Pad => {}
             FieldType::Bool => {
                 out.push(Value::Bool(buf[field.offset] != 0));
             }

@@ -374,6 +374,50 @@ pub fn compile_to_bytecode(program: Program, offset: usize) -> CompiledProgram {
     {
         let mut loops = Loops::default();
         let mut scope = Scope::Global;
+        for g in program.globals {
+            let stmt = Statement {
+                node: StatementNode::Assignment {
+                    names: vec![g.name],
+                    types: vec![Some(g.ty)],
+                    values: vec![g.value],
+                    star: None,
+                },
+                span: g.span,
+            };
+            compile_statement_in(
+                stmt,
+                &mut instructions,
+                &mut instruction_spans,
+                &mut loops,
+                &mut scope,
+                &mut pending,
+            );
+        }
+        for e in program.enums {
+            let entries = e
+                .variants
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (vname, _))| (Expr::String(vname), Expr::Int(idx as i64)))
+                .collect();
+            let stmt = Statement {
+                node: StatementNode::Assignment {
+                    names: vec![e.name],
+                    types: vec![None],
+                    values: vec![Expr::Dict(entries)],
+                    star: None,
+                },
+                span: e.span,
+            };
+            compile_statement_in(
+                stmt,
+                &mut instructions,
+                &mut instruction_spans,
+                &mut loops,
+                &mut scope,
+                &mut pending,
+            );
+        }
         for stmt in program.statements {
             compile_statement_in(
                 stmt,
@@ -402,7 +446,56 @@ pub fn compile_to_bytecode(program: Program, offset: usize) -> CompiledProgram {
         function_params.insert(name, signature);
     }
 
-    for c in program.classes {
+    let mut all_classes = program.classes;
+    for s in program.structs {
+        let mut methods = s.methods;
+        if !methods.iter().any(|m| m.name == "init") {
+            let mut params = vec![crate::ast::Param {
+                name: "self".to_string(),
+                ty: crate::ast::BlazeType::Any,
+                default: None,
+            }];
+            let mut body = Vec::new();
+            for (fname, fty) in &s.fields {
+                params.push(crate::ast::Param {
+                    name: fname.clone(),
+                    ty: fty.clone(),
+                    default: None,
+                });
+                body.push(Statement {
+                    node: StatementNode::SetProperty {
+                        obj: Expr::Variable("self".to_string()),
+                        property: fname.clone(),
+                        value: Expr::Variable(fname.clone()),
+                    },
+                    span: s.span.clone(),
+                });
+            }
+            methods.push(crate::ast::FunctionDef {
+                name: "init".to_string(),
+                decorators: Vec::new(),
+                params,
+                kwonly: 0,
+                vararg: None,
+                kwarg: None,
+                return_type: None,
+                body,
+                is_async: false,
+                span: s.span.clone(),
+            });
+        }
+        all_classes.push(crate::ast::ClassDef {
+            name: s.name,
+            extends: Vec::new(),
+            fields: Vec::new(),
+            methods,
+            decorators: Vec::new(),
+            annotated: s.fields.into_iter().map(|(n, t)| (n, t, None)).collect(),
+            span: s.span,
+        });
+    }
+
+    for c in all_classes {
         let mut methods = HashMap::new();
         for func in c.methods {
             // The typechecker has already rejected anything unrecognised, so the
@@ -936,6 +1029,11 @@ fn compile_pattern(
                 program[idx] = Instruction::Jump(after);
             }
         }
+        Pattern::Enum { enum_name, variant, .. } => {
+            emit!(subject.load());
+            emit!(Instruction::MatchTest(MatchOp::Class(format!("{enum_name}.{variant}"))));
+            fail_unless!();
+        }
     }
 }
 
@@ -1383,6 +1481,11 @@ pub fn compile_statement_in(
             }
             program.push(Instruction::Throw);
             spans.push(span.clone());
+        }
+        StatementNode::Unsafe { body } => {
+            for s in body {
+                compile_statement_in(s, program, spans, loops, scope, pending);
+            }
         }
         StatementNode::TryCatch { try_body, catches, finally_body } => {
             let setup_idx = program.len();
@@ -2057,6 +2160,12 @@ pub fn compile_expr(
             compile_slice_bounds(start, end, step, program, spans, current_span, scope, pending);
             program.push(Instruction::Slice);
             spans.push(current_span.clone());
+        }
+        Expr::AddressOf { .. } => {
+            compile_expr(&Expr::Nil, program, spans, current_span, scope, pending);
+        }
+        Expr::Cast { value, .. } => {
+            compile_expr(value, program, spans, current_span, scope, pending);
         }
         Expr::UnaryOp { operator, operand } => {
             compile_expr(operand, program, spans, current_span, scope, pending);

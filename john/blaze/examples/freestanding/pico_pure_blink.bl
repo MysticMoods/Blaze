@@ -1,0 +1,45 @@
+# Pure Blaze bare-metal Raspberry Pi Pico (RP2040) onboard LED blink.
+# Zero C headers, zero Pico SDK — compiled natively by Blaze to RP2040 UF2:
+#   blaze build --target rp2040 examples/freestanding/pico_pure_blink.bl
+
+const RESETS_CLR: *mut u32 = 0x4000F000 as *mut u32
+const RESETS_DONE: *u32 = 0x4000C008 as *u32
+const PADS_GPIO25: *mut u32 = 0x4001C068 as *mut u32
+const GPIO25_CTRL: *mut u32 = 0x400140CC as *mut u32
+const SIO_GPIO_OE_SET: *mut u32 = 0xD0000024 as *mut u32
+const SIO_GPIO_OUT_SET: *mut u32 = 0xD0000014 as *mut u32
+const SIO_GPIO_OUT_CLR: *mut u32 = 0xD0000018 as *mut u32
+
+const LED_BIT: u32 = 1 << 25
+
+def delay(cycles: u32) -> nil {
+    i: u32 = 0
+    while i < cycles {
+        i = i + 1
+    }
+}
+
+def main() -> i32 {
+    unsafe {
+        # Release IO_BANK0 (bit 5) and PADS_BANK0 (bit 8) from reset
+        volatile_write(RESETS_CLR, 0x120)
+        while (volatile_read(RESETS_DONE) & 0x120) != 0x120 {
+        }
+
+        # Enable GPIO25 pad output and mux GPIO25 to SIO (FUNCSEL = 5)
+        volatile_write(PADS_GPIO25, 0x56)
+        volatile_write(GPIO25_CTRL, 5)
+
+        # Enable GPIO25 output driver in SIO
+        volatile_write(SIO_GPIO_OE_SET, LED_BIT)
+
+        # Blink onboard LED forever
+        while true {
+            volatile_write(SIO_GPIO_OUT_SET, LED_BIT)
+            delay(400000)
+            volatile_write(SIO_GPIO_OUT_CLR, LED_BIT)
+            delay(400000)
+        }
+    }
+    return 0
+}

@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Blaze 3-Target Live Oscilloscope</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #020617; color: #e2e8f0; margin: 24px; }
+    canvas { border: 1px solid #1e293b; border-radius: 8px; display: block; margin: 16px 0; }
+    button { background: #0284c7; color: #fff; border: 0; padding: 8px 14px; border-radius: 6px; margin-right: 8px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Blaze 3-Target Telemetry &amp; Oscilloscope</h1>
+  <p>Status: <strong id="scope-status">Connecting...</strong></p>
+  <canvas id="scope" width="640" height="240"></canvas>
+  <button id="toggle-led">Toggle Pico GPIO</button>
+  <button id="rate-fast">Set Rate 120 Hz</button>
+  <button id="rate-slow">Set Rate 30 Hz</button>
+  <script type="module">
+    import { loadBlazeWasm } from "./dashboard.wasm.js";
+    const scope = await loadBlazeWasm("./dashboard.wasm");
+    const wsProto = location.protocol === "https:" ? "wss" : "ws";
+    scope.start_scope(`${wsProto}://${location.host}/ws`);
+    document.getElementById("toggle-led").onclick = () => scope.send_toggle_gpio();
+    document.getElementById("rate-fast").onclick = () => scope.send_rate_cmd(120);
+    document.getElementById("rate-slow").onclick = () => scope.send_rate_cmd(30);
+  </script>
+</body>
+</html>

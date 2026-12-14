@@ -1,0 +1,33 @@
+# Freestanding Blaze example for a minimal 64-bit OS kernel
+# Compile with: blaze compile x86_64-kernel examples/freestanding/hello_kernel.bl
+
+@packed
+struct VgaCell {
+    ch: u8
+    attr: u8
+}
+
+enum BootStage {
+    Early,
+    Ready,
+    Halted,
+}
+
+@section(".text.boot")
+@export("kernel_main")
+def kernel_main(vga: *mut u16, magic: u32) -> nil {
+    cell: VgaCell = VgaCell(66, 15)
+    stage: BootStage = BootStage.Ready
+    if magic == 0 {
+        stage = BootStage.Halted
+    }
+    unsafe {
+        if stage.tag == 2 {
+            cell.ch = 69
+        }
+        entry: u16 = ((cell.attr << 8) | cell.ch)
+        volatile_write(vga, entry)
+        asm("cli")
+        asm("hlt")
+    }
+}

@@ -12,7 +12,7 @@ members = ["capi"]
 
 # The one version number, which the C library shares.
 [workspace.package]
-version = "1.2.0"
+version = "1.3.0"
 
 [features]
 # Both are on by default, so a plain `cargo build` is unchanged. They exist so the
@@ -77,3 +77,7 @@ libc = "0.2"
 [build-dependencies]
 # Pure Rust and compiles anywhere; build.rs only invokes it for Windows targets.
 winres = "0.1.12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

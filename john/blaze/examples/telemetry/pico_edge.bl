@@ -1,0 +1,115 @@
+# Bare-metal Raspberry Pi Pico firmware (`--target rp2040` -> .uf2)
+# Uses shared `protocol.bl` (`TelemetryPacket`, `encode_packet`, `verify_cmd`),
+# toggles onboard LED GPIO 25, and streams 16-byte telemetry frames over UART0 TX (GPIO 0).
+
+from protocol import PACKET_MAGIC, TelemetryPacket, encode_packet, verify_cmd
+
+const RESETS_RESET: u32 = 0x4000C000
+const RESETS_DONE: u32 = 0x4000C008
+const IO_BANK0_GPIO0_CTRL: u32 = 0x40014004
+const IO_BANK0_GPIO1_CTRL: u32 = 0x4001400C
+const IO_BANK0_GPIO25_CTRL: u32 = 0x400140CC
+const SIO_GPIO_OE_SET: u32 = 0xD0000024
+const SIO_GPIO_OUT_SET: u32 = 0xD0000014
+const SIO_GPIO_OUT_CLR: u32 = 0xD0000018
+
+const UART0_DR: u32 = 0x40034000
+const UART0_FR: u32 = 0x40034018
+const UART0_IBRD: u32 = 0x40034024
+const UART0_FBRD: u32 = 0x40034028
+const UART0_LCR_H: u32 = 0x4003402C
+const UART0_CR: u32 = 0x40034030
+
+static mut tx_buf: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+static mut rx_cmd: [u8; 6] = [0, 0, 0, 0, 0, 0]
+static mut sample_delay: u32 = 80000
+static mut gpio_led: u32 = 1
+
+def busy_wait(cycles: u32) -> nil {
+    i: u32 = 0
+    while i < cycles {
+        unsafe { asm("nop") }
+        i += 1
+    }
+}
+
+def uart0_putc(ch: u8) -> nil {
+    unsafe {
+        while (volatile_read(UART0_FR as *u32) & 0x20) != 0 {
+            asm("nop")
+        }
+        volatile_write(UART0_DR as *mut u32, ch as u32)
+    }
+}
+
+def hardware_init() -> nil {
+    unsafe {
+        # Release IO_BANK0 (bit 5) and UART0 (bit 22) from reset
+        r: u32 = volatile_read(RESETS_RESET as *u32)
+        volatile_write(RESETS_RESET as *mut u32, r & (~((1 << 5) | (1 << 22))))
+        while (volatile_read(RESETS_DONE as *u32) & ((1 << 5) | (1 << 22))) != ((1 << 5) | (1 << 22)) {
+            asm("nop")
+        }
+        # GPIO0 = UART0 TX (funcsel 2), GPIO1 = UART0 RX (funcsel 2), GPIO25 = SIO LED (funcsel 5)
+        volatile_write(IO_BANK0_GPIO0_CTRL as *mut u32, 2)
+        volatile_write(IO_BANK0_GPIO1_CTRL as *mut u32, 2)
+        volatile_write(IO_BANK0_GPIO25_CTRL as *mut u32, 5)
+        volatile_write(SIO_GPIO_OE_SET as *mut u32, 1 << 25)
+
+        # UART0 115200 8N1 (6 IBRD, 33 FBRD for 12MHz clk_peri)
+        volatile_write(UART0_IBRD as *mut u32, 6)
+        volatile_write(UART0_FBRD as *mut u32, 33)
+        volatile_write(UART0_LCR_H as *mut u32, 0x70)
+        volatile_write(UART0_CR as *mut u32, 0x301)
+    }
+}
+
+def main() -> i32 {
+    hardware_init()
+    seq: u32 = 0
+    rx_idx: i32 = 0
+
+    while true {
+        # Triangle/sawtooth test waveform 150..3150 mV without float/FPU
+        step: u32 = (seq & 63)
+        mv: u32 = 150 + (step * 47)
+        ts: u32 = seq * 16
+
+        if gpio_led != 0 {
+            unsafe { volatile_write(SIO_GPIO_OUT_SET as *mut u32, 1 << 25) }
+        } else {
+            unsafe { volatile_write(SIO_GPIO_OUT_CLR as *mut u32, 1 << 25) }
+        }
+
+        pkt: TelemetryPacket = TelemetryPacket(PACKET_MAGIC, mv as u16, seq, ts, 0 as u8, gpio_led as u8, 0 as u16)
+        encode_packet(pkt, tx_buf)
+        for i in range(16) {
+            uart0_putc(tx_buf[i])
+        }
+
+        # Non-blocking poll for incoming TelemetryCmd frames on UART0 RX
+        unsafe {
+            while (volatile_read(UART0_FR as *u32) & 0x10) == 0 {
+                b: u8 = (volatile_read(UART0_DR as *u32) & 0xFF) as u8
+                rx_cmd[rx_idx] = b
+                rx_idx += 1
+                if rx_idx >= 6 {
+                    rx_idx = 0
+                    if verify_cmd(rx_cmd) {
+                        tag: u32 = rx_cmd[2] as u32
+                        arg: u32 = (rx_cmd[3] as u32) | ((rx_cmd[4] as u32) << 8)
+                        if tag == 1 and arg > 0 {
+                            sample_delay = 1000000 // arg
+                        } elif tag == 2 {
+                            gpio_led = 1 - gpio_led
+                        }
+                    }
+                }
+            }
+        }
+
+        seq += 1
+        busy_wait(sample_delay)
+    }
+    return 0
+}

@@ -130,6 +130,15 @@ async function activate(context) {
         return convert.workspaceEdit(vscode, edit);
       },
     }),
+    vscode.languages.registerHoverProvider(SELECTOR, {
+      async provideHover(doc, position) {
+        const found = await ask("textDocument/hover", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: position.line, character: position.character },
+        });
+        return found ? convert.hover(vscode, found) : undefined;
+      },
+    }),
     vscode.languages.registerCompletionItemProvider(
       SELECTOR,
       {

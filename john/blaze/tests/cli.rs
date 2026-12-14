@@ -171,7 +171,7 @@ fn an_unknown_target_is_refused_and_lists_the_real_ones() {
 #[test]
 fn an_unsupported_construct_is_refused_before_any_toolchain_runs() {
     let sandbox = Sandbox::new("compile_unsupported");
-    sandbox.write("app.bl", "class Point { }\nprint(1)\n");
+    sandbox.write("app.bl", "def g() { yield 1 }\n");
 
     for target in [vec!["compile", "app"], vec!["compile", "exe", "app"]] {
         let output = sandbox.run(&target);
@@ -774,4 +774,84 @@ fn a_repl_error_reports_and_the_session_continues() {
     assert!(err.contains("nope"), "{err}");
     assert!(err.contains("Division by zero"), "{err}");
     assert!(out.contains("4\n"), "the session should continue after an error:\n{out}");
+}
+
+#[test]
+fn blaze_run_enforces_blaze_json_capabilities() {
+    let sandbox = Sandbox::new("manifest_caps");
+    sandbox.write(
+        "blaze.json",
+        r#"{"name": "sandboxed", "version": "0.1.0", "capabilities": ["files"]}"#,
+    );
+    sandbox.write("data.txt", "hello-manifest\n");
+    sandbox.write(
+        "allowed.bl",
+        "import fs\nprint(fs.read_file(\"data.txt\").strip())\n",
+    );
+    sandbox.write("denied_net.bl", "import net\n");
+    sandbox.write("denied_proc.bl", "import process\n");
+
+    let ok_out = sandbox.run(&["run", "allowed.bl"]);
+    assert!(ok_out.status.success(), "{}", stderr(&ok_out));
+    assert_eq!(stdout(&ok_out), "hello-manifest\n");
+
+    for script in ["denied_net.bl", "denied_proc.bl"] {
+        let denied_out = sandbox.run(&["run", script]);
+        assert!(!denied_out.status.success(), "{script} unexpectedly succeeded");
+        let err = stderr(&denied_out);
+        assert!(err.contains("PermissionError"), "{script}: {err}");
+    }
+}
+
+#[test]
+fn blaze_run_verifies_blaze_lock_sha256() {
+    let sandbox = Sandbox::new("lockfile_verify");
+    sandbox.write(
+        "blaze.json",
+        r#"{"name": "locked", "version": "0.1.0", "capabilities": []}"#,
+    );
+    std::fs::create_dir_all(sandbox.path("blaze_packages")).unwrap();
+    let pkg_bytes = "def hello() { return 42 }\n";
+    sandbox.write("blaze_packages/lib.bl", pkg_bytes);
+    sandbox.write("main.bl", "print(\"ok\")\n");
+
+    let digest = blaze::bpm::sha256_hex(pkg_bytes.as_bytes());
+    let lock_json = format!(
+        r#"{{"version":1,"packages":{{"lib":{{"source":"user/lib","path":"blaze_packages/lib.bl","sha256":"{digest}"}}}}}}"#
+    );
+    sandbox.write("blaze.lock", &lock_json);
+
+    let ok_out = sandbox.run(&["run", "main.bl"]);
+    assert!(ok_out.status.success(), "{}", stderr(&ok_out));
+    assert_eq!(stdout(&ok_out), "ok\n");
+
+    // Corrupting the locked package must block execution.
+    sandbox.write("blaze_packages/lib.bl", "def hello() { return 999 }\n");
+    let fail_out = sandbox.run(&["run", "main.bl"]);
+    assert!(!fail_out.status.success());
+    let err = stderr(&fail_out);
+    assert!(err.contains("SHA-256 mismatch"), "{err}");
+}
+
+#[test]
+fn blaze_pkg_and_did_you_mean_cli_work() {
+    let sandbox = Sandbox::new("pkg_and_hints");
+    let init = sandbox.run(&["pkg", "init", "demo_pkg"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    assert!(stdout(&init).contains("demo_pkg"));
+
+    let check = sandbox.run(&["pkg", "check"]);
+    assert!(check.status.success(), "{}", stderr(&check));
+    assert!(stdout(&check).contains("demo_pkg"));
+
+    let verify = sandbox.run(&["pkg", "verify"]);
+    assert!(verify.status.success(), "{}", stderr(&verify));
+
+    let typo_cmd = sandbox.run(&["buidl", "main.bl"]);
+    assert!(!typo_cmd.status.success());
+    assert!(stderr(&typo_cmd).contains("did you mean `blaze build`"), "{}", stderr(&typo_cmd));
+
+    let typo_tgt = sandbox.run(&["build", "--target", "wasm", "main.bl"]);
+    assert!(!typo_tgt.status.success());
+    assert!(stderr(&typo_tgt).contains("did you mean `--target wasm32`"), "{}", stderr(&typo_tgt));
 }

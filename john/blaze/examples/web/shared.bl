@@ -1,0 +1,29 @@
+# Shared domain model and validation used by both Blaze HTTP server and Blaze WASM client.
+
+struct TaskInput {
+    title: str
+    priority: i32
+}
+
+def validate_task(title: str, priority: i32) -> i32 {
+    if len(title) < 3 {
+        return 1
+    }
+    if priority < 1 or priority > 5 {
+        return 2
+    }
+    return 0
+}
+
+def validation_message(code: i32) -> str {
+    if code == 0 {
+        return "Valid task"
+    }
+    if code == 1 {
+        return "Title must be at least 3 characters"
+    }
+    if code == 2 {
+        return "Priority must be between 1 and 5"
+    }
+    return "Unknown validation error"
+}

@@ -1,0 +1,169 @@
+# Pure-Blaze RFC 6455 WebSocket framing + SHA-1 + Base64 codec (works in VM & Native AOT).
+
+def rotl32(v, n) {
+    return ((v << n) | ((v & 0xFFFFFFFF) >> (32 - n))) & 0xFFFFFFFF
+}
+
+def sha1_digest(data) {
+    msg = []
+    for i in range(len(data)) {
+        msg.append(data[i] & 0xFF)
+    }
+    bit_len = len(msg) * 8
+    msg.append(0x80)
+    while (len(msg) % 64) != 56 {
+        msg.append(0)
+    }
+    for shift in [56, 48, 40, 32, 24, 16, 8, 0] {
+        msg.append((bit_len >> shift) & 0xFF)
+    }
+
+    h0 = 0x67452301
+    h1 = 0xEFCDAB89
+    h2 = 0x98BADCFE
+    h3 = 0x10325476
+    h4 = 0xC3D2E1F0
+
+    chunks = len(msg) // 64
+    for c in range(chunks) {
+        off = c * 64
+        w = []
+        for i in range(16) {
+            base = off + i * 4
+            word = ((msg[base] << 24) | (msg[base + 1] << 16) | (msg[base + 2] << 8) | msg[base + 3]) & 0xFFFFFFFF
+            w.append(word)
+        }
+        for i in range(16, 80) {
+            val = rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+            w.append(val)
+        }
+
+        a = h0
+        b = h1
+        cc = h2
+        d = h3
+        e = h4
+
+        for i in range(80) {
+            f = 0
+            k = 0
+            if i < 20 {
+                f = (b & cc) | ((~b) & d)
+                k = 0x5A827999
+            } elif i < 40 {
+                f = b ^ cc ^ d
+                k = 0x6ED9EBA1
+            } elif i < 60 {
+                f = (b & cc) | (b & d) | (cc & d)
+                k = 0x8F1BBCDC
+            } else {
+                f = b ^ cc ^ d
+                k = 0xCA62C1D6
+            }
+            temp = (rotl32(a, 5) + f + e + k + w[i]) & 0xFFFFFFFF
+            e = d
+            d = cc
+            cc = rotl32(b, 30)
+            b = a
+            a = temp
+        }
+
+        h0 = (h0 + a) & 0xFFFFFFFF
+        h1 = (h1 + b) & 0xFFFFFFFF
+        h2 = (h2 + cc) & 0xFFFFFFFF
+        h3 = (h3 + d) & 0xFFFFFFFF
+        h4 = (h4 + e) & 0xFFFFFFFF
+    }
+
+    out = []
+    for h in [h0, h1, h2, h3, h4] {
+        out.append((h >> 24) & 0xFF)
+        out.append((h >> 16) & 0xFF)
+        out.append((h >> 8) & 0xFF)
+        out.append(h & 0xFF)
+    }
+    return out
+}
+
+def base64_encode_bytes(raw) {
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    out = ""
+    n = len(raw)
+    i = 0
+    while i < n {
+        b0 = raw[i] & 0xFF
+        b1 = 0
+        b2 = 0
+        if i + 1 < n { b1 = raw[i + 1] & 0xFF }
+        if i + 2 < n { b2 = raw[i + 2] & 0xFF }
+        triple = (b0 << 16) | (b1 << 8) | b2
+        out += alphabet[(triple >> 18) & 0x3F]
+        out += alphabet[(triple >> 12) & 0x3F]
+        if i + 1 < n {
+            out += alphabet[(triple >> 6) & 0x3F]
+        } else {
+            out += "="
+        }
+        if i + 2 < n {
+            out += alphabet[triple & 0x3F]
+        } else {
+            out += "="
+        }
+        i += 3
+    }
+    return out
+}
+
+def ws_accept_key(client_key) {
+    magic = (client_key.strip() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+    digest = sha1_digest(magic)
+    return base64_encode_bytes(digest)
+}
+
+def ws_encode_frame(opcode, payload_bytes) {
+    n = len(payload_bytes)
+    hdr = [0x80 | (opcode & 0x0F)]
+    if n < 126 {
+        hdr.append(n)
+    } else {
+        hdr.append(126)
+        hdr.append((n >> 8) & 0xFF)
+        hdr.append(n & 0xFF)
+    }
+    return bytes(hdr) + payload_bytes
+}
+
+def ws_try_decode_frame(buf) {
+    n = len(buf)
+    if n < 2 {
+        return nil
+    }
+    b0 = buf[0] & 0xFF
+    b1 = buf[1] & 0xFF
+    opcode = b0 & 0x0F
+    masked = (b1 & 0x80) != 0
+    plen = b1 & 0x7F
+    pos = 2
+    if plen == 126 {
+        if n < 4 { return nil }
+        plen = ((buf[2] & 0xFF) << 8) | (buf[3] & 0xFF)
+        pos = 4
+    }
+    mask_len = 0
+    if masked { mask_len = 4 }
+    if n < pos + mask_len + plen {
+        return nil
+    }
+    mask_off = pos
+    data_off = pos + mask_len
+    payload = []
+    for i in range(plen) {
+        val = buf[data_off + i] & 0xFF
+        if masked {
+            val = val ^ (buf[mask_off + (i % 4)] & 0xFF)
+        }
+        payload.append(val)
+    }
+    rest = buf[data_off + plen:]
+    return {"opcode": opcode, "payload": bytes(payload), "rest": rest}
+}

@@ -50,6 +50,17 @@ class CompletionItem {
     Object.assign(this, { label, kind });
   }
 }
+class MarkdownString {
+  constructor(value) {
+    this.value = value;
+  }
+}
+class Hover {
+  constructor(contents, range) {
+    Object.assign(this, { contents, range });
+  }
+}
+const TextEdit = { replace: (range, newText) => ({ range, newText }) };
 
 function fakeVscode(settings = {}) {
   const recorded = { diagnostics: new Map(), providers: {}, warnings: [], listeners: {} };
@@ -65,6 +76,9 @@ function fakeVscode(settings = {}) {
     Uri,
     WorkspaceEdit,
     CompletionItem,
+    MarkdownString,
+    Hover,
+    TextEdit,
     CompletionItemKind: {
       Text: 0,
       Method: 1,
@@ -125,6 +139,10 @@ function fakeVscode(settings = {}) {
       },
       registerRenameProvider: (_, provider) => {
         recorded.providers.rename = provider;
+        return { dispose() {} };
+      },
+      registerHoverProvider: (_, provider) => {
+        recorded.providers.hover = provider;
         return { dispose() {} };
       },
       registerCompletionItemProvider: (_, provider) => {
@@ -241,6 +259,9 @@ test("the extension wires diagnostics, the outline, and definitions to the edito
   assert.equal(found.uri.toString(), uri);
   assert.deepEqual(found.range.start, { line: 1, character: 4 });
   assert.equal(await recorded.providers.definition.provideDefinition(doc, { line: 4, character: 1 }), undefined);
+
+  const hover = await recorded.providers.hover.provideHover(doc, { line: 4, character: 7 });
+  assert.ok(hover && hover.contents.value.includes("def twice"), "expected hover info in extension");
 
   // Find All References and Rename Symbol, on LIMIT (line 2, in the body).
   const refs = await recorded.providers.references.provideReferences(doc, { line: 2, character: 16 }, {
