@@ -1,0 +1,41 @@
+import path
+import fs
+import testing
+
+# Path normal & edge cases
+testing.assert_eq_str(path.join("src", "main.bl"), "src/main.bl", "basic join")
+testing.assert_eq_str(path.join("src/", "/etc/hosts"), "/etc/hosts", "join absolute rhs resets")
+testing.assert_eq_str(path.join_all(["a", "b", "c.bl"]), "a/b/c.bl", "join_all")
+testing.assert_eq_str(path.dirname("/a/b/c.bl"), "/a/b", "dirname nested")
+testing.assert_eq_str(path.dirname("c.bl"), ".", "dirname bare file")
+testing.assert_eq_str(path.basename("/a/b/c.bl"), "c.bl", "basename")
+testing.assert_eq_str(path.ext("/a/b/c.bl"), ".bl", "ext")
+testing.assert_eq_str(path.ext("README"), "", "no ext")
+testing.assert_eq_str(path.stem("/a/b/c.tar.gz"), "c.tar", "stem")
+testing.assert_eq_str(path.normalize("a/b/../c//./d"), "a/c/d", "normalize lexical")
+testing.assert_eq_bool(path.is_abs("/usr/bin"), true, "is_abs true")
+testing.assert_eq_bool(path.is_abs("usr/bin"), false, "is_abs false")
+
+# Filesystem read/write/append/mkdir_p/remove round-trip
+tmp_dir = "/tmp/blaze_core10_fs_test"
+tmp_file = path.join(tmp_dir, "nested/note.txt")
+testing.assert_eq_bool(fs.mkdir_p(path.dirname(tmp_file)), true, "mkdir_p nested")
+testing.assert_eq_bool(fs.is_dir(tmp_dir), true, "is_dir true")
+testing.assert_eq_bool(fs.write_text(tmp_file, "line1\n"), true, "write_text")
+testing.assert_eq_bool(fs.append_text(tmp_file, "line2\n"), true, "append_text")
+testing.assert_eq_bool(fs.exists(tmp_file), true, "exists true")
+testing.assert_eq_bool(fs.is_file(tmp_file), true, "is_file true")
+testing.assert_eq_str(fs.read_text(tmp_file), "line1\nline2\n", "read_text matches")
+testing.assert_eq_bool(fs.remove_file(tmp_file), true, "remove_file")
+testing.assert_eq_bool(fs.exists(tmp_file), false, "deleted file gone")
+
+# Error path: reading non-existent file
+err = ""
+try {
+    fs.read_text("/tmp/blaze_definitely_missing_xyz_999.txt")
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "", "missing file throws")
+
+print("test_path_fs PASS")

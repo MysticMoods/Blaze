@@ -1,0 +1,40 @@
+import testing
+
+# Normal assertions
+testing.assert_true(1 + 1 == 2, "basic addition")
+testing.assert_eq_int(42, 42, "equal int")
+testing.assert_eq_str("blaze", "blaze", "equal str")
+testing.assert_eq_bool(true, true, "equal bool")
+testing.assert_near(3.14159, 3.1416, 0.001, "near float")
+testing.assert_contains("hello world", "world", "substring")
+
+# Edge assertions
+testing.assert_near(10.0, 10.0, 0.0, "exact zero tolerance")
+testing.assert_eq_str("", "", "empty string equal")
+
+# Error paths
+err = ""
+try {
+    testing.assert_eq_int(1, 2, "mismatch int")
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "got 1, expected 2", "int mismatch error")
+
+err2 = ""
+try {
+    testing.assert_near(1.0, 2.0, 0.1, "far float")
+} catch e {
+    err2 = str(e)
+}
+testing.assert_error_contains(err2, "AssertionError", "near error")
+
+err3 = ""
+try {
+    testing.fail("forced fail")
+} catch e {
+    err3 = str(e)
+}
+testing.assert_error_contains(err3, "forced fail", "explicit fail")
+
+print("test_testing PASS")

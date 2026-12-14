@@ -1,0 +1,16 @@
+# Core 10 stdlib: uuid — RFC 4122 UUID v4 generation & validation
+
+# Format two 64-bit words into a canonical RFC 4122 version 4 UUID string (sets version=4, variant=10xx).
+def v4_from_seed(hi: u64, lo: u64) -> str {
+    throw "not implemented: uuid.v4_from_seed"
+}
+
+# Generate an RFC 4122 v4 UUID string (lowercase 8-4-4-4-12 hex).
+def v4() -> str {
+    throw "not implemented: uuid.v4"
+}
+
+# Return true if `s` is a well-formed 36-char UUID string (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
+def is_valid(s: str) -> bool {
+    throw "not implemented: uuid.is_valid"
+}

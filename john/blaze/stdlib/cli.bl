@@ -1,0 +1,49 @@
+# Core 10 stdlib: cli — positional args, -f/--flag, typed options, and --help formatting
+
+# Create a CLI specification: {"name": str, "summary": str, "flags": [], "options": [], "positionals": []}.
+def new_spec(name: str, summary: str) -> dict[str, str] {
+    throw "not implemented: cli.new_spec"
+}
+
+# Register a boolean flag (-v / --verbose). Mutates/returns spec descriptor.
+def add_flag(flags: list[dict[str, str]], short_opt: str, long_opt: str, help_text: str) -> list[dict[str, str]] {
+    throw "not implemented: cli.add_flag"
+}
+
+# Register a typed option (kind in {"str", "int", "float", "bool"}).
+def add_option(options: list[dict[str, str]], short_opt: str, long_opt: str, kind: str, default_val: str, help_text: str) -> list[dict[str, str]] {
+    throw "not implemented: cli.add_option"
+}
+
+# Register a positional argument spec.
+def add_positional(positionals: list[dict[str, str]], name: str, required: bool, help_text: str) -> list[dict[str, str]] {
+    throw "not implemented: cli.add_positional"
+}
+
+# Parse argv (without argv[0]) against registered flags, options, and positionals.
+# Returns {"ok": "true"|"false", "help": "true"|"false", "error": str, "flags": str, "values": dict[str, str], "positionals": list[str]}.
+def parse(name: str, summary: str, flags: list[dict[str, str]], options: list[dict[str, str]], positionals: list[dict[str, str]], argv: list[str]) -> dict[str, str] {
+    throw "not implemented: cli.parse"
+}
+
+# Parse argv into typed scalar lookups or throw on validation failure / unknown flag / bad int/float.
+def parse_flag_value(argv: list[str], short_opt: str, long_opt: str) -> bool {
+    throw "not implemented: cli.parse_flag_value"
+}
+
+def parse_option_str(argv: list[str], short_opt: str, long_opt: str, default_val: str) -> str {
+    throw "not implemented: cli.parse_option_str"
+}
+
+def parse_option_int(argv: list[str], short_opt: str, long_opt: str, default_val: int) -> int {
+    throw "not implemented: cli.parse_option_int"
+}
+
+def parse_positionals(argv: list[str], value_flags: list[str]) -> list[str] {
+    throw "not implemented: cli.parse_positionals"
+}
+
+# Format --help output matching POSIX CLI conventions.
+def format_help(name: str, summary: str, flags: list[dict[str, str]], options: list[dict[str, str]], positionals: list[dict[str, str]]) -> str {
+    throw "not implemented: cli.format_help"
+}

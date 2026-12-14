@@ -1,0 +1,41 @@
+# Core 10 stdlib: path — POSIX path manipulation in pure Blaze
+
+# Join two path components, avoiding duplicate '/' and respecting absolute rhs.
+def join(a: str, b: str) -> str {
+    throw "not implemented: path.join"
+}
+
+# Join a list of path components.
+def join_all(parts: list[str]) -> str {
+    throw "not implemented: path.join_all"
+}
+
+# Return parent directory path (empty or "." / "/" per POSIX rules).
+def dirname(p: str) -> str {
+    throw "not implemented: path.dirname"
+}
+
+# Return final path component (empty string for trailing slash or empty input).
+def basename(p: str) -> str {
+    throw "not implemented: path.basename"
+}
+
+# Return file extension including leading dot (e.g. ".bl"), or "" if none.
+def ext(p: str) -> str {
+    throw "not implemented: path.ext"
+}
+
+# Return basename without its trailing extension.
+def stem(p: str) -> str {
+    throw "not implemented: path.stem"
+}
+
+# Collapse redundant slashes, ".", and ".." segments lexically.
+def normalize(p: str) -> str {
+    throw "not implemented: path.normalize"
+}
+
+# Return true if `p` starts with '/'.
+def is_abs(p: str) -> bool {
+    throw "not implemented: path.is_abs"
+}

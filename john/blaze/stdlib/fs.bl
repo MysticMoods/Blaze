@@ -1,0 +1,48 @@
+# Core 10 stdlib: fs — Native AOT & hosted file/directory helpers (C stdio / POSIX sys/stat)
+
+c_import("stdio.h")
+c_import("sys/stat.h")
+c_import("unistd.h")
+
+extern def access(pathname: str, mode: int) -> int
+extern def unlink(pathname: str) -> int
+
+# Read entire UTF-8 text file, or throw an error if missing or unreadable.
+def read_text(p: str) -> str {
+    throw "not implemented: fs.read_text"
+}
+
+# Write `content` to `p` (creating or truncating). Returns true on success or throws.
+def write_text(p: str, content: str) -> bool {
+    throw "not implemented: fs.write_text"
+}
+
+# Append `content` to `p`. Returns true on success or throws.
+def append_text(p: str, content: str) -> bool {
+    throw "not implemented: fs.append_text"
+}
+
+# Return true if path exists on disk.
+def exists(p: str) -> bool {
+    throw "not implemented: fs.exists"
+}
+
+# Return true if path exists and is a regular file.
+def is_file(p: str) -> bool {
+    throw "not implemented: fs.is_file"
+}
+
+# Return true if path exists and is a directory.
+def is_dir(p: str) -> bool {
+    throw "not implemented: fs.is_dir"
+}
+
+# Create directory and missing parents recursively (mode 0755).
+def mkdir_p(p: str) -> bool {
+    throw "not implemented: fs.mkdir_p"
+}
+
+# Remove a regular file; throws if removal fails.
+def remove_file(p: str) -> bool {
+    throw "not implemented: fs.remove_file"
+}

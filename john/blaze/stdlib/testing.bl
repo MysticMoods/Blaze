@@ -1,0 +1,54 @@
+# Core 10 stdlib: testing — typed assertion & test helpers (reference implementation)
+
+def assert_true(cond: bool, msg: str) -> nil {
+    if not cond {
+        throw "AssertionError: " + msg
+    }
+}
+
+def assert_eq_int(actual: int, expected: int, msg: str) -> nil {
+    if actual != expected {
+        throw f"AssertionError: {msg} (got {actual}, expected {expected})"
+    }
+}
+
+def assert_eq_str(actual: str, expected: str, msg: str) -> nil {
+    if actual != expected {
+        throw f"AssertionError: {msg} (got '{actual}', expected '{expected}')"
+    }
+}
+
+def assert_eq_bool(actual: bool, expected: bool, msg: str) -> nil {
+    if actual != expected {
+        throw f"AssertionError: {msg} (got {actual}, expected {expected})"
+    }
+}
+
+def assert_near(actual: float, expected: float, tol: float, msg: str) -> nil {
+    diff = actual - expected
+    if diff < 0.0 {
+        diff = 0.0 - diff
+    }
+    if diff > tol {
+        throw f"AssertionError: {msg} (got {actual}, expected {expected} +/- {tol})"
+    }
+}
+
+def assert_contains(haystack: str, needle: str, msg: str) -> nil {
+    if haystack.find(needle) < 0 {
+        throw f"AssertionError: {msg} ('{needle}' not found in '{haystack}')"
+    }
+}
+
+def fail(msg: str) -> nil {
+    throw "AssertionError: " + msg
+}
+
+def assert_error_contains(err_msg: str, expected_substr: str, msg: str) -> nil {
+    if len(err_msg) == 0 {
+        throw f"AssertionError: {msg} (expected exception containing '{expected_substr}', none caught)"
+    }
+    if len(expected_substr) > 0 and err_msg.find(expected_substr) < 0 {
+        throw f"AssertionError: {msg} (error '{err_msg}' missing '{expected_substr}')"
+    }
+}

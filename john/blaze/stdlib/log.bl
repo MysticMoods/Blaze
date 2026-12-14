@@ -1,0 +1,31 @@
+# Core 10 stdlib: log — leveled logger and structured key-value formatter
+
+const DEBUG: int = 10
+const INFO: int = 20
+const WARN: int = 30
+const ERROR: int = 40
+
+# Map numeric level to upper-case level name ("DEBUG", "INFO", "WARN", "ERROR").
+def level_name(level: int) -> str {
+    throw "not implemented: log.level_name"
+}
+
+# Parse level name (case-insensitive) to numeric level constant; throws on unknown name.
+def parse_level(name: str) -> int {
+    throw "not implemented: log.parse_level"
+}
+
+# Return true if `level >= min_level`.
+def should_log(min_level: int, level: int) -> bool {
+    throw "not implemented: log.should_log"
+}
+
+# Format a structured log line: `[LEVEL] name: msg key1=val1 key2=val2` (sorted keys).
+def format_record(logger_name: str, level: int, msg: str, fields: dict[str, str]) -> str {
+    throw "not implemented: log.format_record"
+}
+
+# Format and print to stdout when enabled (`level >= min_level`); returns formatted string or "".
+def emit(logger_name: str, min_level: int, level: int, msg: str, fields: dict[str, str]) -> str {
+    throw "not implemented: log.emit"
+}

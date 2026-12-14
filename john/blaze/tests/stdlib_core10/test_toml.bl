@@ -1,0 +1,48 @@
+import toml
+import json
+import testing
+
+sample = """# Blaze project config
+title = "Blaze Telemetry"
+port = 8080
+ratio = 0.75
+enabled = true
+tags = ["pico", "wasm32", "native"]
+
+[server]
+host = '127.0.0.1'
+workers = 4
+"""
+
+doc_json = toml.parse_to_json(sample)
+parsed = json.loads(doc_json)
+testing.assert_eq_str(parsed["title"], "Blaze Telemetry", "top-level string")
+testing.assert_eq_int(parsed["port"], 8080, "int value")
+testing.assert_near(parsed["ratio"], 0.75, 0.0001, "float value")
+testing.assert_eq_bool(parsed["enabled"], true, "bool value")
+testing.assert_eq_int(len(parsed["tags"]), 3, "array len")
+testing.assert_eq_str(parsed["tags"][1], "wasm32", "array element")
+testing.assert_eq_str(parsed["server"]["host"], "127.0.0.1", "table single-quoted string")
+testing.assert_eq_int(parsed["server"]["workers"], 4, "table int")
+
+flat = toml.parse_str_map(sample)
+testing.assert_eq_str(flat["server.host"], "127.0.0.1", "flat dotted key")
+
+# Error paths: unclosed string & invalid line
+err = ""
+try {
+    toml.parse_to_json("bad = \"unclosed")
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "", "unclosed TOML string throws")
+
+err2 = ""
+try {
+    toml.parse_to_json("[broken_header")
+} catch e {
+    err2 = str(e)
+}
+testing.assert_error_contains(err2, "", "unclosed table header throws")
+
+print("test_toml PASS")

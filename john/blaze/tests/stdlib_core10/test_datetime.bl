@@ -1,0 +1,43 @@
+import datetime
+import testing
+
+# Leap years (Gregorian 4 / 100 / 400 rule)
+testing.assert_eq_bool(datetime.is_leap_year(2000), true, "2000 leap")
+testing.assert_eq_bool(datetime.is_leap_year(1900), false, "1900 non-leap")
+testing.assert_eq_bool(datetime.is_leap_year(2024), true, "2024 leap")
+testing.assert_eq_int(datetime.days_in_month(2024, 2), 29, "Feb 2024 = 29")
+testing.assert_eq_int(datetime.days_in_month(2025, 2), 28, "Feb 2025 = 28")
+
+# Epoch 0 = 1970-01-01T00:00:00Z
+ep0 = datetime.from_epoch(0)
+testing.assert_eq_str(datetime.format_iso(ep0), "1970-01-01T00:00:00Z", "epoch zero ISO")
+testing.assert_eq_int(datetime.to_epoch(ep0), 0, "to_epoch zero")
+
+# Specific timestamp: 2024-02-29T23:59:59Z -> +1s -> 2024-03-01T00:00:00Z
+dt = datetime.parse_iso("2024-02-29T23:59:59Z")
+next_dt = datetime.add_seconds(dt, 1)
+testing.assert_eq_str(datetime.format_iso(next_dt), "2024-03-01T00:00:00Z", "leap day rollover")
+testing.assert_eq_int(datetime.diff_seconds(next_dt, dt), 1, "diff_seconds = 1")
+
+# Round-trip epoch
+sec = datetime.to_epoch(next_dt)
+testing.assert_eq_str(datetime.format_iso(datetime.from_epoch(sec)), "2024-03-01T00:00:00Z", "epoch roundtrip")
+
+# Error paths
+err = ""
+try {
+    datetime.parse_iso("2025-02-29T00:00:00Z")
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "", "invalid Feb 29 on non-leap year throws")
+
+err2 = ""
+try {
+    datetime.days_in_month(2025, 13)
+} catch e {
+    err2 = str(e)
+}
+testing.assert_error_contains(err2, "", "month 13 throws")
+
+print("test_datetime PASS")

@@ -1,0 +1,31 @@
+# Core 10 stdlib: hash — CRC32, FNV-1a, and SHA-256 checksums in pure Blaze
+
+# Compute IEEE 802.3 CRC32 (polynomial 0xEDB88320 reflected) over raw bytes.
+def crc32_bytes(data: bytes) -> u32 {
+    throw "not implemented: hash.crc32_bytes"
+}
+
+# Compute IEEE 802.3 CRC32 over UTF-8 string bytes.
+def crc32_str(s: str) -> u32 {
+    throw "not implemented: hash.crc32_str"
+}
+
+# Compute 32-bit FNV-1a hash over UTF-8 string bytes.
+def fnv1a_32(s: str) -> u32 {
+    throw "not implemented: hash.fnv1a_32"
+}
+
+# Compute 64-bit FNV-1a hash over UTF-8 string bytes.
+def fnv1a_64(s: str) -> u64 {
+    throw "not implemented: hash.fnv1a_64"
+}
+
+# Compute SHA-256 digest of raw bytes as 64-character lowercase hex string.
+def sha256_bytes(data: bytes) -> str {
+    throw "not implemented: hash.sha256_bytes"
+}
+
+# Compute SHA-256 digest of UTF-8 string as 64-character lowercase hex string.
+def sha256_hex(s: str) -> str {
+    throw "not implemented: hash.sha256_hex"
+}

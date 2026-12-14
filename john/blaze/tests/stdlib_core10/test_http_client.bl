@@ -1,0 +1,59 @@
+# Run with `--target native` (POSIX sockets HTTP/1.1 FFI client tested against local aio server)
+import aio
+import http_client
+import testing
+
+# URL parser unit tests
+u = http_client.parse_url("http://127.0.0.1:18080/hello?x=1")
+testing.assert_eq_str(u["host"], "127.0.0.1", "parsed host")
+testing.assert_eq_str(u["port"], "18080", "parsed port")
+testing.assert_eq_str(u["path"], "/hello?x=1", "parsed path+query")
+
+u2 = http_client.parse_url("http://example.org")
+testing.assert_eq_str(u2["port"], "80", "default HTTP port 80")
+testing.assert_eq_str(u2["path"], "/", "default root path")
+
+# Error paths
+err_url = ""
+try {
+    http_client.parse_url("ftp://unsupported.local/file")
+} catch e {
+    err_url = str(e)
+}
+testing.assert_error_contains(err_url, "", "unsupported URL scheme throws")
+
+# Loopback HTTP/1.1 GET & POST test server
+async def serve_two(listener: int) -> nil {
+    for i in range(2) {
+        conn = await aio.tcp_accept(listener)
+        req = (await aio.tcp_read(conn, 4096)).decode()
+        resp = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong"
+        if req.startswith("POST ") {
+            resp = "HTTP/1.1 201 Created\r\nContent-Length: 7\r\nConnection: close\r\n\r\ncreated"
+        }
+        await aio.tcp_write(conn, resp.encode())
+        aio.tcp_close(conn)
+    }
+}
+
+async def run_client_checks() -> nil {
+    lst = aio.tcp_listen(0, "127.0.0.1")
+    addr = aio.local_address(lst)
+    port = addr["port"]
+    srv = aio.spawn(serve_two(lst))
+    await aio.sleep(0.01)
+
+    r1 = http_client.get(f"http://127.0.0.1:{port}/ping")
+    testing.assert_eq_str(r1["status"], "200", "HTTP GET 200")
+    testing.assert_eq_str(r1["body"], "pong", "HTTP GET body")
+
+    r2 = http_client.post(f"http://127.0.0.1:{port}/items", "{\"k\":1}", "application/json")
+    testing.assert_eq_str(r2["status"], "201", "HTTP POST 201")
+    testing.assert_eq_str(r2["body"], "created", "HTTP POST body")
+
+    await srv
+    aio.tcp_close(lst)
+}
+
+aio.run(run_client_checks())
+print("test_http_client PASS")

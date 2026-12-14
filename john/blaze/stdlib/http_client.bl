@@ -1,0 +1,30 @@
+# Core 10 stdlib (C FFI): http_client — minimal POSIX socket HTTP/1.1 client for --target native
+# Uses <sys/socket.h>, <netdb.h>, and <unistd.h> (system lacks curl/curl.h headers).
+
+c_import("sys/types.h")
+c_import("sys/socket.h")
+c_import("netdb.h")
+c_import("unistd.h")
+
+extern def close(fd: i32) -> i32
+extern def write(fd: i32, buf: str, count: usize) -> isize
+
+# Parse "http://host[:port][/path]" into {"host": str, "port": str, "path": str}; throws on invalid URL.
+def parse_url(url: str) -> dict[str, str] {
+    throw "not implemented: http_client.parse_url"
+}
+
+# Perform HTTP/1.1 request; returns {"status": str, "headers": str, "body": str} or throws on network/URL error.
+def request(method: str, url: str, headers: dict[str, str], body: str) -> dict[str, str] {
+    throw "not implemented: http_client.request"
+}
+
+# Convenience HTTP GET returning {"status": str, "headers": str, "body": str}.
+def get(url: str) -> dict[str, str] {
+    throw "not implemented: http_client.get"
+}
+
+# Convenience HTTP POST returning {"status": str, "headers": str, "body": str}.
+def post(url: str, body: str, content_type: str) -> dict[str, str] {
+    throw "not implemented: http_client.post"
+}

@@ -1,0 +1,35 @@
+import log
+import testing
+
+# Level names & ordering
+testing.assert_eq_str(log.level_name(log.DEBUG), "DEBUG", "DEBUG label")
+testing.assert_eq_str(log.level_name(log.INFO), "INFO", "INFO label")
+testing.assert_eq_str(log.level_name(log.WARN), "WARN", "WARN label")
+testing.assert_eq_str(log.level_name(log.ERROR), "ERROR", "ERROR label")
+testing.assert_eq_int(log.parse_level("warn"), log.WARN, "case-insensitive parse")
+
+testing.assert_eq_bool(log.should_log(log.INFO, log.WARN), true, "WARN >= INFO")
+testing.assert_eq_bool(log.should_log(log.INFO, log.DEBUG), false, "DEBUG < INFO suppressed")
+
+# Structured formatting (deterministic sorted keys)
+line = log.format_record("hub", log.INFO, "listening", {"port": "8080", "host": "127.0.0.1"})
+testing.assert_contains(line, "[INFO]", "level tag")
+testing.assert_contains(line, "hub:", "logger name")
+testing.assert_contains(line, "listening", "message")
+testing.assert_contains(line, "host=127.0.0.1", "kv host")
+testing.assert_contains(line, "port=8080", "kv port")
+
+# Filtered out emits ""
+suppressed = log.emit("hub", log.WARN, log.DEBUG, "ignored", {})
+testing.assert_eq_str(suppressed, "", "suppressed returns empty")
+
+# Error path: invalid level
+err = ""
+try {
+    log.parse_level("TRACE_INVALID")
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "", "invalid log level throws")
+
+print("test_log PASS")

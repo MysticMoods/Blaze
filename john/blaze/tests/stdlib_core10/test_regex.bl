@@ -1,0 +1,26 @@
+# Run with `--target native` (POSIX <regex.h> FFI)
+import regex
+import testing
+
+# Normal matches
+testing.assert_eq_bool(regex.is_match("[0-9]+", "port 8080 ok"), true, "digits match")
+testing.assert_eq_bool(regex.is_match("^[a-z]+$", "Blaze123"), false, "anchored lowercase miss")
+testing.assert_eq_str(regex.find_first("v[0-9]+\\.[0-9]+", "release v1.4 ready"), "v1.4", "find_first semver")
+testing.assert_eq_str(regex.find_first("xyz", "abcdef"), "", "find_first miss")
+
+# Multiple non-overlapping matches & replacement
+all_nums = regex.find_all("[0-9]+", "a=10, b=205, c=3")
+testing.assert_eq_int(len(all_nums), 3, "find_all count")
+testing.assert_eq_str(all_nums[1], "205", "find_all middle item")
+testing.assert_eq_str(regex.replace_all("[0-9]+", "id=42 port=80", "X"), "id=X port=X", "replace_all")
+
+# Error path: invalid ERE regex throws rather than crashing or ignoring
+err = ""
+try {
+    regex.is_match("[unclosed", "abc")
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "", "invalid regex throws")
+
+print("test_regex PASS")

@@ -1,0 +1,36 @@
+import csv
+import testing
+
+# Normal RFC 4180 parse: quoted commas, escaped quotes "", embedded newlines, CRLF
+raw = "name,note,score\r\n\"Ada, L.\",\"said \"\"hi\"\"\",100\r\n\"Bob\",\"line1\nline2\",95\r\n"
+rows = csv.parse(raw)
+testing.assert_eq_int(len(rows), 3, "3 rows parsed")
+testing.assert_eq_str(rows[1][0], "Ada, L.", "quoted comma")
+testing.assert_eq_str(rows[1][1], "said \"hi\"", "escaped double quote")
+testing.assert_eq_str(rows[2][1], "line1\nline2", "embedded newline")
+
+# parse_dicts
+dicts = csv.parse_dicts(raw)
+testing.assert_eq_int(len(dicts), 2, "2 data rows")
+testing.assert_eq_str(dicts[0]["name"], "Ada, L.", "dict lookup")
+testing.assert_eq_str(dicts[1]["score"], "95", "second row score")
+
+# stringify round-trip
+out = csv.stringify(rows)
+rt = csv.parse(out)
+testing.assert_eq_int(len(rt), 3, "roundtrip row count")
+testing.assert_eq_str(rt[1][1], "said \"hi\"", "roundtrip escaped quote")
+
+# Edge: empty string -> []
+testing.assert_eq_int(len(csv.parse("")), 0, "empty CSV yields 0 rows")
+
+# Error path: unclosed quote
+err = ""
+try {
+    csv.parse("a,\"unclosed")
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "", "unclosed quote throws")
+
+print("test_csv PASS")

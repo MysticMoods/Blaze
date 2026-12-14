@@ -1,0 +1,19 @@
+# Core 10 stdlib: csv — RFC 4180 parser & serializer
+
+# Parse RFC 4180 CSV text into rows of string fields.
+# Handles double-quoted fields, embedded commas/newlines, "" escapes, and CRLF/LF.
+# Throws on unclosed quoted fields.
+def parse(text: str) -> list[list[str]] {
+    throw "not implemented: csv.parse"
+}
+
+# Parse CSV with header row into list of key->value string dicts.
+# Throws if header is empty or row column count mismatches header count.
+def parse_dicts(text: str) -> list[dict[str, str]] {
+    throw "not implemented: csv.parse_dicts"
+}
+
+# Serialize list of string rows into RFC 4180 CSV text (quoting fields with ',', '"', '\n', '\r').
+def stringify(rows: list[list[str]]) -> str {
+    throw "not implemented: csv.stringify"
+}

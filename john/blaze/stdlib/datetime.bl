@@ -1,0 +1,41 @@
+# Core 10 stdlib: datetime — Unix epoch, ISO-8601 parse/format, and calendar arithmetic
+
+# Return true when `year` is a Gregorian leap year.
+def is_leap_year(year: int) -> bool {
+    throw "not implemented: datetime.is_leap_year"
+}
+
+# Days in month (1..12) for `year`; throws on invalid month.
+def days_in_month(year: int, month: int) -> int {
+    throw "not implemented: datetime.days_in_month"
+}
+
+# Convert Unix epoch seconds (UTC) into {"year": int, "month": int, "day": int, "hour": int, "minute": int, "second": int}.
+def from_epoch(secs: int) -> dict[str, int] {
+    throw "not implemented: datetime.from_epoch"
+}
+
+# Convert UTC datetime dict back to Unix epoch seconds; throws on out-of-range fields.
+def to_epoch(dt: dict[str, int]) -> int {
+    throw "not implemented: datetime.to_epoch"
+}
+
+# Parse ISO-8601 date ("YYYY-MM-DD") or UTC timestamp ("YYYY-MM-DDTHH:MM:SSZ"). Throws on invalid syntax/dates.
+def parse_iso(s: str) -> dict[str, int] {
+    throw "not implemented: datetime.parse_iso"
+}
+
+# Format datetime dict as "YYYY-MM-DDTHH:MM:SSZ".
+def format_iso(dt: dict[str, int]) -> str {
+    throw "not implemented: datetime.format_iso"
+}
+
+# Add `delta_secs` (positive or negative) to `dt`.
+def add_seconds(dt: dict[str, int], delta_secs: int) -> dict[str, int] {
+    throw "not implemented: datetime.add_seconds"
+}
+
+# Signed difference `a - b` in seconds.
+def diff_seconds(a: dict[str, int], b: dict[str, int]) -> int {
+    throw "not implemented: datetime.diff_seconds"
+}

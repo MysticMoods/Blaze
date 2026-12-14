@@ -1,0 +1,42 @@
+import math
+import testing
+
+# Scalar helpers
+testing.assert_near(math.clamp(15.0, 0.0, 10.0), 10.0, 1e-9, "clamp hi")
+testing.assert_near(math.clamp(-3.0, 0.0, 10.0), 0.0, 1e-9, "clamp lo")
+testing.assert_near(math.lerp(10.0, 20.0, 0.25), 12.5, 1e-9, "lerp 0.25")
+testing.assert_near(math.sqrt(9.0), 3.0, 1e-9, "sqrt 9")
+testing.assert_near(math.sin(0.0), 0.0, 1e-9, "sin 0")
+testing.assert_near(math.cos(0.0), 1.0, 1e-9, "cos 0")
+testing.assert_near(math.exp(0.0), 1.0, 1e-9, "exp 0")
+testing.assert_near(math.ln(1.0), 0.0, 1e-9, "ln 1")
+
+# Summary stats
+vals: list[float] = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+testing.assert_near(math.mean(vals), 5.0, 1e-9, "mean = 5")
+testing.assert_near(math.median([1.0, 3.0, 2.0]), 2.0, 1e-9, "median odd")
+testing.assert_near(math.median([1.0, 2.0, 3.0, 4.0]), 2.5, 1e-9, "median even")
+testing.assert_near(math.stddev(vals), 2.0, 1e-6, "population stddev = 2")
+
+# Typed slice sum
+arr: [float; 4] = [1.5, 2.5, 3.0, 4.0]
+testing.assert_near(math.slice_sum(arr, 4), 11.0, 1e-9, "slice_sum = 11")
+
+# Error paths: empty lists & domain errors
+err = ""
+try {
+    math.mean([])
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "", "mean([]) throws")
+
+err2 = ""
+try {
+    math.ln(-1.0)
+} catch e {
+    err2 = str(e)
+}
+testing.assert_error_contains(err2, "", "ln(-1) throws")
+
+print("test_math PASS")

@@ -1,0 +1,48 @@
+import cli
+import testing
+
+flags: list[dict[str, str]] = []
+flags = cli.add_flag(flags, "v", "verbose", "Enable verbose logs")
+options: list[dict[str, str]] = []
+options = cli.add_option(options, "p", "port", "int", "8080", "HTTP listen port")
+options = cli.add_option(options, "h", "host", "str", "127.0.0.1", "Bind host")
+positionals: list[dict[str, str]] = []
+positionals = cli.add_positional(positionals, "input", true, "Input .bl file")
+
+argv = ["--verbose", "--port", "9090", "app.bl"]
+testing.assert_eq_bool(cli.parse_flag_value(argv, "v", "verbose"), true, "flag --verbose")
+testing.assert_eq_int(cli.parse_option_int(argv, "p", "port", 8080), 9090, "int option --port")
+testing.assert_eq_str(cli.parse_option_str(argv, "h", "host", "127.0.0.1"), "127.0.0.1", "default host")
+pos = cli.parse_positionals(argv, ["--port", "--host", "-p", "-h"])
+testing.assert_eq_int(len(pos), 1, "one positional")
+testing.assert_eq_str(pos[0], "app.bl", "positional value")
+
+# Inline `--port=3000` and short flags `-v`
+argv2 = ["-v", "--port=3000", "main.bl"]
+testing.assert_eq_bool(cli.parse_flag_value(argv2, "v", "verbose"), true, "short -v flag")
+testing.assert_eq_int(cli.parse_option_int(argv2, "p", "port", 8080), 3000, "equals syntax")
+
+# Help formatting
+help_txt = cli.format_help("blaze-tool", "Run tasks", flags, options, positionals)
+testing.assert_contains(help_txt, "--verbose", "help includes flag")
+testing.assert_contains(help_txt, "--port", "help includes option")
+testing.assert_contains(help_txt, "input", "help includes positional")
+
+# Error paths: invalid int & missing option value
+err = ""
+try {
+    cli.parse_option_int(["--port", "abc"], "p", "port", 8080)
+} catch e {
+    err = str(e)
+}
+testing.assert_error_contains(err, "", "bad int option throws")
+
+err2 = ""
+try {
+    cli.parse_option_str(["--host"], "h", "host", "localhost")
+} catch e {
+    err2 = str(e)
+}
+testing.assert_error_contains(err2, "", "missing value after --host throws")
+
+print("test_cli PASS")

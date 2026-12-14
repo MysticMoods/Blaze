@@ -1,0 +1,14 @@
+# Core 10 stdlib: toml — TOML subset parser (tables, keys, strings, numbers, bools, inline arrays)
+
+# Parse TOML document text into nested dict[str, str] / typed fields JSON or structured dict.
+# Returns JSON-encoded tree OR flat dotted dict[str, str] via `parse_flat`, plus structured helpers:
+# Here `parse(text)` returns a dict supporting strings, ints, floats, bools, arrays, and [table] sections;
+# throws on syntax errors (unclosed string/array, invalid key, bad table header).
+def parse_str_map(text: str) -> dict[str, str] {
+    throw "not implemented: toml.parse_str_map"
+}
+
+# Parse TOML and return canonical JSON string preserving exact types (bool, int, float, str, array, table).
+def parse_to_json(text: str) -> str {
+    throw "not implemented: toml.parse_to_json"
+}

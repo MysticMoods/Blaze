@@ -1,0 +1,53 @@
+# Core 10 stdlib: math — trig, exp/log, clamp/lerp, and summary statistics
+
+const PI: float = 3.141592653589793
+const TAU: float = 6.283185307179586
+const E: float = 2.718281828459045
+
+def clamp(x: float, lo: float, hi: float) -> float {
+    throw "not implemented: math.clamp"
+}
+
+def lerp(a: float, b: float, t: float) -> float {
+    throw "not implemented: math.lerp"
+}
+
+def sqrt(x: float) -> float {
+    throw "not implemented: math.sqrt"
+}
+
+def exp(x: float) -> float {
+    throw "not implemented: math.exp"
+}
+
+def ln(x: float) -> float {
+    throw "not implemented: math.ln"
+}
+
+def sin(x: float) -> float {
+    throw "not implemented: math.sin"
+}
+
+def cos(x: float) -> float {
+    throw "not implemented: math.cos"
+}
+
+# Arithmetic mean; throws on empty list.
+def mean(xs: list[float]) -> float {
+    throw "not implemented: math.mean"
+}
+
+# Median (exact middle or average of two middles); throws on empty list.
+def median(xs: list[float]) -> float {
+    throw "not implemented: math.median"
+}
+
+# Population standard deviation over non-empty list; throws on empty list.
+def stddev(xs: list[float]) -> float {
+    throw "not implemented: math.stddev"
+}
+
+# Sum over typed # @strict float slice.
+def slice_sum(xs: slice[float], n: i64) -> f64 {
+    throw "not implemented: math.slice_sum"
+}

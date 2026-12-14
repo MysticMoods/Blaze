@@ -1,0 +1,38 @@
+import hash
+import uuid
+import testing
+
+# Standard IEEE CRC32 test vector: "123456789" -> 0xCBF43926 (3421780262)
+testing.assert_eq_int((hash.crc32_str("123456789") as int), 3421780262, "CRC32 123456789")
+testing.assert_eq_int((hash.crc32_str("") as int), 0, "CRC32 empty")
+
+# Standard FNV-1a vectors: "" -> 0x811c9dc5 (2166136261) and "foobar" -> 0xbf9cf968 (3214735720)
+testing.assert_eq_int((hash.fnv1a_32("") as int), 2166136261, "FNV1a-32 empty")
+testing.assert_eq_int((hash.fnv1a_32("foobar") as int), 3214735720, "FNV1a-32 foobar")
+
+# Standard NIST FIPS 180-4 SHA-256 test vectors
+testing.assert_eq_str(
+    hash.sha256_hex(""),
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "SHA-256 empty",
+)
+testing.assert_eq_str(
+    hash.sha256_hex("abc"),
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "SHA-256 abc",
+)
+
+# UUID v4 deterministic & random validation
+u_det = uuid.v4_from_seed(0x0123456789abcdef, 0x7edcba9876543210)
+testing.assert_eq_int(len(u_det), 36, "UUID length 36")
+testing.assert_eq_bool(uuid.is_valid(u_det), true, "seeded UUID valid")
+testing.assert_eq_str(u_det[14:15], "4", "UUID version nibble 4")
+
+u_rand = uuid.v4()
+testing.assert_eq_bool(uuid.is_valid(u_rand), true, "random UUID valid")
+
+# Invalid UUID formats
+testing.assert_eq_bool(uuid.is_valid("not-a-uuid"), false, "invalid short string")
+testing.assert_eq_bool(uuid.is_valid("550e8400-e29b-41d4-a716-44665544000z"), false, "non-hex z rejected")
+
+print("test_hash_uuid PASS")

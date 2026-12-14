@@ -1,0 +1,30 @@
+# Core 10 stdlib (C FFI): regex — POSIX <regex.h> ERE wrapper for --target native
+
+c_import("regex.h")
+c_import("stdlib.h")
+
+extern def malloc(sz: usize) -> *mut u8
+extern def free(p: *mut u8) -> nil
+extern def regcomp(preg: *mut u8, pattern: str, cflags: i32) -> i32
+extern def regexec(preg: *u8, text: str, nmatch: usize, pmatch: *mut u8, eflags: i32) -> i32
+extern def regfree(preg: *mut u8) -> nil
+
+# Return true if POSIX ERE `pattern` matches anywhere in `text`; throws on invalid pattern.
+def is_match(pattern: str, text: str) -> bool {
+    throw "not implemented: regex.is_match"
+}
+
+# Return first substring matched by POSIX ERE `pattern`, or "" if no match; throws on invalid pattern.
+def find_first(pattern: str, text: str) -> str {
+    throw "not implemented: regex.find_first"
+}
+
+# Find all non-overlapping matches of POSIX ERE `pattern` in `text`.
+def find_all(pattern: str, text: str) -> list[str] {
+    throw "not implemented: regex.find_all"
+}
+
+# Replace all non-overlapping matches of POSIX ERE `pattern` with `replacement`.
+def replace_all(pattern: str, text: str, replacement: str) -> str {
+    throw "not implemented: regex.replace_all"
+}
