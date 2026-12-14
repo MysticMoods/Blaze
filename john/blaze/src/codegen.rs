@@ -3185,6 +3185,19 @@ impl Codegen {
         }
         self.output.push_str(") {\n");
         self.indent_level += 1;
+        let mut assigned_in_body = HashSet::new();
+        crate::names::bind_all(&func.body, &mut assigned_in_body);
+        for p in &func.params {
+            if assigned_in_body.contains(&p.name) {
+                self.output.push_str(&format!(
+                    "{}var_{} = blaze_retain(var_{});\n",
+                    self.indent(),
+                    p.name,
+                    p.name
+                ));
+                self.local_owned_vars.push(p.name.clone());
+            }
+        }
         self.hoist_declarations(&func.body);
         for stmt in &func.body {
             self.transpile_statement(stmt);
@@ -4496,6 +4509,11 @@ impl Codegen {
                         }
                     };
                     this.output.push_str(&format!("{}Value _thr_{} = {};\n", this.indent(), seq, err_code));
+                    if !this.in_async_fn && !this.try_frames.iter().any(|&(_, in_try)| in_try) {
+                        for lv in &this.local_owned_vars.clone() {
+                            this.output.push_str(&format!("{}blaze_release(var_{});\n", this.indent(), lv));
+                        }
+                    }
                     // `blaze_throw` drains frame temps on catch; releasing `_thr` isn't needed on throw
                     this.output.push_str(&format!("{}blaze_throw(_thr_{});\n", this.indent(), seq));
                 });

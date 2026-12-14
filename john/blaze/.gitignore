@@ -10,3 +10,5 @@ keys_expected.txt
 mut_expected.txt
 sets_corpus.bl
 sets_expected.txt
+data/qlora/
+vscode-blaze/*.vsix
