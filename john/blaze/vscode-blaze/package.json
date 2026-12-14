@@ -1,15 +1,17 @@
 {
   "name": "blaze-lang",
   "displayName": "Blaze Language Support",
-  "description": "Syntax highlighting, snippets, and the Blaze language server: diagnostics as you type, the outline, and Go to Definition",
-  "version": "0.1.0",
+  "description": "Blaze IDE support: target-aware LSP, Codegen Inspector, Live WASM Preview, Pico UF2 flashing, and Serial Monitor",
+  "publisher": "blaze-lang",
+  "version": "1.4.0",
   "engines": {
     "vscode": "^1.74.0"
   },
   "categories": [
     "Programming Languages",
     "Snippets",
-    "Linters"
+    "Linters",
+    "Debuggers"
   ],
   "main": "./extension.js",
   "activationEvents": [
@@ -42,6 +44,83 @@
         "path": "./snippets/blaze.json"
       }
     ],
+    "commands": [
+      {
+        "command": "blaze.switchTarget",
+        "title": "Switch Target",
+        "category": "Blaze"
+      },
+      {
+        "command": "blaze.runFile",
+        "title": "Run File (VM)",
+        "category": "Blaze",
+        "icon": "$(play)"
+      },
+      {
+        "command": "blaze.devServer",
+        "title": "Start Dev Server (WASM32)",
+        "category": "Blaze",
+        "icon": "$(broadcast)"
+      },
+      {
+        "command": "blaze.flashPico",
+        "title": "Flash Raspberry Pi Pico (.uf2)",
+        "category": "Blaze",
+        "icon": "$(circuit-board)"
+      },
+      {
+        "command": "blaze.inspectCode",
+        "title": "Inspect Generated Code",
+        "category": "Blaze",
+        "icon": "$(code)"
+      },
+      {
+        "command": "blaze.livePreview",
+        "title": "Live Preview (blaze dev)",
+        "category": "Blaze",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "blaze.serialMonitor",
+        "title": "Open Pico Serial Monitor",
+        "category": "Blaze",
+        "icon": "$(plug)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "blaze.runFile",
+          "when": "editorLangId == blaze",
+          "group": "navigation@1"
+        },
+        {
+          "command": "blaze.devServer",
+          "when": "editorLangId == blaze",
+          "group": "navigation@2"
+        },
+        {
+          "command": "blaze.flashPico",
+          "when": "editorLangId == blaze",
+          "group": "navigation@3"
+        },
+        {
+          "command": "blaze.inspectCode",
+          "when": "editorLangId == blaze",
+          "group": "navigation@4"
+        },
+        {
+          "command": "blaze.livePreview",
+          "when": "editorLangId == blaze",
+          "group": "navigation@5"
+        },
+        {
+          "command": "blaze.serialMonitor",
+          "when": "editorLangId == blaze",
+          "group": "navigation@6"
+        }
+      ]
+    },
     "configuration": {
       "title": "Blaze",
       "properties": {
@@ -54,6 +133,32 @@
           "type": "boolean",
           "default": true,
           "description": "Start the Blaze language server for diagnostics, the outline, and Go to Definition."
+        },
+        "blaze.defaultTarget": {
+          "type": "string",
+          "enum": [
+            "vm",
+            "native",
+            "wasm32",
+            "rp2040"
+          ],
+          "default": "vm",
+          "description": "Default Blaze compilation/diagnostics target for the status-bar switcher."
+        },
+        "blaze.dev.port": {
+          "type": "integer",
+          "default": 3000,
+          "description": "Port passed to `blaze dev --port`."
+        },
+        "blaze.serial.port": {
+          "type": "string",
+          "default": "/dev/ttyACM0",
+          "description": "Default serial device path for the Pico Serial Monitor."
+        },
+        "blaze.serial.baudRate": {
+          "type": "integer",
+          "default": 115200,
+          "description": "Default UART baud rate for the Pico Serial Monitor."
         }
       }
     }

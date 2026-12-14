@@ -114,6 +114,9 @@ SYMBOL_KIND = {"class": 5, "method": 6, "field": 8, "function": 12, "variable": 
 # uri -> the document's full current text.
 documents = {}
 
+# Active target selected by the editor (`nil`, `"vm"`, `"native"`, `"wasm32"`, `"rp2040"`).
+current_target = nil
+
 # Set by `shutdown`, which a client must send before `exit`.
 shutting_down = false
 
@@ -137,9 +140,21 @@ def publish(uri) {
     text = documents.get(uri)
     found = []
     if text != nil {
-        found = [to_lsp(d) for d in lang.check(text)]
+        found = [to_lsp(d) for d in lang.check(text, current_target)]
     }
     notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": found})
+}
+
+def set_target(params) {
+    global current_target
+    target = nil
+    if params != nil {
+        target = params.get("target")
+    }
+    current_target = target
+    for uri in documents {
+        publish(uri)
+    }
 }
 
 def initialize(params) {
@@ -273,7 +288,7 @@ def completion(params) {
         return []
     }
     at = params["position"]
-    return lang.completions(text, at["line"], at["character"], path_of(uri))
+    return lang.completions(text, at["line"], at["character"], path_of(uri), current_target)
 }
 
 def hover(params) {
@@ -328,6 +343,7 @@ notifications = {
     "textDocument/didOpen": did_open,
     "textDocument/didChange": did_change,
     "textDocument/didClose": did_close,
+    "blaze/setTarget": set_target,
 }
 
 def handle(message) {

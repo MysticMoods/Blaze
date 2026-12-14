@@ -63,7 +63,18 @@ class Hover {
 const TextEdit = { replace: (range, newText) => ({ range, newText }) };
 
 function fakeVscode(settings = {}) {
-  const recorded = { diagnostics: new Map(), providers: {}, warnings: [], listeners: {} };
+  const recorded = {
+    diagnostics: new Map(),
+    providers: {},
+    warnings: [],
+    infos: [],
+    listeners: {},
+    commands: {},
+    terminals: [],
+    statusItems: [],
+    webviews: [],
+  };
+  const stateMap = new Map();
   const on = (name) => (listener) => {
     recorded.listeners[name] = listener;
     return { dispose() {} };
@@ -79,6 +90,8 @@ function fakeVscode(settings = {}) {
     MarkdownString,
     Hover,
     TextEdit,
+    StatusBarAlignment: { Left: 1, Right: 2 },
+    ViewColumn: { Active: 1, Beside: 2 },
     CompletionItemKind: {
       Text: 0,
       Method: 1,
@@ -107,6 +120,12 @@ function fakeVscode(settings = {}) {
       TypeParameter: 24,
     },
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    commands: {
+      registerCommand: (id, handler) => {
+        recorded.commands[id] = handler;
+        return { dispose() {} };
+      },
+    },
     workspace: {
       getConfiguration: () => ({ get: (key, fallback) => (key in settings ? settings[key] : fallback) }),
       workspaceFolders: undefined,
@@ -116,8 +135,50 @@ function fakeVscode(settings = {}) {
       onDidCloseTextDocument: on("close"),
     },
     window: {
-      createOutputChannel: () => ({ append() {}, appendLine() {}, dispose() {} }),
+      activeTextEditor: null,
+      createOutputChannel: () => ({ append() {}, appendLine() {}, show() {}, dispose() {} }),
       showWarningMessage: (message) => recorded.warnings.push(message),
+      showInformationMessage: (message) => recorded.infos.push(message),
+      createStatusBarItem: (alignment, priority) => {
+        const item = { alignment, priority, text: "", tooltip: "", command: "", shown: false, show() { this.shown = true; }, dispose() {} };
+        recorded.statusItems.push(item);
+        return item;
+      },
+      createTerminal: (opts) => {
+        const term = { ...opts, sent: [], shown: false, show() { this.shown = true; }, sendText(t) { this.sent.push(t); } };
+        recorded.terminals.push(term);
+        return term;
+      },
+      onDidCloseTerminal: on("closeTerminal"),
+      onDidChangeActiveTextEditor: on("activeEditor"),
+      createWebviewPanel: (viewType, title, column) => {
+        const posted = [];
+        const panel = {
+          viewType,
+          title,
+          column,
+          posted,
+          disposed: false,
+          webview: {
+            html: "",
+            onDidReceiveMessage(cb) { panel._onMsg = cb; },
+            postMessage(m) { posted.push(m); return Promise.resolve(true); },
+          },
+          onDidDispose(cb) { panel._onDispose = cb; },
+          reveal() {},
+          dispose() {
+            this.disposed = true;
+            if (this._onDispose) this._onDispose();
+          },
+        };
+        recorded.webviews.push(panel);
+        return panel;
+      },
+    },
+    env: { openExternal: () => {} },
+    workspaceState: {
+      get: (k) => stateMap.get(k),
+      update: (k, v) => { stateMap.set(k, v); return Promise.resolve(); },
     },
     languages: {
       createDiagnosticCollection: () => ({
@@ -329,5 +390,71 @@ test("the language server can be switched off", async () => {
   const extension = loadExtension(vscode);
   await extension.activate({ subscriptions: [] });
   assert.equal(recorded.providers.symbols, undefined);
+  await extension.deactivate();
+});
+
+test("status bar target switcher, codegen inspector, and pure helpers work", async () => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const { findBootselMount, nextTarget, runBlazeInspect } = require("../targets.js");
+  const { buildSttyArgs, resolvePreviewPath } = require("../panels.js");
+
+  assert.equal(nextTarget("vm").id, "native");
+  assert.equal(nextTarget("rp2040").id, "vm");
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "blaze-pico-test-"));
+  const picoDir = path.join(tmpRoot, "RPI-RP2");
+  fs.mkdirSync(picoDir);
+  fs.writeFileSync(path.join(picoDir, "INFO_UF2.TXT"), "UF2 Bootloader");
+  assert.equal(findBootselMount([tmpRoot]), picoDir);
+  assert.equal(resolvePreviewPath(tmpRoot), "/");
+  fs.writeFileSync(path.join(tmpRoot, "dashboard.html"), "<html></html>");
+  assert.equal(resolvePreviewPath(tmpRoot), "/dashboard.html");
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+
+  assert.deepEqual(buildSttyArgs("/dev/ttyACM0", 115200).slice(0, 4), ["-F", "/dev/ttyACM0", "115200", "raw"]);
+
+  const wasmCheck = await runBlazeInspect(
+    BLAZE,
+    "test.bl",
+    "wasm32",
+    "# @strict\n@wasm_export\ndef add(a: i32, b: i32) -> i32 { return a + b }\n",
+  );
+  assert.equal(wasmCheck.ok, true, wasmCheck.stderr);
+  assert.match(wasmCheck.stdout, /\(module/);
+  assert.match(wasmCheck.stdout, /i32\.add/);
+
+  const { vscode, recorded } = fakeVscode({ path: BLAZE });
+  const extension = loadExtension(vscode);
+  const uri = "file:///work/switch.bl";
+  const doc = document(uri, "import os\ndef f(x) { return [x] }\n", 1);
+  doc.uri.fsPath = "/work/switch.bl";
+  vscode.workspace.textDocuments.push(doc);
+  vscode.window.activeTextEditor = { document: doc };
+
+  await extension.activate({ subscriptions: [], workspaceState: vscode.workspaceState });
+  assert.equal(recorded.statusItems[0].text, "$(flame) Blaze: VM");
+
+  await waitFor(() => recorded.diagnostics.has(uri), "initial VM diagnostics");
+  assert.deepEqual(recorded.diagnostics.get(uri), []);
+
+  // Switch VM -> Native -> WASM32 -> RP2040
+  await recorded.commands["blaze.switchTarget"]();
+  assert.equal(recorded.statusItems[0].text, "$(flame) Blaze: Native AOT");
+  await recorded.commands["blaze.switchTarget"]();
+  assert.equal(recorded.statusItems[0].text, "$(flame) Blaze: WASM32");
+  await recorded.commands["blaze.switchTarget"]();
+  assert.equal(recorded.statusItems[0].text, "$(flame) Blaze: RP2040");
+
+  await waitFor(() => (recorded.diagnostics.get(uri) || []).length > 0, "RP2040 diagnostics on target switch");
+
+  // Open Codegen Inspector
+  recorded.commands["blaze.inspectCode"]();
+  assert.equal(recorded.webviews.length, 1);
+  await waitFor(() => recorded.webviews[0].posted.some((m) => m.type === "update"), "inspector webview update");
+  const update = recorded.webviews[0].posted.findLast((m) => m.type === "update");
+  assert.equal(update.targetId, "rp2040");
+
   await extension.deactivate();
 });

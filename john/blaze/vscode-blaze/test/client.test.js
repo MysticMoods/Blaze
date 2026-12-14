@@ -127,3 +127,33 @@ test("a server that exits fails whatever was waiting on it", async () => {
   // `exit` without `shutdown` is an error exit, as the protocol requires.
   assert.equal(await exited, 1);
 });
+
+test("blaze/setTarget dynamically switches diagnostics and completions", async () => {
+  const { client, nextDiagnostics } = await connect();
+  const uri = "file:///work/target_switch.bl";
+
+  let waiting = nextDiagnostics();
+  client.notify("textDocument/didOpen", {
+    textDocument: { uri, languageId: "blaze", version: 1, text: "import os\ndef f(x) { return [x] }\n" },
+  });
+  let published = await waiting;
+  assert.deepEqual(published.diagnostics, []);
+
+  waiting = nextDiagnostics();
+  client.notify("blaze/setTarget", { target: "rp2040" });
+  published = await waiting;
+  assert.ok(published.diagnostics.length > 0, "expected rp2040 freestanding/import diagnostics");
+
+  const comps = await client.request("textDocument/completion", {
+    textDocument: { uri },
+    position: { line: 1, character: 0 },
+  });
+  assert.ok(comps.some((c) => c.label === "volatile_read"), "expected rp2040 target completions");
+
+  waiting = nextDiagnostics();
+  client.notify("blaze/setTarget", { target: "vm" });
+  published = await waiting;
+  assert.deepEqual(published.diagnostics, []);
+
+  await client.stop();
+});

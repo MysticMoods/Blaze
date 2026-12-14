@@ -20,6 +20,10 @@ pub mod fmt;
 #[doc(hidden)]
 pub mod targets;
 #[doc(hidden)]
+pub mod inspect;
+#[doc(hidden)]
+pub mod inspect_wasm;
+#[doc(hidden)]
 pub mod rp2040;
 #[doc(hidden)]
 pub mod wasm;

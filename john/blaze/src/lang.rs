@@ -22,9 +22,18 @@ pub fn load() -> Value {
     dict.insert(
         "check".to_string(),
         Value::NativeFunction(|args| match args.first() {
-            Some(Value::Str(source)) => Ok(Value::new_list(
-                check(source).iter().map(|d| d.to_value(source)).collect(),
-            )),
+            Some(Value::Str(source)) => {
+                let target = match args.get(1) {
+                    Some(Value::Str(t)) if !t.is_empty() => Some(t.as_str()),
+                    _ => None,
+                };
+                Ok(Value::new_list(
+                    check_for_target(source, target)
+                        .iter()
+                        .map(|d| d.to_value(source))
+                        .collect(),
+                ))
+            }
             Some(other) => Err(format!(
                 "lang.check expects source text, got {}",
                 crate::vm::type_name(other)
@@ -131,12 +140,16 @@ pub fn load() -> Value {
                     Some(Value::Str(p)) => Some(std::path::PathBuf::from(p.as_str())),
                     _ => None,
                 };
+                let target = match args.get(4) {
+                    Some(Value::Str(t)) if !t.is_empty() => Some(t.as_str()),
+                    _ => None,
+                };
                 let offset = offset_of(source, (*line).max(0) as usize, (*character).max(0) as usize);
-                let items = completions(source, offset, path.as_deref());
+                let items = completions_for_target(source, offset, path.as_deref(), target);
                 let list: Vec<Value> = items.into_iter().map(|item| item.to_value()).collect();
                 Ok(Value::new_list(list))
             }
-            _ => Err("lang.completions expects (source, line, character, [path])".to_string()),
+            _ => Err("lang.completions expects (source, line, character, [path, [target]])".to_string()),
         }),
     );
     dict.insert(
@@ -809,7 +822,12 @@ impl Diagnostic {
 /// Stops early where `blaze run` does: invalid input is reported alone, since
 /// parsing a stream with characters missing produces errors about text the
 /// author never wrote; a parse failure leaves nothing to type-check.
+#[cfg(test)]
 fn check(source: &str) -> Vec<Diagnostic> {
+    check_for_target(source, None)
+}
+
+fn check_for_target(source: &str, target: Option<&str>) -> Vec<Diagnostic> {
     let invalid = crate::lexer::invalid_spans(source);
     if !invalid.is_empty() {
         return invalid
@@ -850,7 +868,22 @@ fn check(source: &str) -> Vec<Diagnostic> {
         }
     };
 
-    let mode = detect_check_mode(source, &program);
+    let normalized = target.map(|t| t.trim().to_ascii_lowercase());
+    let file_mode = detect_check_mode(source, &program);
+    let mode = match normalized.as_deref() {
+        Some("rp2040" | "pico" | "rp2350" | "avr-arduino" | "x86_64-kernel" | "riscv64-kernel") => {
+            crate::typechecker::CheckMode::Freestanding
+        }
+        Some("wasm32") => {
+            if file_mode == crate::typechecker::CheckMode::Freestanding {
+                crate::typechecker::CheckMode::Freestanding
+            } else {
+                crate::typechecker::CheckMode::Strict
+            }
+        }
+        _ => file_mode,
+    };
+
     let mut out = Vec::new();
     match mode {
         crate::typechecker::CheckMode::Advisory => {
@@ -883,7 +916,58 @@ fn check(source: &str) -> Vec<Diagnostic> {
             }
         }
     }
+
+    match normalized.as_deref() {
+        Some("native" | "host") => {
+            let cg_mode = if mode == crate::typechecker::CheckMode::Freestanding {
+                crate::codegen::CodegenMode::Freestanding
+            } else {
+                crate::codegen::CodegenMode::Hosted
+            };
+            for bad in crate::codegen::unsupported_constructs_for_mode(&program, cg_mode) {
+                out.push(Diagnostic {
+                    span: bad.span.unwrap_or(0..0),
+                    severity: "error",
+                    message: format!("native AOT target does not support: {}", bad.what),
+                });
+            }
+        }
+        Some("wasm32") => {
+            const HOST_ONLY: &[&str] = &["os", "sys", "sqlite", "aio", "http", "subprocess", "ffi", "tkinter"];
+            check_target_imports(&program, "wasm32", HOST_ONLY, &mut out);
+        }
+        Some("rp2040" | "pico" | "rp2350") => {
+            const HOST_AND_WEB: &[&str] = &["os", "sys", "sqlite", "aio", "http", "web", "subprocess", "ffi", "tkinter"];
+            check_target_imports(&program, "rp2040", HOST_AND_WEB, &mut out);
+        }
+        _ => {}
+    }
+
     out
+}
+
+fn check_target_imports(
+    program: &crate::ast::Program,
+    target_name: &str,
+    disallowed: &[&str],
+    out: &mut Vec<Diagnostic>,
+) {
+    for stmt in &program.statements {
+        let mod_name = match &stmt.node {
+            crate::ast::StatementNode::Import(m) => Some(m.as_str()),
+            crate::ast::StatementNode::ImportFrom { module, .. } => Some(module.as_str()),
+            _ => None,
+        };
+        if let Some(m) = mod_name {
+            if disallowed.contains(&m) {
+                out.push(Diagnostic {
+                    span: stmt.span.clone(),
+                    severity: "warning",
+                    message: format!("module '{m}' is not available on target '{target_name}'"),
+                });
+            }
+        }
+    }
 }
 
 fn detect_check_mode(source: &str, program: &crate::ast::Program) -> crate::typechecker::CheckMode {
@@ -1473,9 +1557,18 @@ pub fn completions(
     offset: usize,
     path: Option<&std::path::Path>,
 ) -> Vec<CompletionItem> {
+    completions_for_target(source, offset, path, None)
+}
+
+pub fn completions_for_target(
+    source: &str,
+    offset: usize,
+    path: Option<&std::path::Path>,
+    target: Option<&str>,
+) -> Vec<CompletionItem> {
     // A name holding `#` is one the implementation made up -- a hoisted
     // `lambda#0`, a `for#12` loop temporary -- and no program can type it.
-    let mut items = completions_including_hidden(source, offset, path);
+    let mut items = completions_including_hidden(source, offset, path, target);
     items.retain(|item| !item.label.contains('#'));
     items
 }
@@ -1484,6 +1577,7 @@ fn completions_including_hidden(
     source: &str,
     offset: usize,
     path: Option<&std::path::Path>,
+    target: Option<&str>,
 ) -> Vec<CompletionItem> {
     let offset = offset.min(source.len());
     let before = &source[..offset];
@@ -1839,6 +1933,54 @@ fn completions_including_hidden(
             kind: KIND_MODULE,
             detail: Some("auto-import module".to_string()),
         });
+    }
+
+    match target.map(|t| t.trim().to_ascii_lowercase()).as_deref() {
+        Some("rp2040" | "pico" | "rp2350") => {
+            for (label, kind, detail) in [
+                ("volatile_read", KIND_FUNCTION, "rp2040 MMIO register read"),
+                ("volatile_write", KIND_FUNCTION, "rp2040 MMIO register write"),
+                ("u8", KIND_CLASS, "unsigned 8-bit integer"),
+                ("u16", KIND_CLASS, "unsigned 16-bit integer"),
+                ("u32", KIND_CLASS, "unsigned 32-bit integer"),
+                ("i32", KIND_CLASS, "signed 32-bit integer"),
+            ] {
+                map.entry(label.to_string()).or_insert_with(|| CompletionItem {
+                    label: label.to_string(),
+                    kind,
+                    detail: Some(detail.to_string()),
+                });
+            }
+        }
+        Some("wasm32") => {
+            for (label, kind, detail) in [
+                ("web", KIND_MODULE, "WASM32 browser Canvas/DOM/WebSocket API"),
+                ("i32", KIND_CLASS, "32-bit WASM integer"),
+                ("i64", KIND_CLASS, "64-bit WASM integer"),
+                ("f32", KIND_CLASS, "32-bit WASM float"),
+                ("f64", KIND_CLASS, "64-bit WASM float"),
+            ] {
+                map.entry(label.to_string()).or_insert_with(|| CompletionItem {
+                    label: label.to_string(),
+                    kind,
+                    detail: Some(detail.to_string()),
+                });
+            }
+        }
+        Some("native" | "host") => {
+            for (label, kind, detail) in [
+                ("aio", KIND_MODULE, "Native async I/O & poll(2) channels"),
+                ("sqlite", KIND_MODULE, "Native SQLite database bindings"),
+                ("ffi", KIND_MODULE, "C shared-library FFI bindings"),
+            ] {
+                map.entry(label.to_string()).or_insert_with(|| CompletionItem {
+                    label: label.to_string(),
+                    kind,
+                    detail: Some(detail.to_string()),
+                });
+            }
+        }
+        _ => {}
     }
 
     let mut items: Vec<CompletionItem> = map.into_values().collect();
@@ -2226,5 +2368,17 @@ p = Point(1, 2)
 
         let items = completions("x = 1 # some comment", 15, None);
         assert!(items.is_empty());
+    }
+
+    #[test]
+    fn target_aware_check_and_completions() {
+        let script = "import os\ndef f(x) { return [x] }\n";
+        assert!(check_for_target(script, Some("vm")).is_empty());
+        let rp = check_for_target(script, Some("rp2040"));
+        assert!(!rp.is_empty());
+        assert!(rp.iter().any(|d| d.message.contains("rp2040") || d.message.contains("list") || d.message.contains("type")));
+
+        let items = completions_for_target("", 0, None, Some("rp2040"));
+        assert!(items.iter().any(|i| i.label == "volatile_read"));
     }
 }
