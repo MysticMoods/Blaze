@@ -11,4 +11,7 @@ mut_expected.txt
 sets_corpus.bl
 sets_expected.txt
 data/qlora/
+.venv-qlora/
+models/qlora/
+tools/qlora_pipeline/.llama.cpp/
 vscode-blaze/*.vsix

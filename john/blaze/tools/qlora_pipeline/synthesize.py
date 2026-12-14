@@ -195,6 +195,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--ollama-url", default="http://localhost:11434")
     parser.add_argument("--blaze-bin", default="blaze")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "data" / "qlora")
+    parser.add_argument("--resume", action="store_true", help="Skip seed IDs already completed in out-dir")
     args = parser.parse_args(argv)
 
     cheatsheet = (REPO_ROOT / "docs" / "BLAZE_CHEATSHEET.md").read_text(encoding="utf-8")
@@ -206,22 +207,39 @@ def main(argv: Optional[List[str]] = None) -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     clean_path = args.out_dir / "sft_clean.jsonl"
     repair_path = args.out_dir / "sft_repair.jsonl"
+    completed_path = args.out_dir / "completed_seeds.jsonl"
     stats_path = args.out_dir / "stats.json"
 
-    seeds = generate_seeds(args.count)
+    all_seeds = generate_seeds(args.count)
     seen_hashes: set[str] = set()
-    if clean_path.is_file():
+    completed_ids: set[str] = set()
+
+    if args.resume and clean_path.is_file():
         for line in clean_path.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 try:
-                    seen_hashes.add(normalize_hash(json.loads(line)["output"]))
+                    rec = json.loads(line)
+                    seen_hashes.add(normalize_hash(rec["output"]))
+                    completed_ids.add(rec["seed_id"])
+                except Exception:
+                    pass
+    if args.resume and completed_path.is_file():
+        for line in completed_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                try:
+                    completed_ids.add(json.loads(line)["seed_id"])
                 except Exception:
                     pass
 
+    seeds = [s for s in all_seeds if s.seed_id not in completed_ids]
+    if args.resume and completed_ids:
+        print(f"Resuming: skipping {len(completed_ids)} completed seed(s), {len(seeds)} remaining.", flush=True)
+
     lock = threading.Lock()
-    stats = {
+    stats: Dict[str, Any] = {
         "model": args.model,
         "total_tasks": len(seeds),
+        "resumed_skipped": len(completed_ids) if args.resume else 0,
         "passed": 0,
         "first_try_passed": 0,
         "repaired_passed": 0,
@@ -232,9 +250,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     }
     err_counter: Counter[str] = Counter()
 
+    def write_stats() -> None:
+        done = stats["passed"] + stats["failed"]
+        attempted_repairs = stats["repaired_passed"] + stats["failed"]
+        stats["completed_in_run"] = done
+        stats["pass_rate"] = round(stats["passed"] / done, 4) if done else 0.0
+        stats["first_try_rate"] = round(stats["first_try_passed"] / done, 4) if done else 0.0
+        stats["repair_recovery_rate"] = (
+            round(stats["repaired_passed"] / attempted_repairs, 4) if attempted_repairs else 0.0
+        )
+        stats["top_error_categories"] = err_counter.most_common(10)
+        stats_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
+
     with ThreadPoolExecutor(max_workers=args.workers) as pool, \
          clean_path.open("a", encoding="utf-8") as clean_f, \
-         repair_path.open("a", encoding="utf-8") as repair_f:
+         repair_path.open("a", encoding="utf-8") as repair_f, \
+         completed_path.open("a", encoding="utf-8") as comp_f:
         futures = [
             pool.submit(
                 process_seed,
@@ -312,17 +343,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                     cat_stat["failed"] += 1
                     tag = f"FAIL({out['last_gate']})"
 
+                comp_f.write(json.dumps({"seed_id": seed.seed_id, "ok": out["ok"]}) + "\n")
+                comp_f.flush()
+                write_stats()
                 print(f"[{seed.seed_id}] {tag}", flush=True)
 
-    total = stats["total_tasks"]
-    attempted_repairs = stats["repaired_passed"] + stats["failed"]
-    stats["pass_rate"] = round(stats["passed"] / total, 4) if total else 0.0
-    stats["first_try_rate"] = round(stats["first_try_passed"] / total, 4) if total else 0.0
-    stats["repair_recovery_rate"] = (
-        round(stats["repaired_passed"] / attempted_repairs, 4) if attempted_repairs else 0.0
-    )
-    stats["top_error_categories"] = err_counter.most_common(10)
-    stats_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
+    write_stats()
     print(json.dumps(stats, indent=2))
     return 0
 
