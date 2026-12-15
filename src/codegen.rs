@@ -6366,22 +6366,11 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
 
     impl Linker {
         fn find_module(base_dir: &Path, name: &str) -> Result<std::path::PathBuf, String> {
-            let mut candidates = vec![
-                base_dir.join(format!("{name}.bl")),
-                base_dir.join(name).join("init.bl"),
-            ];
-            if let Ok(bp) = std::env::var("BLAZE_PATH") {
-                for dir in std::env::split_paths(&bp) {
-                    candidates.push(dir.join(format!("{name}.bl")));
-                    candidates.push(dir.join(name).join("init.bl"));
-                }
-            }
-            for cand in candidates {
-                if cand.is_file() {
-                    return cand
-                        .canonicalize()
-                        .map_err(|e| format!("failed to canonicalize {}: {e}", cand.display()));
-                }
+            let synthetic_importer = base_dir.join("__import__.bl");
+            if let Some(found) = crate::pkg_manager::resolve_module_file(name, Some(&synthetic_importer)) {
+                return found
+                    .canonicalize()
+                    .map_err(|e| format!("failed to canonicalize {}: {e}", found.display()));
             }
             Err(format!("freestanding import '{name}' not found from {}", base_dir.display()))
         }

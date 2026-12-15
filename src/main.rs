@@ -1,7 +1,8 @@
 use blaze::lexer::Token;
 use blaze::{
-    ast, bpm, bundle, compiler, dev, diagnostics, fmt, instructions, parser, stdlib, targets,
-    typechecker, vm, parse_program, report_invalid_input, report_parse_errors, VERSION,
+    ast, bpm, bundle, compiler, dev, diagnostics, fmt, instructions, parser, pkg_manager, stdlib,
+    targets, toolchain, typechecker, vm, parse_program, report_invalid_input, report_parse_errors,
+    VERSION,
 };
 #[cfg(windows)]
 use blaze::idle;
@@ -56,7 +57,14 @@ fn print_usage() {
     println!("  blaze fmt <path>...       Format .bl files in place (--check to only report)");
     println!("  blaze pkg <init|install|check|verify> [...]");
     println!("                            Manage packages, capabilities (blaze.json), and blaze.lock");
-    println!("  blaze install <package>   Install a package from GitHub or direct URL");
+    println!("  blaze init [name]         Create starter blaze.toml and src/main.bl");
+    println!("  blaze install [spec] [--global]");
+    println!("                            Install/sync packages (alias: add)");
+    println!("  blaze remove <pkg> [--global]");
+    println!("                            Remove an installed package (alias: uninstall)");
+    println!("  blaze list                List stdlib, local project, and global packages");
+    println!("  blaze upgrade [--check|--with-native|--with-editor|--with-book|--packages|--all|--force]");
+    println!("                            Check for or apply Blaze toolchain updates (alias: update)");
     println!("  blaze test                Run all test_*.bl files in the tests/ directory");
     println!("  blaze lsp                 Run the language server on stdin/stdout (for editors)");
     println!("  blaze idle [file]         Start the GUI code editor (IDLE, Windows only)");
@@ -178,17 +186,11 @@ fn main() {
             true
         }
         "pkg" => run_pkg(&args[2..]),
-        "install" => {
-            if args.len() < 3 {
-                eprintln!("Usage: blaze install <package-name>");
-                false
-            } else if let Err(e) = bpm::install_package(&args[2]) {
-                eprintln!("Failed to install: {}", e);
-                false
-            } else {
-                true
-            }
-        }
+        "init" => pkg_manager::run_init(&args[2..]),
+        "install" | "add" => pkg_manager::run_install(&args[2..]),
+        "remove" | "uninstall" => pkg_manager::run_remove(&args[2..]),
+        "list" => pkg_manager::run_list(&args[2..]),
+        "upgrade" | "update" => toolchain::run_upgrade(&args[2..]),
         "fmt" => run_fmt(&args[2..]),
         // The language server, for an editor to start: `lsp/server.bl`,
         // compiled into the binary so an installed `blaze` needs nothing else.
@@ -221,8 +223,9 @@ fn main() {
                     if let Some(suggestion) = diagnostics::suggest_closest(
                         command,
                         [
-                            "new", "run", "check", "build", "compile", "inspect", "dev", "fmt", "pkg",
-                            "install", "test", "lsp", "idle", "version",
+                            "new", "init", "run", "check", "build", "compile", "inspect", "dev",
+                            "fmt", "pkg", "install", "add", "remove", "uninstall", "list",
+                            "upgrade", "update", "test", "lsp", "idle", "version",
                         ],
                     ) {
                         eprintln!("   help: did you mean `blaze {}`?", suggestion);

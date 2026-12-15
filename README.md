@@ -11,6 +11,22 @@ Write expressive brace-delimited code and execute it via the **bytecode VM**, co
 
 ## Quick Start
 
+### One-Line Install (Linux, macOS & Windows)
+
+Installs `blaze`, `blazew`, and Core 10 `stdlib/` into `~/.blaze/` with SHA-256 verification and automatic module resolution (no manual `BLAZE_PATH` required):
+
+```bash
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/MysticMoods/Blaze/master/installer/install.sh | bash
+
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/MysticMoods/Blaze/master/installer/install.ps1 | iex
+```
+
+Flags: `--minimal`, `--full`, `--with-native`, `--with-editor`, `--with-book`, or `--local-dist <dir>`.
+
+### Build from Source
+
 Requires Rust (`stable` toolchain) and a C compiler (`gcc` / `clang`) for Native AOT & ASan builds.
 
 ```bash
@@ -19,6 +35,18 @@ cd Blaze
 cargo build --release
 cargo install --path .
 blaze version
+```
+
+### Projects, Packages & Updates
+
+```bash
+blaze init demo_app                                 # Create starter blaze.toml + src/main.bl
+blaze install control_deck                          # Install package to .blaze/packages/ (+ blaze.lock SHA-256)
+blaze install ./local_pkg --global                  # Install globally into ~/.blaze/packages/
+blaze list                                          # Show stdlib, project, and global packages
+blaze remove control_deck                           # Remove package and update manifest/lockfile
+blaze upgrade --check                               # Check core release, add-ons, and installed packages
+blaze upgrade                                       # Verify SHA-256, swap binaries + stdlib atomically
 ```
 
 Write `hello.bl` and run or compile it across targets:
@@ -80,7 +108,7 @@ Written in Blaze (plus minimal C FFI wrappers for POSIX regex/sockets), ASan/LSa
 
 `cli` · `path` & `fs` · `datetime` · `csv` · `toml` · `log` · `hash` & `uuid` · `math` · `testing` · `regex` (`--target native`) · `http_client` (`--target native`)
 
-Run with `BLAZE_PATH="$PWD/stdlib"`.
+Automatically resolved from `~/.blaze/stdlib/` when installed (or pass `BLAZE_PATH="$PWD/stdlib"` when running uninstalled from a source checkout).
 
 ---
 

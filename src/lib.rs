@@ -80,6 +80,12 @@ pub mod ffi;
 #[doc(hidden)]
 pub mod bpm;
 #[doc(hidden)]
+pub mod pkg_toml;
+#[doc(hidden)]
+pub mod pkg_manager;
+#[doc(hidden)]
+pub mod toolchain;
+#[doc(hidden)]
 pub mod codegen;
 // The IDLE editor is a Win32 application; there is no portable equivalent.
 #[cfg(windows)]

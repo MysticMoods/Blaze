@@ -135,7 +135,7 @@ fn constructs_outside_the_subset_are_rejected() {
         ("a_tuple", "t = (1, 2)\nprint(t)"),
         ("a_set", "s = {1, 2}\nprint(s)"),
         ("a_yield", "def g() { yield 1 }"),
-        ("an_import", "import math\nprint(1)"),
+        ("an_import", "import random\nprint(1)"),
         ("a_chain", "x = 1 < 2 < 3"),
         ("a_builtin", "print(upper(\"a\"))"),
     ];

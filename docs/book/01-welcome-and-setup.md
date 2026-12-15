@@ -22,6 +22,24 @@ easier for people to read, but indentation does not create a block.
 
 ## Install Blaze
 
+### Quick install (prebuilt releases)
+
+Install `blaze` and its Core standard library (`~/.blaze/stdlib/`) in one command (SHA-256 verified before extraction, no manual `BLAZE_PATH` setup needed):
+
+```console
+curl -fsSL https://raw.githubusercontent.com/MysticMoods/Blaze/master/installer/install.sh | bash
+```
+
+On Windows (PowerShell):
+
+```console
+irm https://raw.githubusercontent.com/MysticMoods/Blaze/master/installer/install.ps1 | iex
+```
+
+Optional components can be selected interactively or via flags (`--minimal`, `--full`, `--with-native`, `--with-editor`, `--with-book`). Manage projects and updates later with `blaze init`, `blaze install <module>`, `blaze list`, `blaze remove <module>`, and `blaze upgrade`.
+
+### Build from source
+
 If you are building from source, you need Git, Rust and Cargo, and a C
 compiler for the default library features. Install Rust and Cargo with the
 [official Rust toolchain installer](https://rustup.rs/). Then download the

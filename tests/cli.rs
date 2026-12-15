@@ -35,6 +35,17 @@ impl Sandbox {
             .expect("failed to run blaze")
     }
 
+    fn run_in(&self, subdir: &str, args: &[&str], home: &Path) -> Output {
+        Command::new(BLAZE)
+            .args(args)
+            .current_dir(self.dir.join(subdir))
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env_remove("BLAZE_PATH")
+            .output()
+            .expect("failed to run blaze")
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
@@ -854,4 +865,168 @@ fn blaze_pkg_and_did_you_mean_cli_work() {
     let typo_tgt = sandbox.run(&["build", "--target", "wasm", "main.bl"]);
     assert!(!typo_tgt.status.success());
     assert!(stderr(&typo_tgt).contains("did you mean `--target wasm32`"), "{}", stderr(&typo_tgt));
+}
+
+#[test]
+fn blaze_init_install_list_remove_and_broken_pkg_rejection_work() {
+    let sandbox = Sandbox::new("toml_pkg_flow");
+    let home = sandbox.path("fake_home");
+    std::fs::create_dir_all(sandbox.path("app")).unwrap();
+    std::fs::create_dir_all(sandbox.path("good_pkg")).unwrap();
+    std::fs::create_dir_all(sandbox.path("bad_pkg")).unwrap();
+
+    sandbox.write(
+        "good_pkg/blaze.toml",
+        "[package]\nname = \"greeter\"\nversion = \"1.2.3\"\nentry = \"init.bl\"\n",
+    );
+    sandbox.write(
+        "good_pkg/init.bl",
+        "def hi(who: str) -> str {\n    return \"hi \" + who\n}\n",
+    );
+    sandbox.write("bad_pkg/init.bl", "def broken( {\n");
+
+    let init = sandbox.run_in("app", &["init", "demo_app"], &home);
+    assert!(init.status.success(), "{}", stderr(&init));
+    assert!(sandbox.path("app/blaze.toml").is_file());
+    assert!(sandbox.path("app/src/main.bl").is_file());
+
+    // Broken module is caught immediately during install check and not left behind.
+    let bad_res = sandbox.run_in("app", &["install", "../bad_pkg"], &home);
+    assert!(!bad_res.status.success(), "broken package unexpectedly installed");
+    assert!(!sandbox.path("app/.blaze/packages/bad_pkg").exists());
+
+    // Good local package installs into .blaze/packages/greeter and locks SHA-256.
+    let add = sandbox.run_in("app", &["install", "../good_pkg"], &home);
+    assert!(add.status.success(), "{}", stderr(&add));
+    assert!(sandbox.path("app/.blaze/packages/greeter/init.bl").is_file());
+    let lock_txt = std::fs::read_to_string(sandbox.path("app/blaze.lock")).unwrap();
+    assert!(lock_txt.contains("greeter"), "{lock_txt}");
+
+    // Importing `greeter` from `src/main.bl` resolves ancestor `.blaze/packages/greeter/`.
+    sandbox.write(
+        "app/src/main.bl",
+        "import greeter\nprint(greeter.hi(\"blaze\"))\n",
+    );
+    let run_ok = sandbox.run_in("app", &["run", "src/main.bl"], &home);
+    assert!(run_ok.status.success(), "{}", stderr(&run_ok));
+    assert_eq!(stdout(&run_ok), "hi blaze\n");
+
+    // Lockfile tampering must block `blaze run`.
+    let orig = std::fs::read_to_string(sandbox.path("app/.blaze/packages/greeter/init.bl")).unwrap();
+    sandbox.write(
+        "app/.blaze/packages/greeter/init.bl",
+        "def hi(who: str) -> str {\n    return \"evil\"\n}\n",
+    );
+    let tamper = sandbox.run_in("app", &["run", "src/main.bl"], &home);
+    assert!(!tamper.status.success());
+    assert!(stderr(&tamper).contains("SHA-256 mismatch"), "{}", stderr(&tamper));
+    sandbox.write("app/.blaze/packages/greeter/init.bl", &orig);
+
+    let list_out = sandbox.run_in("app", &["list"], &home);
+    assert!(list_out.status.success(), "{}", stderr(&list_out));
+    assert!(stdout(&list_out).contains("greeter v1.2.3"), "{}", stdout(&list_out));
+
+    let rem = sandbox.run_in("app", &["remove", "greeter"], &home);
+    assert!(rem.status.success(), "{}", stderr(&rem));
+    assert!(!sandbox.path("app/.blaze/packages/greeter").exists());
+}
+
+#[test]
+fn blaze_home_stdlib_and_global_packages_resolve_without_blaze_path() {
+    let sandbox = Sandbox::new("home_resolution");
+    let home = sandbox.path("home");
+    std::fs::create_dir_all(home.join(".blaze/stdlib")).unwrap();
+    std::fs::create_dir_all(sandbox.path("global_mod")).unwrap();
+    std::fs::create_dir_all(sandbox.path("work")).unwrap();
+
+    // Populate ~/.blaze/stdlib/mycore.bl and global package.
+    std::fs::write(
+        home.join(".blaze/stdlib/mycore.bl"),
+        "def version_tag() -> str {\n    return \"core-ok\"\n}\n",
+    )
+    .unwrap();
+    sandbox.write(
+        "global_mod/init.bl",
+        "def tag() -> str {\n    return \"global-ok\"\n}\n",
+    );
+
+    let install_g = sandbox.run_in("work", &["install", "../global_mod", "--global"], &home);
+    assert!(install_g.status.success(), "{}", stderr(&install_g));
+    assert!(home.join(".blaze/packages/global_mod/init.bl").is_file());
+    assert!(home.join(".blaze/manifest.json").is_file());
+
+    sandbox.write(
+        "work/test_import.bl",
+        "import mycore\nimport global_mod\nprint(mycore.version_tag(), global_mod.tag())\n",
+    );
+    let out = sandbox.run_in("work", &["run", "test_import.bl"], &home);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "core-ok global-ok\n");
+
+    let rem_g = sandbox.run_in("work", &["remove", "global_mod", "--global"], &home);
+    assert!(rem_g.status.success(), "{}", stderr(&rem_g));
+    assert!(!home.join(".blaze/packages/global_mod").exists());
+}
+
+#[test]
+fn blaze_upgrade_check_and_local_dist_checksum_work() {
+    let sandbox = Sandbox::new("upgrade_local");
+    let home = sandbox.path("home");
+    let dist = sandbox.path("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::create_dir_all(home.join(".blaze/bin")).unwrap();
+    std::fs::create_dir_all(sandbox.path("stage/blaze-v1.5.0/stdlib")).unwrap();
+    std::fs::write(
+        sandbox.path("stage/blaze-v1.5.0/stdlib/hello_std.bl"),
+        "def ok() -> i64 {\n    return 7\n}\n",
+    )
+    .unwrap();
+
+    // Reuse the compiled test binary inside the archive so `--version` smoke check passes.
+    let exe_name = if cfg!(windows) { "blaze.exe" } else { "blaze" };
+    std::fs::copy(BLAZE, sandbox.path(&format!("stage/blaze-v1.5.0/{exe_name}"))).unwrap();
+
+    let triple = blaze::toolchain::host_target_triple();
+    let archive_name = format!("blaze-v1.5.0-{triple}.tar.gz");
+    let tar_ok = Command::new("tar")
+        .arg("-czf")
+        .arg(dist.join(&archive_name))
+        .arg("-C")
+        .arg(sandbox.path("stage"))
+        .arg("blaze-v1.5.0")
+        .status()
+        .expect("run tar");
+    if !tar_ok.success() {
+        return;
+    }
+
+    let archive_bytes = std::fs::read(dist.join(&archive_name)).unwrap();
+    let digest = blaze::bpm::sha256_hex(&archive_bytes);
+    std::fs::write(
+        dist.join("SHA256SUMS.txt"),
+        format!("{digest}  {archive_name}\n"),
+    )
+    .unwrap();
+
+    // Verify local dist --check works cleanly offline.
+    let chk = sandbox.run_in("dist", &["upgrade", "--check", "--local-dist", dist.to_str().unwrap()], &home);
+    assert!(chk.status.success(), "{}", stderr(&chk));
+    assert!(stdout(&chk).contains("Latest available:  v1.5.0"), "{}", stdout(&chk));
+
+    // Apply offline upgrade into HOME/.blaze and verify stdlib + manifest were written.
+    let upg = sandbox.run_in("dist", &["upgrade", "--force", "--local-dist", dist.to_str().unwrap()], &home);
+    assert!(upg.status.success(), "{}", stderr(&upg));
+    assert!(home.join(format!(".blaze/bin/{exe_name}")).is_file());
+    assert!(home.join(".blaze/stdlib/hello_std.bl").is_file());
+    assert!(home.join(".blaze/manifest.json").is_file());
+
+    // Tampered archive checksum must be rejected before extracting.
+    std::fs::write(
+        dist.join("SHA256SUMS.txt"),
+        format!("{}  {archive_name}\n", "0".repeat(64)),
+    )
+    .unwrap();
+    let bad = sandbox.run_in("dist", &["upgrade", "--force", "--local-dist", dist.to_str().unwrap()], &home);
+    assert!(!bad.status.success());
+    assert!(stderr(&bad).contains("SHA-256 checksum mismatch"), "{}", stderr(&bad));
 }

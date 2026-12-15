@@ -7539,25 +7539,7 @@ pub(crate) fn find_module_file(
     name: &str,
     importing_file: Option<&std::path::Path>,
 ) -> Option<std::path::PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(parent) = importing_file.and_then(|p| p.parent()) {
-        if !parent.as_os_str().is_empty() {
-            candidates.push(parent.join(format!("{}.bl", name)));
-            candidates.push(parent.join(format!("blaze_packages/{}.bl", name)));
-            candidates.push(parent.join(format!("blaze_packages/{}/{}.bl", name, name)));
-        }
-    }
-    candidates.push(std::path::PathBuf::from(format!("{}.bl", name)));
-    candidates.push(std::path::PathBuf::from(format!("blaze_packages/{}.bl", name)));
-    candidates.push(std::path::PathBuf::from(format!("blaze_packages/{}/{}.bl", name, name)));
-    if let Ok(paths_env) = std::env::var("BLAZE_PATH") {
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        for p in paths_env.split(sep) {
-            candidates.push(std::path::PathBuf::from(p).join(format!("{}.bl", name)));
-            candidates.push(std::path::PathBuf::from(p).join(name).join(format!("{}.bl", name)));
-        }
-    }
-    candidates.into_iter().find(|p| p.exists())
+    crate::pkg_manager::resolve_module_file(name, importing_file)
 }
 
 fn get_line_info(code: &str, offset: usize) -> Option<(usize, usize, String)> {

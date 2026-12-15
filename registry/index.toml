@@ -1,0 +1,8 @@
+# Blaze Starter Package Registry Index
+
+[packages.control_deck]
+version = "1.5.0"
+description = "3-target packed CRC16 binary telemetry & command protocol for RP2040, Native AOT, and WASM32"
+source = "github:MysticMoods/Blaze@v1.5.0"
+subdir = "apps/control_deck"
+entry = "protocol.bl"

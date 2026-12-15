@@ -51,7 +51,8 @@ CLI gates: `blaze fmt --check <f>` -> `blaze check <f>` -> `blaze build --target
   *(VM runtime FFI: `import ffi`, `lib = ffi.open("libc.so.6")`, `ffi.call(lib, "abs", ["int"], "int", -5)`.)*
 - **Native AOT Hosted Builtins & Methods:**
   - Builtins: `print`, `len`, `range`, `str`, `int`, `float`, `bool`, `abs`.
-  - Stdlib modules in Native AOT: `json` (`json.loads`, `json.dumps`), `sqlite`, `aio`, `sys` (`sys.getenv`, `sys.flush`, `sys.exit`), plus local/stdlib `.bl` modules resolved via `BLAZE_PATH`.
+  - Stdlib & Package Resolution: `import <name>` searches (1) importing file's dir, (2) nearest `blaze.toml` `.blaze/packages/<name>/`, (3) `BLAZE_PATH`, (4) `~/.blaze/packages/<name>/`, (5) `~/.blaze/stdlib/` & embedded stdlib. Built-in `--target native` runtime modules: `json`, `sqlite`, `aio`, `sys`.
+  - Toolchain & Packages CLI: `blaze init [name]`, `blaze install <spec|path|github:owner/repo> [--global]`, `blaze remove <name>`, `blaze list`, `blaze upgrade [--check]`.
   - `str` methods: `upper`, `lower`, `find`, `startswith`, `endswith`, `strip`, `lstrip`, `rstrip`, `split`, `replace`, `join`, `encode`.
   - `list` methods: `append`, `pop`, `clear`, `extend`. `dict` methods: `get`, `keys`, `values`, `items`, `pop`. `bytes`: `decode`.
 

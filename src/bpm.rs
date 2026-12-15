@@ -338,6 +338,23 @@ pub fn record_lock_entry(
     Ok(entry)
 }
 
+/// Remove a package entry from `lock_path` if present.
+pub fn remove_lock_entry(lock_path: &Path, name: &str) -> Result<bool, String> {
+    if !lock_path.exists() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(lock_path)
+        .map_err(|e| format!("failed to read {}: {}", lock_path.display(), e))?;
+    let mut lock = parse_lockfile(&raw)?;
+    let existed = lock.packages.remove(name).is_some();
+    if existed {
+        let serialized = format_lockfile(&lock);
+        fs::write(lock_path, serialized)
+            .map_err(|e| format!("failed to write {}: {}", lock_path.display(), e))?;
+    }
+    Ok(existed)
+}
+
 /// Verify every entry in `project_dir/blaze.lock` against the bytes on disk.
 /// Returns `Ok(0)` when no `blaze.lock` exists.
 pub fn verify_lockfile(project_dir: &Path) -> Result<usize, String> {
@@ -372,7 +389,7 @@ pub fn verify_lockfile(project_dir: &Path) -> Result<usize, String> {
     Ok(lock.packages.len())
 }
 
-/// Find the nearest ancestor directory of `script_path` containing `blaze.json` or `blaze.lock`.
+/// Find the nearest ancestor directory of `script_path` containing `blaze.json`, `blaze.toml`, or `blaze.lock`.
 pub fn find_project_root(script_path: &Path) -> Option<PathBuf> {
     let s = script_path.to_string_lossy();
     if s.is_empty() || s.starts_with('<') {
@@ -383,9 +400,16 @@ pub fn find_project_root(script_path: &Path) -> Option<PathBuf> {
     } else {
         std::env::current_dir().ok()?.join(script_path)
     };
-    let start = abs.parent()?;
+    let start = if abs.is_dir() {
+        abs.as_path()
+    } else {
+        abs.parent()?
+    };
     for dir in start.ancestors() {
-        if dir.join("blaze.json").is_file() || dir.join("blaze.lock").is_file() {
+        if dir.join("blaze.json").is_file()
+            || dir.join("blaze.toml").is_file()
+            || dir.join("blaze.lock").is_file()
+        {
             return Some(dir.to_path_buf());
         }
     }
