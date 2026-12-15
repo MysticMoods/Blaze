@@ -1,72 +1,177 @@
 # Core 10 stdlib: csv — RFC 4180 parser & serializer
 
-def parse(text: str) -> list[list[str]] {
-    if len(text) == 0 {
-        return []
-    }
+def _parse_ascii_bytes(text: str, b: bytes) -> list[list[str]] {
+    n = len(b)
     rows: list[list[str]] = []
     row: list[str] = []
     field = ""
+    has_prefix = false
     in_quotes = false
     just_closed = false
+    seg_start = 0
     i = 0
-    n = len(text)
+
     while i < n {
-        ch = text[i:i + 1]
+        code = b[i]
         if in_quotes {
-            if ch == "\"" {
-                if i + 1 < n and text[i + 1:i + 2] == "\"" {
-                    field = field + "\""
+            if code == 34 {
+                if i > seg_start {
+                    part = text[seg_start:i]
+                    field = part if not has_prefix else (field + part)
+                    has_prefix = true
+                }
+                if i + 1 < n and b[i + 1] == 34 {
+                    field = "\"" if not has_prefix else (field + "\"")
+                    has_prefix = true
                     i += 2
+                    seg_start = i
                     continue
                 }
                 in_quotes = false
                 just_closed = true
                 i += 1
+                seg_start = i
                 continue
             }
-            field = field + ch
             i += 1
         } else {
-            if ch == "\"" and len(field) == 0 and not just_closed {
+            if code == 34 and not has_prefix and seg_start == i and not just_closed {
                 in_quotes = true
                 i += 1
+                seg_start = i
                 continue
             }
-            just_closed = false
-            if ch == "," {
-                row.append(field)
+            if code == 44 {
+                cell = field if (has_prefix and seg_start == i) else (text[seg_start:i] if not has_prefix else (field + text[seg_start:i]))
+                row.append(cell)
                 field = ""
+                has_prefix = false
+                just_closed = false
                 i += 1
-            } elif ch == "\r" {
-                if i + 1 < n and text[i + 1:i + 2] == "\n" {
+                seg_start = i
+            } elif code == 13 or code == 10 {
+                cell = field if (has_prefix and seg_start == i) else (text[seg_start:i] if not has_prefix else (field + text[seg_start:i]))
+                row.append(cell)
+                rows.append(row)
+                row = []
+                field = ""
+                has_prefix = false
+                just_closed = false
+                if code == 13 and i + 1 < n and b[i + 1] == 10 {
+                    i += 2
+                } else {
                     i += 1
                 }
-                row.append(field)
-                rows.append(row)
-                row = []
-                field = ""
-                i += 1
-            } elif ch == "\n" {
-                row.append(field)
-                rows.append(row)
-                row = []
-                field = ""
-                i += 1
+                seg_start = i
             } else {
-                field = field + ch
+                just_closed = false
                 i += 1
             }
         }
     }
+
     if in_quotes {
         throw "CSVError: unclosed quoted field"
     }
-    if len(field) > 0 or len(row) > 0 {
-        row.append(field)
+    if has_prefix or seg_start < n or len(row) > 0 {
+        cell = field if (has_prefix and seg_start == n) else (text[seg_start:n] if not has_prefix else (field + text[seg_start:n]))
+        row.append(cell)
         rows.append(row)
     }
     return rows
+}
+
+def _parse_unicode(text: str) -> list[list[str]] {
+    n = len(text)
+    rows: list[list[str]] = []
+    row: list[str] = []
+    field = ""
+    has_prefix = false
+    in_quotes = false
+    just_closed = false
+    seg_start = 0
+    i = 0
+
+    while i < n {
+        ch = text[i:i + 1]
+        if in_quotes {
+            if ch == "\"" {
+                if i > seg_start {
+                    part = text[seg_start:i]
+                    field = part if not has_prefix else (field + part)
+                    has_prefix = true
+                }
+                if i + 1 < n and text[i + 1:i + 2] == "\"" {
+                    field = "\"" if not has_prefix else (field + "\"")
+                    has_prefix = true
+                    i += 2
+                    seg_start = i
+                    continue
+                }
+                in_quotes = false
+                just_closed = true
+                i += 1
+                seg_start = i
+                continue
+            }
+            i += 1
+        } else {
+            if ch == "\"" and not has_prefix and seg_start == i and not just_closed {
+                in_quotes = true
+                i += 1
+                seg_start = i
+                continue
+            }
+            if ch == "," {
+                cell = field if (has_prefix and seg_start == i) else (text[seg_start:i] if not has_prefix else (field + text[seg_start:i]))
+                row.append(cell)
+                field = ""
+                has_prefix = false
+                just_closed = false
+                i += 1
+                seg_start = i
+            } elif ch == "\r" or ch == "\n" {
+                cell = field if (has_prefix and seg_start == i) else (text[seg_start:i] if not has_prefix else (field + text[seg_start:i]))
+                row.append(cell)
+                rows.append(row)
+                row = []
+                field = ""
+                has_prefix = false
+                just_closed = false
+                if ch == "\r" and i + 1 < n and text[i + 1:i + 2] == "\n" {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                seg_start = i
+            } else {
+                just_closed = false
+                i += 1
+            }
+        }
+    }
+
+    if in_quotes {
+        throw "CSVError: unclosed quoted field"
+    }
+    if has_prefix or seg_start < n or len(row) > 0 {
+        cell = field if (has_prefix and seg_start == n) else (text[seg_start:n] if not has_prefix else (field + text[seg_start:n]))
+        row.append(cell)
+        rows.append(row)
+    }
+    return rows
+}
+
+def parse(text: str) -> list[list[str]] {
+    n = len(text)
+    if n == 0 {
+        return []
+    }
+    b = text.encode()
+    if len(b) == n {
+        return _parse_ascii_bytes(text, b)
+    }
+    return _parse_unicode(text)
 }
 
 def parse_dicts(text: str) -> list[dict[str, str]] {

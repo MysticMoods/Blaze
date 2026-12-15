@@ -2336,14 +2336,38 @@ pub fn program_parser() -> impl Parser<Token, Program, Error = Simple<Token>> {
 }
 
 
-/// `f = a(b(f))` for `@a @b def f`, or `None` when the function is undecorated.
+fn is_declarative_decorator(d: &Expr) -> bool {
+    let name = match d {
+        Expr::Variable(n) => n.as_str(),
+        Expr::Call { callee, .. } => match &**callee {
+            Expr::Variable(n) => n.as_str(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(
+        name,
+        "strict"
+            | "freestanding"
+            | "interrupt"
+            | "export"
+            | "section"
+            | "wasm_export"
+            | "wasm_import"
+            | "packed"
+            | "align"
+    )
+}
+
+/// `f = a(b(f))` for `@a @b def f`, or `None` when the function only has declarative/empty decorators.
 /// Applied innermost-first, as in Python.
 pub fn decorator_rebind(f: &FunctionDef) -> Option<Statement> {
-    if f.decorators.is_empty() {
+    let runtime_decs: Vec<&Expr> = f.decorators.iter().filter(|d| !is_declarative_decorator(d)).collect();
+    if runtime_decs.is_empty() {
         return None;
     }
     let mut value = Expr::Variable(f.name.clone());
-    for decorator in f.decorators.iter().rev() {
+    for decorator in runtime_decs.into_iter().rev() {
         value = Expr::Call {
             callee: Box::new(decorator.clone()),
             arguments: vec![value],

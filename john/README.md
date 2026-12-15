@@ -811,18 +811,18 @@ Measured as median wall-clock time and Peak RSS (`/usr/bin/time -v`) over **5 ru
 
 | Workload | Blaze Native (`# @strict` / `--target native`) | Blaze VM (`blaze run`) | C (`gcc -O3`) | Rust (`rustc -O`) | Python 3.14 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **`fib(35)`** (time / RSS) | **13.03 ms** / 2.06 MB | 1,198.08 ms / 9.04 MB | 13.57 ms / 1.64 MB | 25.62 ms / 1.98 MB | 600.62 ms / 11.81 MB |
-| **Sieve 1M** (time / RSS) | **4.56 ms** / 2.67 MB | 267.09 ms / 39.68 MB | 3.87 ms / 2.39 MB | 4.48 ms / 3.01 MB | 25.04 ms / 13.14 MB |
-| **10k CSV + SHA-256** (`csv` + `hash`) | 874.30 ms / 6.70 MB | 9,608.54 ms / 15.33 MB | 5.84 ms / 1.91 MB | 12.38 ms / 5.57 MB | 32.42 ms / 20.67 MB |
+| **`fib(35)`** (time / RSS) | **12.31 ms** / 2.08 MB | 1,171.91 ms / 9.00 MB | 12.33 ms / 1.64 MB | 23.94 ms / 2.07 MB | 576.56 ms / 11.75 MB |
+| **Sieve 1M** (time / RSS) | **4.60 ms** / 2.69 MB | 229.98 ms / 39.46 MB | 3.93 ms / 2.38 MB | 4.38 ms / 3.07 MB | 20.30 ms / 13.30 MB |
+| **10k CSV + SHA-256** (`csv` + `hash`) | **219.60 ms** / 7.12 MB | 8,481.39 ms / 15.29 MB | 6.57 ms / 1.91 MB | 11.50 ms / 5.54 MB | 31.06 ms / 20.68 MB |
 
 **Native `aio` Async HTTP Throughput (2,000 loopback requests @ concurrency 32):**
 
 | Server | Median Throughput | Peak RSS |
 | --- | ---: | ---: |
-| **Blaze Native AOT `aio`** (`--target native`) | **15,858.2 req/s** | **2.52 MB** |
-| **Python 3.14 `asyncio`** | 13,786.2 req/s | 20.83 MB |
+| **Blaze Native AOT `aio`** (`--target native`) | **16,876.6 req/s** | **2.55 MB** |
+| **Python 3.14 `asyncio`** | 15,472.6 req/s | 20.83 MB |
 
-*Notes:* Blaze's `# @strict` Native AOT emitter lowers `fib(35)` and `sieve(1M)` to unboxed C (`13.03 ms` vs C's `13.57 ms`, and `4.56 ms` vs Rust's `4.48 ms`), while `csv` and `hash` run pure-Blaze Core 10 code (`11.0×` faster in Native AOT than the VM; Python's `csv`/`hashlib` delegate to C extensions).
+*Notes:* Blaze's `# @strict` / `@strict` Native AOT emitter lowers `fib(35)`, `sieve(1M)`, and the `stdlib/hash.bl` SHA-256 block scheduler/compressor (`[u32; 64]`, `[u32; 8]`, `[]u8`) to unboxed C, cutting `10k CSV + SHA-256` from `874.30 ms` down to `219.60 ms` (**38.6× faster** than the Blaze VM, alongside substring-sliced unquoted CSV cell parsing in `stdlib/csv.bl`; remaining time vs C/Rust is dynamic `list`/`str` boxing in `csv.parse` and `format` calls across 10k rows).
 
 ## Known limitations
 

@@ -1960,8 +1960,23 @@ fn stmts_check_unboxed(
                             expr_is_unboxed_slice_init(v, unboxed_funcs, global_vars, extern_returns, locals)
                                 || expr_is_unboxed_strict(v, unboxed_funcs, global_vars, extern_returns, locals)
                         }
-                        Some(BlazeType::Array(inner, _)) if is_unboxed_scalar_type(inner) => {
-                            expr_is_unboxed_strict(v, unboxed_funcs, global_vars, extern_returns, locals)
+                        Some(BlazeType::Array(inner, len)) if is_unboxed_scalar_type(inner) => {
+                            let is_arr_lit = matches!(
+                                v,
+                                Expr::List(items)
+                                    if items.len() == *len
+                                        && items.iter().all(|it| {
+                                            expr_is_unboxed_strict(
+                                                it,
+                                                unboxed_funcs,
+                                                global_vars,
+                                                extern_returns,
+                                                locals,
+                                            )
+                                        })
+                            );
+                            is_arr_lit
+                                || expr_is_unboxed_strict(v, unboxed_funcs, global_vars, extern_returns, locals)
                         }
                         Some(t) if is_unboxed_scalar_type(t) => {
                             expr_is_unboxed_strict(v, unboxed_funcs, global_vars, extern_returns, locals)
@@ -5852,10 +5867,94 @@ impl Codegen {
             self.output
                 .push_str(&format!("    return {};\n", box_c_expr(&call, &ret_ty)));
         } else {
+            let mut call_args = Vec::with_capacity(func.params.len());
             for p in &func.params {
-                self.output.push_str(&format!("    (void)var_{};\n", p.name));
+                match &p.ty {
+                    t if is_unboxed_scalar_type(t) => {
+                        call_args.push(unbox_c_expr(&format!("var_{}", p.name), Some(t)));
+                    }
+                    BlazeType::Array(inner, len) => {
+                        let elem_c = freestanding_c_type(inner);
+                        let aname = format!("_arr_{}", p.name);
+                        self.output.push_str(&format!(
+                            "    {} {}[{}] = {{0}};\n",
+                            elem_c, aname, len
+                        ));
+                        let elem_unbox = unbox_c_expr(
+                            &format!("var_{}.list_ptr->items[_i]", p.name),
+                            Some(inner),
+                        );
+                        self.output.push_str(&format!(
+                            "    if (var_{}.type == VAL_LIST && var_{}.list_ptr) {{\n        for (size_t _i = 0; _i < var_{}.list_ptr->length && _i < (size_t){}; _i++) {}[_i] = {};\n    }}\n",
+                            p.name, p.name, p.name, len, aname, elem_unbox
+                        ));
+                        call_args.push(aname);
+                    }
+                    BlazeType::Slice(inner) => {
+                        let sname = slice_typedef_name(inner);
+                        let elem_c = freestanding_c_type(inner);
+                        let slname = format!("_sl_{}", p.name);
+                        let ownname = format!("_own_{}", p.name);
+                        self.output.push_str(&format!(
+                            "    {} {} = {{ .ptr = NULL, .len = 0 }}; int {} = 0;\n",
+                            sname, slname, ownname
+                        ));
+                        if matches!(inner.as_ref(), BlazeType::U8 | BlazeType::I8) {
+                            self.output.push_str(&format!(
+                                "    if (var_{}.type == VAL_BYTES && var_{}.bytes_ptr) {{\n        {} = ({}){{ .ptr = ({}*)var_{}.bytes_ptr->data, .len = (size_t)var_{}.bytes_ptr->length }};\n    }} else ",
+                                p.name, p.name, slname, sname, elem_c, p.name, p.name
+                            ));
+                        } else {
+                            self.output.push_str("    ");
+                        }
+                        let elem_unbox = unbox_c_expr(
+                            &format!("var_{}.list_ptr->items[_i]", p.name),
+                            Some(inner),
+                        );
+                        self.output.push_str(&format!(
+                            "if (var_{}.type == VAL_LIST && var_{}.list_ptr) {{\n        size_t _n = var_{}.list_ptr->length;\n        {}.ptr = malloc(sizeof({}) * (_n ? _n : 1));\n        {}.len = _n; {} = 1;\n        for (size_t _i = 0; _i < _n; _i++) {}.ptr[_i] = {};\n    }}\n",
+                            p.name, p.name, p.name, slname, elem_c, slname, ownname, slname, elem_unbox
+                        ));
+                        call_args.push(slname);
+                    }
+                    _ => {
+                        self.output.push_str(&format!("    (void)var_{};\n", p.name));
+                        call_args.push("0".to_string());
+                    }
+                }
             }
-            self.output.push_str("    return val_nil();\n");
+            let call = format!("raw_{}({})", func.name, call_args.join(", "));
+            if matches!(ret_ty, BlazeType::Nil) {
+                self.output.push_str(&format!("    {};\n", call));
+            } else {
+                let ret_c = freestanding_c_type(&ret_ty);
+                self.output.push_str(&format!("    {} _raw_ret = {};\n", ret_c, call));
+            }
+            for p in &func.params {
+                match &p.ty {
+                    BlazeType::Array(inner, len) => {
+                        let elem_box = box_c_expr(&format!("_arr_{}[_i]", p.name), inner);
+                        self.output.push_str(&format!(
+                            "    if (var_{}.type == VAL_LIST && var_{}.list_ptr) {{\n        for (size_t _i = 0; _i < var_{}.list_ptr->length && _i < (size_t){}; _i++) {{ blaze_release(var_{}.list_ptr->items[_i]); var_{}.list_ptr->items[_i] = {}; }}\n    }}\n",
+                            p.name, p.name, p.name, len, p.name, p.name, elem_box
+                        ));
+                    }
+                    BlazeType::Slice(inner) => {
+                        let elem_box = box_c_expr(&format!("_sl_{}.ptr[_i]", p.name), inner);
+                        self.output.push_str(&format!(
+                            "    if (_own_{} && var_{}.type == VAL_LIST && var_{}.list_ptr) {{\n        for (size_t _i = 0; _i < _sl_{}.len && _i < var_{}.list_ptr->length; _i++) {{ blaze_release(var_{}.list_ptr->items[_i]); var_{}.list_ptr->items[_i] = {}; }}\n        free(_sl_{}.ptr);\n    }}\n",
+                            p.name, p.name, p.name, p.name, p.name, p.name, p.name, elem_box, p.name
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if matches!(ret_ty, BlazeType::Nil) {
+                self.output.push_str("    return val_nil();\n");
+            } else {
+                self.output
+                    .push_str(&format!("    return {};\n", box_c_expr("_raw_ret", &ret_ty)));
+            }
         }
         self.output.push_str("}\n\n");
     }

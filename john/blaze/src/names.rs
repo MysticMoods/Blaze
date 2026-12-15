@@ -47,7 +47,8 @@ thread_local! {
 fn is_compiler_intrinsic(name: &str) -> bool {
     matches!(
         name,
-        "volatile_read"
+        "strict"
+            | "volatile_read"
             | "volatile_write"
             | "outb"
             | "inb"

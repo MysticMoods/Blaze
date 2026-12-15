@@ -1682,6 +1682,30 @@ pub fn compile_statement_in(
             // closure directly rather than needing a separate rebind statement.
             // Innermost-first, as in Python.
             for decorator in decorators.iter().rev() {
+                let dname = match decorator {
+                    Expr::Variable(n) => Some(n.as_str()),
+                    Expr::Call { callee, .. } => match &**callee {
+                        Expr::Variable(n) => Some(n.as_str()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if matches!(
+                    dname,
+                    Some(
+                        "strict"
+                            | "freestanding"
+                            | "interrupt"
+                            | "export"
+                            | "section"
+                            | "wasm_export"
+                            | "wasm_import"
+                            | "packed"
+                            | "align"
+                    )
+                ) {
+                    continue;
+                }
                 compile_expr(decorator, program, spans, &span, scope, pending);
                 program.push(Instruction::CallDynamic(Args::Fixed(1), None));
                 spans.push(span.clone());

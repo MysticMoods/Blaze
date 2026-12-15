@@ -2513,7 +2513,12 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                                 T::Ptr { mutable: false, inner }
                                     if matches!(**inner, T::U8 | T::I8)
                             );
-                        if !c_str_ok && !actual.consistent_with(expected) {
+                        let bytes_slice_ok = matches!(actual, T::Bytes)
+                            && matches!(
+                                expected,
+                                T::Slice(inner) if matches!(**inner, T::U8)
+                            );
+                        if !c_str_ok && !bytes_slice_ok && !actual.consistent_with(expected) {
                             out.push(Warning {
                                 span: None,
                                 message: format!(
