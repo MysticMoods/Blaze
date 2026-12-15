@@ -1,0 +1,175 @@
+# WASM32 Control Deck Client (`--target wasm32`)
+# Imports shared `protocol.bl` (`ControlFrame`, `verify_frame`, `unpack_frame`, `pack_cmd`),
+# maintains rolling 64-sample Pico ADC + Linux CPU/Memory history buffers with zero runtime
+# heap growth, formats 6-byte ControlCmd frames, and renders dual Canvas 2D traces.
+
+import web
+from protocol import NODE_PICO, NODE_LINUX, FLAG_LED_ON, FLAG_ALERT_ACTIVE, ControlFrame, verify_frame, unpack_frame, pack_cmd
+
+static mut pico_hist: [i32; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+static mut cpu_hist: [i32; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+static mut mem_hist: [i32; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+static mut pico_head: i32 = 0
+static mut linux_head: i32 = 0
+static mut total_frames: i32 = 0
+static mut bad_crc_frames: i32 = 0
+static mut last_pico_mv: i32 = 0
+static mut last_cpu_x100: i32 = 0
+static mut last_mem_permille: i32 = 0
+static mut last_flags: i32 = 0
+static mut last_crc16: i32 = 0
+static mut last_uptime_ms: i32 = 0
+
+@wasm_export("ingest_frame")
+def ingest_frame(buf: [u8; 16], nbytes: i32) -> i32 {
+    if nbytes < 16 {
+        return -1
+    }
+    if not verify_frame(buf) {
+        bad_crc_frames += 1
+        return -2
+    }
+    pkt: ControlFrame = unpack_frame(buf)
+    total_frames += 1
+    last_flags = pkt.flags as i32
+    last_crc16 = pkt.crc16 as i32
+    last_uptime_ms = pkt.uptime_ms as i32
+
+    if pkt.node_id == NODE_PICO {
+        last_pico_mv = pkt.cpu_or_adc as i32
+        pico_hist[pico_head] = last_pico_mv
+        pico_head = (pico_head + 1) & 63
+        return 1
+    }
+    if pkt.node_id == NODE_LINUX {
+        last_cpu_x100 = pkt.cpu_or_adc as i32
+        last_mem_permille = pkt.mem_or_aux as i32
+        cpu_hist[linux_head] = last_cpu_x100
+        mem_hist[linux_head] = last_mem_permille
+        linux_head = (linux_head + 1) & 63
+        return 2
+    }
+    return 0
+}
+
+@wasm_export("format_cmd_bytes")
+def format_cmd_bytes(tag: i32, arg: i32, out_buf: [u8; 6]) -> i32 {
+    chk: u8 = pack_cmd(tag as u8, arg as u16, out_buf)
+    return chk as i32
+}
+
+@wasm_export("draw_scope")
+def draw_scope() -> nil {
+    web.canvas_clear("#scope", "#060b16")
+    # Grid reference horizontal rules
+    web.canvas_fill_rect("#scope", 0, 65, 760, 1, "#132038")
+    web.canvas_fill_rect("#scope", 0, 130, 760, 1, "#1e293b")
+    web.canvas_fill_rect("#scope", 0, 195, 760, 1, "#132038")
+
+    # Trace 1: Pico ADC (cyan, 0..3300 mV)
+    web.canvas_begin_path("#scope")
+    for i in range(64) {
+        idx: i32 = (pico_head + i) & 63
+        mv: i32 = pico_hist[idx]
+        x: i32 = i * 12
+        y: i32 = 240 - ((mv * 210) // 3300)
+        if y < 12 {
+            y = 12
+        }
+        if i == 0 {
+            web.canvas_move_to("#scope", x, y)
+        } else {
+            web.canvas_line_to("#scope", x, y)
+        }
+    }
+    web.canvas_stroke("#scope", "#22d3ee", 2)
+
+    # Trace 2: Linux Mem % (violet, 0..1000 permille)
+    web.canvas_begin_path("#scope")
+    for i in range(64) {
+        idx: i32 = (linux_head + i) & 63
+        pm: i32 = mem_hist[idx]
+        x: i32 = i * 12
+        y: i32 = 240 - ((pm * 210) // 1000)
+        if y < 12 {
+            y = 12
+        }
+        if i == 0 {
+            web.canvas_move_to("#scope", x, y)
+        } else {
+            web.canvas_line_to("#scope", x, y)
+        }
+    }
+    web.canvas_stroke("#scope", "#a78bfa", 2)
+
+    if (last_flags & (FLAG_LED_ON as i32)) != 0 {
+        web.canvas_fill_circle("#scope", 734, 24, 7, "#22c55e")
+    } else {
+        web.canvas_fill_circle("#scope", 734, 24, 7, "#334155")
+    }
+    if (last_flags & (FLAG_ALERT_ACTIVE as i32)) != 0 {
+        web.canvas_fill_circle("#scope", 712, 24, 7, "#ef4444")
+    }
+    web.canvas_draw_text("#scope", "WASM32 CONTROL DECK · PICO ADC (CYAN) · LINUX MEM (VIOLET)", 14, 24, "#94a3b8")
+}
+
+@wasm_export("get_total_frames")
+def get_total_frames() -> i32 {
+    return total_frames
+}
+
+@wasm_export("get_bad_crc_frames")
+def get_bad_crc_frames() -> i32 {
+    return bad_crc_frames
+}
+
+@wasm_export("get_last_pico_mv")
+def get_last_pico_mv() -> i32 {
+    return last_pico_mv
+}
+
+@wasm_export("get_last_cpu_x100")
+def get_last_cpu_x100() -> i32 {
+    return last_cpu_x100
+}
+
+@wasm_export("get_last_mem_permille")
+def get_last_mem_permille() -> i32 {
+    return last_mem_permille
+}
+
+@wasm_export("get_last_flags")
+def get_last_flags() -> i32 {
+    return last_flags
+}
+
+@wasm_export("get_last_crc16")
+def get_last_crc16() -> i32 {
+    return last_crc16
+}
+
+@wasm_export("get_pico_sample")
+def get_pico_sample(idx: i32) -> i32 {
+    return pico_hist[idx & 63]
+}
+
+@wasm_export("get_mem_sample")
+def get_mem_sample(idx: i32) -> i32 {
+    return mem_hist[idx & 63]
+}

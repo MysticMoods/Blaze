@@ -1,0 +1,64 @@
+# Protocol parity & CRC16 unit suite for apps/control_deck/protocol.bl
+from protocol import FRAME_MAGIC, CMD_MAGIC, FRAME_SIZE, CMD_SIZE, NODE_PICO, NODE_LINUX, FLAG_PICO_NODE, FLAG_LED_ON, FLAG_ALERT_ACTIVE, FLAG_SIMULATED, ControlFrame, ControlCmd, crc16_ccitt, pack_frame, verify_frame, unpack_frame, pack_cmd, verify_cmd, unpack_cmd
+
+def make_buf16() -> [u8; 16] {
+    b: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    return b
+}
+
+def make_buf6() -> [u8; 6] {
+    b: [u8; 6] = [0, 0, 0, 0, 0, 0]
+    return b
+}
+
+# 1. Pack & verify Pico telemetry frame
+buf = make_buf16()
+pkt = ControlFrame(FRAME_MAGIC, NODE_PICO, 123456, 2480, 1, FLAG_PICO_NODE | FLAG_LED_ON, 0)
+crc = pack_frame(pkt, buf)
+assert len(buf) == FRAME_SIZE
+assert verify_frame(buf)
+
+decoded = unpack_frame(buf)
+assert decoded.magic == FRAME_MAGIC
+assert decoded.node_id == NODE_PICO
+assert decoded.uptime_ms == 123456
+assert decoded.cpu_or_adc == 2480
+assert decoded.mem_or_aux == 1
+assert decoded.flags == (FLAG_PICO_NODE | FLAG_LED_ON)
+assert decoded.crc16 == crc
+
+# 2. Pack & verify Linux simulated alert frame
+buf2 = make_buf16()
+pkt2 = ControlFrame(FRAME_MAGIC, NODE_LINUX, 987654321, 345, 712, FLAG_ALERT_ACTIVE | FLAG_SIMULATED, 0)
+pack_frame(pkt2, buf2)
+assert verify_frame(buf2)
+dec2 = unpack_frame(buf2)
+assert dec2.node_id == NODE_LINUX
+assert dec2.uptime_ms == 987654321
+assert dec2.cpu_or_adc == 345
+assert dec2.mem_or_aux == 712
+assert dec2.flags == (FLAG_ALERT_ACTIVE | FLAG_SIMULATED)
+
+# 3. Corruption detection
+buf2[9] = (buf2[9] ^ 0x55) & 0xFF
+assert not verify_frame(buf2)
+buf2[9] = (buf2[9] ^ 0x55) & 0xFF
+assert verify_frame(buf2)
+buf2[0] = 0x00
+assert not verify_frame(buf2)
+
+# 4. Command pack / verify / unpack
+cbuf = make_buf6()
+chk = pack_cmd(2, 1, cbuf)
+assert len(cbuf) == CMD_SIZE
+assert verify_cmd(cbuf)
+cmd = unpack_cmd(cbuf)
+assert cmd.magic == CMD_MAGIC
+assert cmd.cmd_tag == 2
+assert cmd.arg == 1
+assert cmd.checksum == chk
+
+cbuf[3] = cbuf[3] ^ 0x0F
+assert not verify_cmd(cbuf)
+
+print("test_control_deck_protocol: ALL PASSED")

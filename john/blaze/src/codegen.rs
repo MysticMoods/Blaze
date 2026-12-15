@@ -3720,9 +3720,14 @@ impl Codegen {
         for gv in &self.global_vars {
             self.declared_vars.insert(gv.clone());
         }
-        self.output.push_str("int main() {\n");
+        self.output.push_str("int main(int argc, char** argv) {\n");
         for m in &sorted_mods {
             self.output.push_str(&format!("    var_{} = val_object(\"__mod_{}\");\n", m, m));
+        }
+        if self.hosted_modules.contains("sys") {
+            self.output.push_str("    {\n        Value _argv = val_list();\n        for (int _ai = 0; _ai < argc; _ai++) list_append(&_argv, val_str(argv[_ai]));\n        val_setprop(var_sys, \"argv\", _argv);\n        blaze_release(_argv);\n#ifdef _WIN32\n        Value _plat = val_str(\"windows\");\n#elif defined(__APPLE__)\n        Value _plat = val_str(\"macos\");\n#else\n        Value _plat = val_str(\"linux\");\n#endif\n        val_setprop(var_sys, \"platform\", _plat);\n        blaze_release(_plat);\n    }\n");
+        } else {
+            self.output.push_str("    (void)argc; (void)argv;\n");
         }
         self.indent_level += 1;
         self.hoist_declarations(statements);
@@ -4725,8 +4730,9 @@ impl Codegen {
             StatementNode::Import(m) => {
                 if self.hosted_modules.contains(m) {
                     self.output.push_str(&format!(
-                        "{}blaze_release(var_{}); var_{} = val_object(\"__mod_{}\");\n",
+                        "{}if (var_{}.type != VAL_OBJECT) {{ blaze_release(var_{}); var_{} = val_object(\"__mod_{}\"); }}\n",
                         self.indent(),
+                        m,
                         m,
                         m,
                         m

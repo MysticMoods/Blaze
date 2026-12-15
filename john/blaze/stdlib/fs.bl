@@ -55,6 +55,43 @@ def _stat_mode(p: str) -> int {
     return mode
 }
 
+def _read_stream_text(fp: *mut u8) -> str {
+    cap = 4096
+    buf = malloc(cap as usize)
+    wfp = fmemopen(buf, cap as usize, "wb")
+    n = 0
+    while true {
+        ch = fgetc(fp)
+        if ch < 0 {
+            break
+        }
+        if n + 1 >= cap {
+            fclose(wfp)
+            new_cap = cap * 2
+            nbuf = calloc(1 as usize, new_cap as usize)
+            old_r = fmemopen(buf, n as usize, "rb")
+            new_w = fmemopen(nbuf, new_cap as usize, "wb")
+            k = 0
+            while k < n {
+                fputc(fgetc(old_r), new_w)
+                k += 1
+            }
+            fclose(old_r)
+            free(buf)
+            buf = nbuf
+            cap = new_cap
+            wfp = new_w
+        }
+        fputc(ch, wfp)
+        n += 1
+    }
+    fputc(0, wfp)
+    fclose(wfp)
+    out = strstr(buf, "")
+    free(buf)
+    return out
+}
+
 def read_text(p: str) -> str {
     fp = fopen(p, "rb")
     if (fp as int) == 0 {
@@ -64,8 +101,9 @@ def read_text(p: str) -> str {
     sz = ftell(fp)
     fseek(fp, 0, 0)
     if sz <= 0 {
+        out = _read_stream_text(fp)
         fclose(fp)
-        return ""
+        return out
     }
     buf = calloc(1 as usize, (sz + 1) as usize)
     fread(buf, 1 as usize, sz as usize, fp)

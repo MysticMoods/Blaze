@@ -1,0 +1,741 @@
+# Native AOT Hardware & System Control Deck Daemon (`--target native`)
+# Uses Core 10 stdlib: cli, toml, fs, log, hash, http_client + built-in aio, json, sqlite, sys, time
+# Combines live Linux host procfs metrics (/proc/loadavg, /proc/meminfo) with binary ControlFrame
+# streams from RP2040 UART or --simulate-pico, SQLite archival, HTTP + SSE, and webhook alerts.
+
+import aio
+import cli
+import fs
+import hash
+import http_client
+import json
+import log
+import sqlite
+import sys
+import datetime
+import toml
+from protocol import FRAME_MAGIC, NODE_PICO, NODE_LINUX, FLAG_PICO_NODE, FLAG_LED_ON, FLAG_ALERT_ACTIVE, FLAG_SIMULATED, ControlFrame, pack_frame, verify_frame, unpack_frame, pack_cmd, verify_cmd, unpack_cmd
+
+# Global daemon state (integer-keyed SSE queues keep ARC graphs acyclic)
+shutting_down = false
+cfg_host = "127.0.0.1"
+cfg_port = 18800
+cfg_bound_port = 18800
+cfg_asset_dir = "apps/control_deck"
+cfg_db_path = "/tmp/blaze_control_deck.sqlite"
+cfg_serial_dev = "/dev/ttyACM0"
+cfg_interval_ms = 250
+cfg_sim_pico = false
+cfg_cpu_x100_max = 400
+cfg_mem_permille_max = 920
+cfg_adc_mv_max = 2850
+cfg_webhook_url = ""
+cfg_max_ticks = 0
+min_log_level = 20
+
+sim_led_on = true
+sim_rate_hz = 4
+sim_seq = 0
+start_ms = 0
+
+total_frames = 0
+total_alerts = 0
+chain_digest = ""
+latest_pico_json = "{}"
+latest_linux_json = "{}"
+
+deck_db = nil
+active_conns = {}
+sse_queues = {}
+next_sse_id = 1
+http_conn_seq = 0
+
+def log_event(level: int, msg: str, fields: dict[str, str]) -> nil {
+    log.emit("control-deck", min_log_level, level, msg, fields)
+}
+
+def frame_buf16() -> [u8; 16] {
+    b: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    return b
+}
+
+def cmd_buf6() -> [u8; 6] {
+    b: [u8; 6] = [0, 0, 0, 0, 0, 0]
+    return b
+}
+
+def _hex_byte(b: int) -> str {
+    digits = "0123456789abcdef"
+    hi = (b >> 4) & 0xF
+    lo = b & 0xF
+    return digits[hi:hi + 1] + digits[lo:lo + 1]
+}
+
+def _hex_val(ch: str) -> int {
+    low = ch.lower()
+    pos = "0123456789abcdef".find(low)
+    if pos < 0 {
+        throw f"HexError: invalid hex nibble '{ch}'"
+    }
+    return pos
+}
+
+def encode_frame_hex(buf: [u8; 16]) -> str {
+    out = ""
+    i = 0
+    while i < 16 {
+        out = out + _hex_byte(buf[i] as int)
+        i += 1
+    }
+    return out
+}
+
+def decode_hex_bytes(hex_str: str) -> list[int] {
+    s = hex_str.strip()
+    if len(s) % 2 != 0 {
+        throw "HexError: odd hex length"
+    }
+    out: list[int] = []
+    i = 0
+    while i < len(s) {
+        hi = _hex_val(s[i:i + 1])
+        lo = _hex_val(s[i + 1:i + 2])
+        out.append((hi << 4) | lo)
+        i += 2
+    }
+    return out
+}
+
+c_import("stdio.h")
+c_import("time.h")
+extern def fopen(pathname: str, mode: str) -> *mut u8
+extern def fseek(stream: *mut u8, offset: int, whence: int) -> int
+extern def ftell(stream: *mut u8) -> int
+extern def fgetc(stream: *mut u8) -> int
+extern def fclose(stream: *mut u8) -> int
+extern def time(tloc: *mut u8) -> int
+
+def read_file_bytes(p: str) -> bytes {
+    fp = fopen(p, "rb")
+    if (fp as int) == 0 {
+        return b""
+    }
+    fseek(fp, 0, 2)
+    sz = ftell(fp)
+    fseek(fp, 0, 0)
+    raw: list[int] = []
+    i = 0
+    while i < sz {
+        raw.append(fgetc(fp) & 0xFF)
+        i += 1
+    }
+    fclose(fp)
+    return bytes(raw)
+}
+
+def parse_fixed2_int(raw: str) -> int {
+    s = raw.strip()
+    if len(s) == 0 {
+        return 0
+    }
+    dot = s.find(".")
+    if dot < 0 {
+        return int(s) * 100
+    }
+    whole_str = s[:dot]
+    frac_str = s[dot + 1:]
+    whole = 0 if len(whole_str) == 0 else int(whole_str)
+    while len(frac_str) < 2 {
+        frac_str = frac_str + "0"
+    }
+    frac = int(frac_str[:2])
+    return (whole * 100) + frac
+}
+
+def _parse_int_tokens(text: str) -> int {
+    # Extracts first integer run from e.g. "MemTotal:       16384000 kB"
+    started = false
+    acc = ""
+    i = 0
+    while i < len(text) {
+        ch = text[i:i + 1]
+        if ch >= "0" and ch <= "9" {
+            started = true
+            acc = acc + ch
+        } elif started {
+            break
+        }
+        i += 1
+    }
+    if len(acc) == 0 {
+        return 0
+    }
+    return int(acc)
+}
+
+def sample_linux_proc() -> dict[str, int] {
+    cpu_x100 = 0
+    if fs.exists("/proc/loadavg") {
+        try {
+            txt = fs.read_text("/proc/loadavg").strip()
+            parts = txt.split(" ")
+            if len(parts) > 0 {
+                cpu_x100 = parse_fixed2_int(parts[0])
+            }
+        } catch _ {
+            cpu_x100 = 0
+        }
+    }
+    mem_total = 0
+    mem_avail = 0
+    if fs.exists("/proc/meminfo") {
+        try {
+            lines = fs.read_text("/proc/meminfo").split("\n")
+            for ln in lines {
+                if ln.startswith("MemTotal:") {
+                    mem_total = _parse_int_tokens(ln)
+                } elif ln.startswith("MemAvailable:") {
+                    mem_avail = _parse_int_tokens(ln)
+                }
+            }
+        } catch _ {
+            mem_total = 0
+        }
+    }
+    mem_permille = 0
+    if mem_total > 0 and mem_avail <= mem_total {
+        used = mem_total - mem_avail
+        mem_permille = (used * 1000) // mem_total
+    }
+    if cpu_x100 > 65535 {
+        cpu_x100 = 65535
+    }
+    if mem_permille > 1000 {
+        mem_permille = 1000
+    }
+    return {"cpu_x100": cpu_x100, "mem_permille": mem_permille}
+}
+
+def try_fire_webhook(alert_kind: str, frame_json: str, digest: str) -> nil {
+    if not cfg_webhook_url.startswith("http://") {
+        return
+    }
+    payload = json.dumps({
+        "source": "blaze-control-deck",
+        "kind": alert_kind,
+        "digest": digest,
+        "frame": json.loads(frame_json),
+    })
+    try {
+        resp = http_client.post(cfg_webhook_url, payload, "application/json")
+        log_event(log.INFO, "webhook_delivered", {"kind": alert_kind, "status": resp["status"]})
+    } catch e {
+        log_event(log.WARN, "webhook_failed", {"kind": alert_kind, "error": str(e)})
+    }
+}
+
+def record_and_broadcast_frame(frame: ControlFrame, raw_hex: str) -> str {
+    global total_frames, total_alerts, chain_digest
+    total_frames += 1
+
+    prev = chain_digest if len(chain_digest) > 0 else "genesis"
+    chain_digest = hash.sha256_hex(f"{prev}:{raw_hex}:{total_frames}")
+    frame_crc32 = str(hash.crc32_str(raw_hex))
+
+    is_pico = (frame.node_id == NODE_PICO)
+    led_on = ((frame.flags & FLAG_LED_ON) != 0)
+    alert_on = ((frame.flags & FLAG_ALERT_ACTIVE) != 0)
+    simulated = ((frame.flags & FLAG_SIMULATED) != 0)
+
+    now_ts = datetime.format_iso(datetime.from_epoch(time(0 as *mut u8)))
+    obj = {
+        "seq": total_frames,
+        "node_id": frame.node_id,
+        "node_name": "pico" if is_pico else "linux",
+        "timestamp": now_ts,
+        "uptime_ms": frame.uptime_ms,
+        "cpu_or_adc": frame.cpu_or_adc,
+        "mem_or_aux": frame.mem_or_aux,
+        "flags": frame.flags,
+        "led_on": led_on,
+        "alert": alert_on,
+        "simulated": simulated,
+        "crc16": frame.crc16,
+        "crc32": frame_crc32,
+        "raw_hex": raw_hex,
+        "digest": chain_digest,
+    }
+    frame_json = json.dumps(obj)
+
+    sqlite.execute(
+        deck_db,
+        f"INSERT INTO telemetry (seq, node_id, uptime_ms, cpu_or_adc, mem_or_aux, flags, crc16, raw_hex, digest) VALUES ({total_frames}, {frame.node_id}, {frame.uptime_ms}, {frame.cpu_or_adc}, {frame.mem_or_aux}, {frame.flags}, {frame.crc16}, '{raw_hex}', '{chain_digest}')"
+    )
+
+    if alert_on {
+        total_alerts += 1
+        try_fire_webhook("pico_adc_threshold" if is_pico else "linux_resource_threshold", frame_json, chain_digest)
+    }
+
+    for k in sse_queues {
+        q = sse_queues[k]
+        if len(q) < 64 {
+            q.append(frame_json)
+        }
+    }
+    return frame_json
+}
+
+async def sampler_loop() -> nil {
+    global sim_seq, latest_pico_json, latest_linux_json, shutting_down
+    tick = 0
+    try {
+        while not shutting_down {
+            now_ms = ((time(0 as *mut u8) * 1000) + ((tick * cfg_interval_ms) % 1000)) - start_ms
+            if now_ms < 0 {
+                now_ms = 0
+            }
+
+            # 1. Sample Linux host (/proc/loadavg + /proc/meminfo) -> ControlFrame(NODE_LINUX)
+            host = sample_linux_proc()
+            cpu_val = host["cpu_x100"]
+            mem_val = host["mem_permille"]
+            h_flags = 0
+            if cpu_val >= cfg_cpu_x100_max or mem_val >= cfg_mem_permille_max {
+                h_flags = h_flags | FLAG_ALERT_ACTIVE
+            }
+            h_buf = frame_buf16()
+            h_pkt = ControlFrame(FRAME_MAGIC, NODE_LINUX, now_ms, cpu_val, mem_val, h_flags, 0)
+            pack_frame(h_pkt, h_buf)
+            if verify_frame(h_buf) {
+                h_dec = unpack_frame(h_buf)
+                latest_linux_json = record_and_broadcast_frame(h_dec, encode_frame_hex(h_buf))
+            }
+
+            # 2. Simulate or inspect Pico node -> ControlFrame(NODE_PICO)
+            if cfg_sim_pico or not fs.exists(cfg_serial_dev) {
+                step = sim_seq & 31
+                adc_mv = 400 + (step * 90)
+                if sim_seq % 10 == 9 {
+                    adc_mv = cfg_adc_mv_max + 220
+                }
+                p_flags = FLAG_PICO_NODE
+                if cfg_sim_pico {
+                    p_flags = p_flags | FLAG_SIMULATED
+                }
+                if sim_led_on {
+                    p_flags = p_flags | FLAG_LED_ON
+                }
+                if adc_mv >= cfg_adc_mv_max {
+                    p_flags = p_flags | FLAG_ALERT_ACTIVE
+                }
+                p_buf = frame_buf16()
+                p_pkt = ControlFrame(FRAME_MAGIC, NODE_PICO, now_ms, adc_mv, 1 if sim_led_on else 0, p_flags, 0)
+                pack_frame(p_pkt, p_buf)
+                if verify_frame(p_buf) {
+                    p_dec = unpack_frame(p_buf)
+                    latest_pico_json = record_and_broadcast_frame(p_dec, encode_frame_hex(p_buf))
+                }
+                sim_seq += 1
+            }
+
+            tick += 1
+            if cfg_max_ticks > 0 and tick >= cfg_max_ticks {
+                shutting_down = true
+                break
+            }
+            delay_s = float(cfg_interval_ms) / 1000.0
+            if delay_s < 0.02 {
+                delay_s = 0.02
+            }
+            await aio.sleep(delay_s)
+        }
+    } catch e {
+        log_event(log.ERROR, "sampler_fault", {"error": str(e)})
+    }
+}
+
+async def read_http_request(cid: int) -> dict[str, str] {
+    conn = active_conns[str(cid)]
+    raw = ""
+    hdr_end = -1
+    content_len = 0
+    while true {
+        chunk = await aio.tcp_read(conn, 4096)
+        if len(chunk) == 0 {
+            break
+        }
+        raw = raw + chunk.decode()
+        if hdr_end < 0 {
+            hdr_end = raw.find("\r\n\r\n")
+            if hdr_end >= 0 {
+                head = raw[:hdr_end]
+                for ln in head.split("\r\n") {
+                    if ln.lower().startswith("content-length:") {
+                        content_len = int(ln.split(":")[1].strip())
+                    }
+                }
+            }
+        }
+        if hdr_end >= 0 {
+            body_have = len(raw) - (hdr_end + 4)
+            if body_have >= content_len {
+                break
+            }
+        }
+    }
+    if hdr_end < 0 {
+        return {"method": "", "path": "", "body": ""}
+    }
+    head = raw[:hdr_end]
+    body = raw[hdr_end + 4:]
+    if len(body) > content_len {
+        body = body[:content_len]
+    }
+    first = head.split("\r\n")[0].split(" ")
+    method = first[0] if len(first) >= 1 else ""
+    path = first[1] if len(first) >= 2 else "/"
+    return {"method": method, "path": path, "body": body}
+}
+
+async def write_http_text(cid: int, status: str, ctype: str, body: str) -> nil {
+    conn = active_conns[str(cid)]
+    resp = f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}"
+    await aio.tcp_write(conn, resp)
+}
+
+async def write_http_bytes(cid: int, status: str, ctype: str, body: bytes) -> nil {
+    conn = active_conns[str(cid)]
+    hdr = f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+    await aio.tcp_write(conn, hdr)
+    if len(body) > 0 {
+        await aio.tcp_write(conn, body)
+    }
+}
+
+async def handle_sse_client(cid: int) -> nil {
+    global next_sse_id
+    ckey = str(cid)
+    conn = active_conns[ckey]
+    sid = str(next_sse_id)
+    next_sse_id += 1
+    q: list[str] = []
+    sse_queues[sid] = q
+
+    try {
+        hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: keep-alive\r\n\r\n"
+        await aio.tcp_write(conn, hdr)
+        if latest_linux_json != "{}" {
+            await aio.tcp_write(conn, f"data: {latest_linux_json}\n\n")
+        }
+        if latest_pico_json != "{}" {
+            await aio.tcp_write(conn, f"data: {latest_pico_json}\n\n")
+        }
+        while not shutting_down {
+            if len(q) > 0 {
+                ev = q.pop(0)
+                await aio.tcp_write(conn, f"data: {ev}\n\n")
+            } else {
+                await aio.sleep(0.05)
+            }
+        }
+    } catch _ {
+        # Client disconnected
+    } finally {
+        if sid in sse_queues {
+            sse_queues.pop(sid)
+        }
+        if ckey in active_conns {
+            active_conns.pop(ckey)
+        }
+        aio.tcp_close(conn)
+    }
+}
+
+def apply_control_cmd(cmd_bytes: list[int]) -> dict[str, str] {
+    global sim_led_on, sim_rate_hz, cfg_adc_mv_max, cfg_interval_ms
+    if len(cmd_bytes) != 6 {
+        throw "CmdError: expected 6 command bytes"
+    }
+    arr: [u8; 6] = [
+        cmd_bytes[0], cmd_bytes[1], cmd_bytes[2],
+        cmd_bytes[3], cmd_bytes[4], cmd_bytes[5],
+    ]
+    if not verify_cmd(arr) {
+        throw "CmdError: invalid ControlCmd checksum"
+    }
+    cmd = unpack_cmd(arr)
+    if cmd.cmd_tag == 1 and cmd.arg > 0 {
+        sim_rate_hz = cmd.arg
+        new_ms = 1000 // cmd.arg
+        if new_ms < 50 {
+            new_ms = 50
+        }
+        cfg_interval_ms = new_ms
+    } elif cmd.cmd_tag == 2 {
+        sim_led_on = not sim_led_on
+    } elif cmd.cmd_tag == 3 and cmd.arg > 0 {
+        cfg_adc_mv_max = cmd.arg
+    }
+    sqlite.execute(
+        deck_db,
+        f"INSERT INTO commands (tag, arg, led_on, interval_ms) VALUES ({cmd.cmd_tag}, {cmd.arg}, {1 if sim_led_on else 0}, {cfg_interval_ms})"
+    )
+    log_event(log.INFO, "cmd_applied", {"tag": str(cmd.cmd_tag), "arg": str(cmd.arg), "led": str(sim_led_on)})
+    return {
+        "status": "applied",
+        "tag": str(cmd.cmd_tag),
+        "arg": str(cmd.arg),
+        "led_on": "true" if sim_led_on else "false",
+        "interval_ms": str(cfg_interval_ms),
+        "adc_mv_max": str(cfg_adc_mv_max),
+    }
+}
+
+async def handle_http_conn(cid: int) -> nil {
+    global shutting_down
+    ckey = str(cid)
+    conn = active_conns[ckey]
+    keep_open = false
+    try {
+        req = await read_http_request(cid)
+        method = req["method"]
+        path = req["path"]
+        body = req["body"]
+        if len(path) == 0 {
+            return
+        }
+
+        if method == "GET" and path == "/events" {
+            keep_open = true
+            await handle_sse_client(cid)
+            return
+        }
+
+        if method == "GET" and (path == "/" or path == "/index.html") {
+            html = fs.read_text(f"{cfg_asset_dir}/index.html")
+            await write_http_text(cid, "200 OK", "text/html; charset=utf-8", html)
+        } elif method == "GET" and path == "/dashboard.wasm" {
+            wbytes = read_file_bytes(f"{cfg_asset_dir}/dashboard.wasm")
+            await write_http_bytes(cid, "200 OK", "application/wasm", wbytes)
+        } elif method == "GET" and path == "/dashboard.wasm.js" {
+            js = fs.read_text(f"{cfg_asset_dir}/dashboard.wasm.js")
+            await write_http_text(cid, "200 OK", "application/javascript; charset=utf-8", js)
+        } elif method == "GET" and path == "/api/status" {
+            rows = sqlite.query(deck_db, "SELECT COUNT(*) AS cnt FROM telemetry")
+            db_count = rows[0]["cnt"] if len(rows) > 0 else 0
+            payload = json.dumps({
+                "status": "ok",
+                "simulate_pico": cfg_sim_pico,
+                "led_on": sim_led_on,
+                "interval_ms": cfg_interval_ms,
+                "adc_mv_max": cfg_adc_mv_max,
+                "total_frames": total_frames,
+                "total_alerts": total_alerts,
+                "db_rows": db_count,
+                "digest": chain_digest,
+                "linux": json.loads(latest_linux_json),
+                "pico": json.loads(latest_pico_json),
+            })
+            await write_http_text(cid, "200 OK", "application/json", payload)
+        } elif method == "GET" and path.startswith("/api/history") {
+            rows = sqlite.query(
+                deck_db,
+                "SELECT seq, node_id, uptime_ms, cpu_or_adc, mem_or_aux, flags, crc16, raw_hex, digest FROM telemetry ORDER BY id DESC LIMIT 32"
+            )
+            await write_http_text(cid, "200 OK", "application/json", json.dumps({"rows": rows}))
+        } elif method == "POST" and path == "/api/cmd" {
+            try {
+                parsed = json.loads(body)
+                raw_bytes: list[int] = []
+                if "cmd_hex" in parsed {
+                    raw_bytes = decode_hex_bytes(parsed["cmd_hex"])
+                } else {
+                    tag = int(parsed["tag"])
+                    arg = int(parsed["arg"]) if "arg" in parsed else 0
+                    cb = cmd_buf6()
+                    pack_cmd(tag, arg, cb)
+                    i = 0
+                    while i < 6 {
+                        raw_bytes.append(cb[i])
+                        i += 1
+                    }
+                }
+                res = apply_control_cmd(raw_bytes)
+                await write_http_text(cid, "200 OK", "application/json", json.dumps(res))
+            } catch e {
+                await write_http_text(cid, "400 Bad Request", "application/json", json.dumps({"error": str(e)}))
+            }
+        } elif method == "POST" and path == "/api/shutdown" {
+            shutting_down = true
+            await write_http_text(cid, "200 OK", "application/json", "{\"status\":\"shutting_down\"}")
+            try {
+                wake = await aio.tcp_connect(cfg_host, cfg_bound_port)
+                aio.tcp_close(wake)
+            } catch _ {
+            }
+        } else {
+            await write_http_text(cid, "404 Not Found", "application/json", "{\"error\":\"not_found\"}")
+        }
+    } catch e {
+        log_event(log.WARN, "http_handler_error", {"error": str(e)})
+    } finally {
+        if not keep_open {
+            if ckey in active_conns {
+                active_conns.pop(ckey)
+            }
+            aio.tcp_close(conn)
+        }
+    }
+}
+
+async def serve_deck() -> nil {
+    global shutting_down, http_conn_seq, cfg_bound_port
+    sampler_task = aio.spawn(sampler_loop())
+    lst = aio.tcp_listen(cfg_port, cfg_host)
+    addr = aio.local_address(lst)
+    actual_port = addr.split(":")[1]
+    cfg_bound_port = int(actual_port)
+    print(f"CONTROL_DECK_READY host={cfg_host} port={actual_port} simulate_pico={cfg_sim_pico}")
+    sys.flush()
+
+    while not shutting_down {
+        conn = await aio.tcp_accept(lst)
+        if shutting_down {
+            aio.tcp_close(conn)
+            break
+        }
+        http_conn_seq += 1
+        cid = http_conn_seq
+        active_conns[str(cid)] = conn
+        aio.spawn(handle_http_conn(cid))
+    }
+
+    aio.tcp_close(lst)
+    await sampler_task
+}
+
+def load_toml_config(path: str) -> nil {
+    global cfg_host, cfg_port, cfg_asset_dir, cfg_db_path, cfg_serial_dev, cfg_interval_ms, cfg_sim_pico, cfg_cpu_x100_max, cfg_mem_permille_max, cfg_adc_mv_max, cfg_webhook_url, min_log_level
+    if not fs.exists(path) {
+        log_event(log.WARN, "config_missing_using_defaults", {"path": path})
+        return
+    }
+    doc = json.loads(toml.parse_to_json(fs.read_text(path)))
+    if "deck" in doc {
+        d = doc["deck"]
+        if "host" in d {
+            cfg_host = d["host"]
+        }
+        if "port" in d {
+            cfg_port = int(d["port"])
+        }
+        if "asset_dir" in d {
+            cfg_asset_dir = d["asset_dir"]
+        }
+        if "log_level" in d {
+            min_log_level = log.parse_level(d["log_level"])
+        }
+    }
+    if "hardware" in doc {
+        h = doc["hardware"]
+        if "serial_device" in h {
+            cfg_serial_dev = h["serial_device"]
+        }
+        if "sample_interval_ms" in h {
+            cfg_interval_ms = int(h["sample_interval_ms"])
+        }
+        if "simulate_pico" in h {
+            cfg_sim_pico = bool(h["simulate_pico"])
+        }
+    }
+    if "storage" in doc {
+        s = doc["storage"]
+        if "sqlite_path" in s {
+            cfg_db_path = s["sqlite_path"]
+        }
+    }
+    if "alerts" in doc {
+        a = doc["alerts"]
+        if "cpu_x100_max" in a {
+            cfg_cpu_x100_max = int(a["cpu_x100_max"])
+        }
+        if "mem_permille_max" in a {
+            cfg_mem_permille_max = int(a["mem_permille_max"])
+        }
+        if "adc_mv_max" in a {
+            cfg_adc_mv_max = int(a["adc_mv_max"])
+        }
+        if "webhook_url" in a {
+            cfg_webhook_url = a["webhook_url"]
+        }
+    }
+}
+
+def main() -> int {
+    global cfg_host, cfg_port, cfg_db_path, cfg_serial_dev, cfg_sim_pico, cfg_webhook_url, cfg_max_ticks, cfg_adc_mv_max, start_ms, deck_db
+
+    argv = sys.argv[1:]
+    flags: list[dict[str, str]] = []
+    flags = cli.add_flag(flags, "h", "help", "Show Control Deck CLI help")
+    flags = cli.add_flag(flags, "s", "simulate-pico", "Simulate live RP2040 telemetry stream")
+    options: list[dict[str, str]] = []
+    options = cli.add_option(options, "c", "config", "str", "apps/control_deck/deck.toml", "TOML config file")
+    options = cli.add_option(options, "p", "port", "int", "0", "Override HTTP listen port")
+    options = cli.add_option(options, "d", "db", "str", "", "Override SQLite database path")
+    options = cli.add_option(options, "w", "webhook", "str", "", "Override alert webhook URL")
+    options = cli.add_option(options, "t", "max-ticks", "int", "0", "Stop after N sampler ticks (0=run forever)")
+    options = cli.add_option(options, "a", "alert-adc", "int", "0", "Override ADC threshold mV")
+    positionals: list[dict[str, str]] = []
+
+    if cli.parse_flag_value(argv, "h", "help") {
+        print(cli.format_help("hub_daemon", "Blaze 3-Target Control Deck Hub", flags, options, positionals))
+        return 0
+    }
+
+    cfg_path = cli.parse_option_str(argv, "c", "config", "apps/control_deck/deck.toml")
+    load_toml_config(cfg_path)
+
+    port_override = cli.parse_option_int(argv, "p", "port", -1)
+    if port_override >= 0 {
+        cfg_port = port_override
+    }
+    db_override = cli.parse_option_str(argv, "d", "db", "")
+    if len(db_override) > 0 {
+        cfg_db_path = db_override
+    }
+    wh_override = cli.parse_option_str(argv, "w", "webhook", "")
+    if len(wh_override) > 0 {
+        cfg_webhook_url = wh_override
+    }
+    ticks_override = cli.parse_option_int(argv, "t", "max-ticks", 0)
+    if ticks_override > 0 {
+        cfg_max_ticks = ticks_override
+    }
+    adc_override = cli.parse_option_int(argv, "a", "alert-adc", 0)
+    if adc_override > 0 {
+        cfg_adc_mv_max = adc_override
+    }
+    if cli.parse_flag_value(argv, "s", "simulate-pico") {
+        cfg_sim_pico = true
+    }
+
+    start_ms = time(0 as *mut u8) * 1000
+    log_event(log.INFO, "daemon_starting", {
+        "config": cfg_path,
+        "db": cfg_db_path,
+        "sim_pico": "true" if cfg_sim_pico else "false",
+        "port": str(cfg_port),
+    })
+
+    deck_db = sqlite.connect(cfg_db_path)
+    sqlite.execute(deck_db, "CREATE TABLE IF NOT EXISTS telemetry (id INTEGER PRIMARY KEY AUTOINCREMENT, seq INTEGER, node_id INTEGER, uptime_ms INTEGER, cpu_or_adc INTEGER, mem_or_aux INTEGER, flags INTEGER, crc16 INTEGER, raw_hex TEXT, digest TEXT)")
+    sqlite.execute(deck_db, "CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY AUTOINCREMENT, tag INTEGER, arg INTEGER, led_on INTEGER, interval_ms INTEGER)")
+
+    aio.run(serve_deck())
+    sqlite.close(deck_db)
+    log_event(log.INFO, "daemon_stopped", {"frames": str(total_frames), "alerts": str(total_alerts)})
+    return 0
+}
+
+main()

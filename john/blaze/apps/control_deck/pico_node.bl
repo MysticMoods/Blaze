@@ -1,0 +1,155 @@
+# Bare-metal Raspberry Pi Pico firmware (`--target rp2040` -> .uf2)
+# Reads RP2040 ADC0 + GPIO25/GPIO15 pin state, streams 16-byte ControlFrame packets
+# over UART0 TX (GPIO 0), and processes 6-byte ControlCmd frames on UART0 RX (GPIO 1).
+
+from protocol import FRAME_MAGIC, NODE_PICO, FLAG_PICO_NODE, FLAG_LED_ON, FLAG_ALERT_ACTIVE, ControlFrame, ControlCmd, pack_frame, verify_cmd, unpack_cmd
+
+const RESETS_RESET: u32 = 0x4000C000
+const RESETS_DONE: u32 = 0x4000C008
+const IO_BANK0_GPIO0_CTRL: u32 = 0x40014004
+const IO_BANK0_GPIO1_CTRL: u32 = 0x4001400C
+const IO_BANK0_GPIO15_CTRL: u32 = 0x4001407C
+const IO_BANK0_GPIO25_CTRL: u32 = 0x400140CC
+const SIO_GPIO_IN: u32 = 0xD0000004
+const SIO_GPIO_OUT_SET: u32 = 0xD0000014
+const SIO_GPIO_OUT_CLR: u32 = 0xD0000018
+const SIO_GPIO_OE_SET: u32 = 0xD0000024
+
+const ADC_CS: u32 = 0x4004C000
+const ADC_RESULT: u32 = 0x4004C004
+
+const UART0_DR: u32 = 0x40034000
+const UART0_FR: u32 = 0x40034018
+const UART0_IBRD: u32 = 0x40034024
+const UART0_FBRD: u32 = 0x40034028
+const UART0_LCR_H: u32 = 0x4003402C
+const UART0_CR: u32 = 0x40034030
+
+static mut tx_buf: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+static mut rx_cmd: [u8; 6] = [0, 0, 0, 0, 0, 0]
+static mut sample_delay: u32 = 80000
+static mut gpio_led: u32 = 1
+static mut alert_mv: u32 = 2500
+
+def busy_wait(cycles: u32) -> nil {
+    i: u32 = 0
+    while i < cycles {
+        unsafe { asm("nop") }
+        i += 1
+    }
+}
+
+def uart0_putc(ch: u8) -> nil {
+    unsafe {
+        while (volatile_read(UART0_FR as *u32) & 0x20) != 0 {
+            asm("nop")
+        }
+        volatile_write(UART0_DR as *mut u32, ch as u32)
+    }
+}
+
+def hardware_init() -> nil {
+    unsafe {
+        # Release ADC (bit 0), IO_BANK0 (bit 5), and UART0 (bit 22) from reset
+        reset_mask: u32 = (1 << 0) | (1 << 5) | (1 << 22)
+        r: u32 = volatile_read(RESETS_RESET as *u32)
+        volatile_write(RESETS_RESET as *mut u32, r & (reset_mask ^ 0xFFFFFFFF))
+        while (volatile_read(RESETS_DONE as *u32) & reset_mask) != reset_mask {
+            asm("nop")
+        }
+        # GPIO0 = UART0 TX, GPIO1 = UART0 RX, GPIO15 = auxiliary output, GPIO25 = onboard LED
+        volatile_write(IO_BANK0_GPIO0_CTRL as *mut u32, 2)
+        volatile_write(IO_BANK0_GPIO1_CTRL as *mut u32, 2)
+        volatile_write(IO_BANK0_GPIO15_CTRL as *mut u32, 5)
+        volatile_write(IO_BANK0_GPIO25_CTRL as *mut u32, 5)
+        volatile_write(SIO_GPIO_OE_SET as *mut u32, (1 << 15) | (1 << 25))
+
+        # Enable RP2040 ADC (EN=1)
+        volatile_write(ADC_CS as *mut u32, 1)
+        while (volatile_read(ADC_CS as *u32) & (1 << 8)) == 0 {
+            asm("nop")
+        }
+
+        # UART0 115200 8N1 (12 MHz clk_peri)
+        volatile_write(UART0_IBRD as *mut u32, 6)
+        volatile_write(UART0_FBRD as *mut u32, 33)
+        volatile_write(UART0_LCR_H as *mut u32, 0x70)
+        volatile_write(UART0_CR as *mut u32, 0x301)
+    }
+}
+
+def read_adc0_mv() -> u16 {
+    unsafe {
+        # Select channel 0 + EN (bit 0) + START_ONCE (bit 2)
+        volatile_write(ADC_CS as *mut u32, 1 | (1 << 2))
+        while (volatile_read(ADC_CS as *u32) & (1 << 8)) == 0 {
+            asm("nop")
+        }
+        raw: u32 = volatile_read(ADC_RESULT as *u32) & 0x0FFF
+        mv: u32 = (raw * 3300) // 4095
+        return mv as u16
+    }
+}
+
+def main() -> i32 {
+    hardware_init()
+    uptime_ms: u32 = 0
+    rx_idx: i32 = 0
+
+    while true {
+        if gpio_led != 0 {
+            unsafe { volatile_write(SIO_GPIO_OUT_SET as *mut u32, 1 << 25) }
+        } else {
+            unsafe { volatile_write(SIO_GPIO_OUT_CLR as *mut u32, 1 << 25) }
+        }
+
+        adc_mv: u16 = read_adc0_mv()
+        pin_in: u32 = 0
+        unsafe { pin_in = volatile_read(SIO_GPIO_IN as *u32) }
+        aux_gpio: u16 = ((pin_in >> 15) & 1) as u16
+
+        fl: u32 = FLAG_PICO_NODE as u32
+        if gpio_led != 0 {
+            fl = fl | (FLAG_LED_ON as u32)
+        }
+        if (adc_mv as u32) >= alert_mv {
+            fl = fl | (FLAG_ALERT_ACTIVE as u32)
+            unsafe { volatile_write(SIO_GPIO_OUT_SET as *mut u32, 1 << 15) }
+        } else {
+            unsafe { volatile_write(SIO_GPIO_OUT_CLR as *mut u32, 1 << 15) }
+        }
+
+        pkt: ControlFrame = ControlFrame(FRAME_MAGIC, NODE_PICO, uptime_ms, adc_mv, aux_gpio, fl as u16, 0 as u16)
+        pack_frame(pkt, tx_buf)
+        for i in range(16) {
+            uart0_putc(tx_buf[i])
+        }
+
+        unsafe {
+            while (volatile_read(UART0_FR as *u32) & 0x10) == 0 {
+                b: u8 = (volatile_read(UART0_DR as *u32) & 0xFF) as u8
+                rx_cmd[rx_idx] = b
+                rx_idx += 1
+                if rx_idx >= 6 {
+                    rx_idx = 0
+                    if verify_cmd(rx_cmd) {
+                        cmd: ControlCmd = unpack_cmd(rx_cmd)
+                        tag: u32 = cmd.cmd_tag as u32
+                        arg: u32 = cmd.arg as u32
+                        if tag == 1 and arg > 0 {
+                            sample_delay = 1000000 // arg
+                        } elif tag == 2 {
+                            gpio_led = 1 - gpio_led
+                        } elif tag == 3 and arg > 0 {
+                            alert_mv = arg
+                        }
+                    }
+                }
+            }
+        }
+
+        uptime_ms += 20
+        busy_wait(sample_delay)
+    }
+    return 0
+}

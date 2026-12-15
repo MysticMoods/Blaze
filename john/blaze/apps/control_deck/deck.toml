@@ -1,0 +1,22 @@
+# Blaze Control Deck v1.5 Configuration
+
+[deck]
+host = "127.0.0.1"
+port = 18800
+asset_dir = "apps/control_deck"
+log_level = "INFO"
+
+[hardware]
+serial_device = "/dev/ttyACM0"
+sample_interval_ms = 250
+simulate_pico = false
+
+[storage]
+sqlite_path = "/tmp/blaze_control_deck.sqlite"
+history_limit = 64
+
+[alerts]
+cpu_x100_max = 400
+mem_permille_max = 920
+adc_mv_max = 2850
+webhook_url = ""

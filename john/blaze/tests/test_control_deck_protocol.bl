@@ -1,0 +1,11 @@
+# Runs protocol.bl parity suite under `blaze test`
+import process
+
+res = process.run("blaze", ["run", "apps/control_deck/test_protocol.bl"])
+if res["exit_code"] != 0 {
+    throw f"protocol test failed: {res['stderr']} {res['stdout']}"
+}
+if "ALL PASSED" not in res["stdout"] {
+    throw f"missing pass sentinel: {res['stdout']}"
+}
+print(res["stdout"].strip())

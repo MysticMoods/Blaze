@@ -1,0 +1,155 @@
+# @freestanding
+# @strict
+# Shared binary Control Deck protocol compiled across:
+#   - Raspberry Pi Pico (--target rp2040)
+#   - Native AOT Linux Hub Daemon (--target native)
+#   - WASM32 Web Control Deck (--target wasm32)
+#   - Blaze VM test runner (blaze test)
+
+const FRAME_MAGIC: u16 = 0xB1A2
+const CMD_MAGIC: u16 = 0xC0DE
+const FRAME_SIZE: i32 = 16
+const CMD_SIZE: i32 = 6
+
+const NODE_PICO: u16 = 1
+const NODE_LINUX: u16 = 2
+
+const FLAG_PICO_NODE: u16 = 0x0001
+const FLAG_LED_ON: u16 = 0x0002
+const FLAG_ALERT_ACTIVE: u16 = 0x0004
+const FLAG_SIMULATED: u16 = 0x0008
+
+@packed
+struct ControlFrame {
+    magic: u16
+    node_id: u16
+    uptime_ms: u32
+    cpu_or_adc: u16
+    mem_or_aux: u16
+    flags: u16
+    crc16: u16
+}
+
+enum ControlCmdKind {
+    Ping,
+    SetRateHz,
+    ToggleGpio,
+    SetThreshold,
+}
+
+@packed
+struct ControlCmd {
+    magic: u16
+    cmd_tag: u8
+    arg: u16
+    checksum: u8
+}
+
+def crc16_ccitt(buf: [u8; 16], count: i32) -> u16 {
+    crc: u32 = 0xFFFF
+    for i in range(count) {
+        b: u32 = (buf[i] as u32) & 0xFF
+        crc = crc ^ (b << 8)
+        for bit in range(8) {
+            if (crc & 0x8000) != 0 {
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            } else {
+                crc = (crc << 1) & 0xFFFF
+            }
+        }
+    }
+    return (crc & 0xFFFF) as u16
+}
+
+def pack_frame(frame: ControlFrame, buf: [u8; 16]) -> u16 {
+    m: u32 = frame.magic as u32
+    nid: u32 = frame.node_id as u32
+    up: u32 = frame.uptime_ms
+    ca: u32 = frame.cpu_or_adc as u32
+    ma: u32 = frame.mem_or_aux as u32
+    fl: u32 = frame.flags as u32
+
+    buf[0] = (m & 0xFF) as u8
+    buf[1] = ((m >> 8) & 0xFF) as u8
+    buf[2] = (nid & 0xFF) as u8
+    buf[3] = ((nid >> 8) & 0xFF) as u8
+
+    buf[4] = (up & 0xFF) as u8
+    buf[5] = ((up >> 8) & 0xFF) as u8
+    buf[6] = ((up >> 16) & 0xFF) as u8
+    buf[7] = ((up >> 24) & 0xFF) as u8
+
+    buf[8] = (ca & 0xFF) as u8
+    buf[9] = ((ca >> 8) & 0xFF) as u8
+    buf[10] = (ma & 0xFF) as u8
+    buf[11] = ((ma >> 8) & 0xFF) as u8
+    buf[12] = (fl & 0xFF) as u8
+    buf[13] = ((fl >> 8) & 0xFF) as u8
+
+    crc: u16 = crc16_ccitt(buf, 14)
+    buf[14] = ((crc as u32) & 0xFF) as u8
+    buf[15] = (((crc as u32) >> 8) & 0xFF) as u8
+    return crc
+}
+
+def verify_frame(buf: [u8; 16]) -> bool {
+    magic: u32 = ((buf[0] as u32) & 0xFF) | (((buf[1] as u32) & 0xFF) << 8)
+    if magic != (FRAME_MAGIC as u32) {
+        return false
+    }
+    expected: u16 = crc16_ccitt(buf, 14)
+    actual: u32 = ((buf[14] as u32) & 0xFF) | (((buf[15] as u32) & 0xFF) << 8)
+    return (expected as u32) == actual
+}
+
+def unpack_frame(buf: [u8; 16]) -> ControlFrame {
+    magic: u16 = (((buf[0] as u32) & 0xFF) | (((buf[1] as u32) & 0xFF) << 8)) as u16
+    node_id: u16 = (((buf[2] as u32) & 0xFF) | (((buf[3] as u32) & 0xFF) << 8)) as u16
+    uptime_ms: u32 = ((buf[4] as u32) & 0xFF)
+        | (((buf[5] as u32) & 0xFF) << 8)
+        | (((buf[6] as u32) & 0xFF) << 16)
+        | (((buf[7] as u32) & 0xFF) << 24)
+    cpu_or_adc: u16 = (((buf[8] as u32) & 0xFF) | (((buf[9] as u32) & 0xFF) << 8)) as u16
+    mem_or_aux: u16 = (((buf[10] as u32) & 0xFF) | (((buf[11] as u32) & 0xFF) << 8)) as u16
+    flags: u16 = (((buf[12] as u32) & 0xFF) | (((buf[13] as u32) & 0xFF) << 8)) as u16
+    crc16: u16 = (((buf[14] as u32) & 0xFF) | (((buf[15] as u32) & 0xFF) << 8)) as u16
+    return ControlFrame(magic, node_id, uptime_ms, cpu_or_adc, mem_or_aux, flags, crc16)
+}
+
+def cmd_checksum(buf: [u8; 6]) -> u8 {
+    x: u32 = 0x5A
+    for i in range(5) {
+        x = (x ^ ((buf[i] as u32) & 0xFF)) & 0xFF
+        x = ((x * 33) + 7) & 0xFF
+    }
+    return x as u8
+}
+
+def pack_cmd(cmd_tag: u8, arg: u16, buf: [u8; 6]) -> u8 {
+    m: u32 = CMD_MAGIC as u32
+    a: u32 = arg as u32
+    buf[0] = (m & 0xFF) as u8
+    buf[1] = ((m >> 8) & 0xFF) as u8
+    buf[2] = cmd_tag
+    buf[3] = (a & 0xFF) as u8
+    buf[4] = ((a >> 8) & 0xFF) as u8
+    c: u8 = cmd_checksum(buf)
+    buf[5] = c
+    return c
+}
+
+def verify_cmd(buf: [u8; 6]) -> bool {
+    m: u32 = ((buf[0] as u32) & 0xFF) | (((buf[1] as u32) & 0xFF) << 8)
+    if m != (CMD_MAGIC as u32) {
+        return false
+    }
+    return (cmd_checksum(buf) as u32) == ((buf[5] as u32) & 0xFF)
+}
+
+def unpack_cmd(buf: [u8; 6]) -> ControlCmd {
+    magic: u16 = (((buf[0] as u32) & 0xFF) | (((buf[1] as u32) & 0xFF) << 8)) as u16
+    tag: u8 = buf[2]
+    arg: u16 = (((buf[3] as u32) & 0xFF) | (((buf[4] as u32) & 0xFF) << 8)) as u16
+    chk: u8 = buf[5]
+    return ControlCmd(magic, tag, arg, chk)
+}

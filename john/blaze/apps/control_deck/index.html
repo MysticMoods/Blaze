@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blaze 3-Target Control Deck</title>
+  <style>
+    :root {
+      --bg-0: #030712;
+      --bg-1: #0b1120;
+      --glass: rgba(15, 23, 42, 0.62);
+      --border: rgba(148, 163, 184, 0.16);
+      --cyan: #22d3ee;
+      --violet: #a78bfa;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: Inter, system-ui, -apple-system, Segoe UI, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(1100px 600px at 12% -10%, rgba(34, 211, 238, 0.14), transparent 60%),
+        radial-gradient(900px 550px at 88% 0%, rgba(167, 139, 250, 0.14), transparent 55%),
+        linear-gradient(180deg, var(--bg-0) 0%, var(--bg-1) 100%);
+      padding: 28px;
+    }
+    .shell { max-width: 1120px; margin: 0 auto; display: grid; gap: 20px; }
+    .topbar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 18px 22px; border-radius: 18px;
+      background: var(--glass); border: 1px solid var(--border); backdrop-filter: blur(18px);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .pulse-dot {
+      width: 11px; height: 11px; border-radius: 999px; background: var(--emerald);
+      box-shadow: 0 0 14px var(--emerald);
+    }
+    h1 { margin: 0; font-size: 1.15rem; font-weight: 650; letter-spacing: 0.01em; }
+    .sub { font-size: 0.8rem; color: var(--muted); }
+    .pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem;
+      padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border);
+      background: rgba(2, 6, 23, 0.65); color: var(--cyan);
+    }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
+    .card {
+      padding: 18px 20px; border-radius: 16px;
+      background: var(--glass); border: 1px solid var(--border); backdrop-filter: blur(16px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+    }
+    .label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+    .metric {
+      margin-top: 8px; font-size: 1.9rem; font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .metric.cyan { color: var(--cyan); }
+    .metric.violet { color: var(--violet); }
+    .metric.emerald { color: var(--emerald); }
+    .metric.amber { color: var(--amber); }
+    .panel {
+      padding: 20px 22px; border-radius: 18px;
+      background: var(--glass); border: 1px solid var(--border); backdrop-filter: blur(18px);
+    }
+    .panel-head {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; margin-bottom: 14px;
+    }
+    canvas {
+      width: 100%; height: auto; border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.18); background: #060b16; display: block;
+    }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; }
+    button {
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.2), rgba(59, 130, 246, 0.22));
+      color: var(--text); border: 1px solid rgba(34, 211, 238, 0.35);
+      padding: 9px 15px; border-radius: 10px; font-weight: 560; font-size: 0.85rem;
+      cursor: pointer; transition: transform 0.12s ease, border-color 0.12s ease;
+    }
+    button:hover { transform: translateY(-1px); border-color: var(--cyan); }
+    button.warn {
+      background: linear-gradient(135deg, rgba(251, 191, 36, 0.18), rgba(244, 63, 94, 0.2));
+      border-color: rgba(251, 191, 36, 0.38);
+    }
+    .digest {
+      margin-top: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.76rem; color: var(--muted); word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="pulse-dot" id="conn-dot"></div>
+        <div>
+          <h1>Blaze v1.5 Control Deck</h1>
+          <div class="sub">RP2040 Edge · Native AOT Linux Hub · WASM32 Live Scope</div>
+        </div>
+      </div>
+      <div class="pill" id="conn-status">Loading WASM32...</div>
+    </header>
+
+    <section class="grid-4">
+      <div class="card">
+        <div class="label">Pico ADC0 Reading</div>
+        <div class="metric cyan" id="m-adc">-- mV</div>
+      </div>
+      <div class="card">
+        <div class="label">Linux Load (1m)</div>
+        <div class="metric emerald" id="m-cpu">--</div>
+      </div>
+      <div class="card">
+        <div class="label">Linux Memory Used</div>
+        <div class="metric violet" id="m-mem">-- %</div>
+      </div>
+      <div class="card">
+        <div class="label">Verified Frames / CRC</div>
+        <div class="metric amber" id="m-frames">0</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <strong>Live Dual-Trace Oscilloscope</strong>
+          <div class="sub">Decoded in-browser via Blaze WASM32 + shared <code>protocol.bl</code> CRC16</div>
+        </div>
+        <div class="controls">
+          <button id="btn-led">Toggle Pico GPIO25</button>
+          <button id="btn-rate-fast">Sample 10 Hz</button>
+          <button id="btn-rate-slow">Sample 2 Hz</button>
+          <button id="btn-thresh" class="warn">ADC Alert 2400 mV</button>
+        </div>
+      </div>
+      <canvas id="scope" width="760" height="260"></canvas>
+      <div class="digest" id="chain-digest">SHA-256 Audit Chain: waiting for telemetry...</div>
+    </section>
+  </div>
+
+  <script type="module">
+    import { loadBlazeWasm } from "./dashboard.wasm.js";
+
+    const statusEl = document.getElementById("conn-status");
+    const deck = await loadBlazeWasm("./dashboard.wasm");
+    const rxPtr = deck.exports.blaze_alloc(16);
+    const cmdPtr = deck.exports.blaze_alloc(6);
+
+    function hexToBytes(hex) {
+      const out = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < out.length; i++) {
+        out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+      }
+      return out;
+    }
+
+    function bytesToHex(u8) {
+      return Array.from(u8, (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    function handleEvent(evJson) {
+      if (!evJson || !evJson.raw_hex || evJson.raw_hex.length !== 32) return;
+      const frameBytes = hexToBytes(evJson.raw_hex);
+      new Uint8Array(deck.exports.memory.buffer, rxPtr, 16).set(frameBytes);
+      const rc = deck.ingest_frame(rxPtr, 16);
+      if (rc > 0) {
+        document.getElementById("m-adc").textContent = `${deck.get_last_pico_mv()} mV`;
+        document.getElementById("m-cpu").textContent = (deck.get_last_cpu_x100() / 100).toFixed(2);
+        document.getElementById("m-mem").textContent = `${(deck.get_last_mem_permille() / 10).toFixed(1)} %`;
+        document.getElementById("m-frames").textContent = `${deck.get_total_frames()} (crc err: ${deck.get_bad_crc_frames()})`;
+        document.getElementById("chain-digest").textContent = `SHA-256 Audit Chain: ${evJson.digest || ""}`;
+        deck.draw_scope();
+      }
+    }
+
+    async function sendCmd(tag, arg) {
+      deck.format_cmd_bytes(tag, arg, cmdPtr);
+      const bytes = new Uint8Array(deck.exports.memory.buffer, cmdPtr, 6);
+      const cmdHex = bytesToHex(bytes);
+      const res = await fetch("/api/cmd", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cmd_hex: cmdHex }),
+      });
+      const json = await res.json();
+      statusEl.textContent = `Cmd tag=${json.tag} · LED=${json.led_on}`;
+    }
+
+    document.getElementById("btn-led").onclick = () => sendCmd(2, 1);
+    document.getElementById("btn-rate-fast").onclick = () => sendCmd(1, 10);
+    document.getElementById("btn-rate-slow").onclick = () => sendCmd(1, 2);
+    document.getElementById("btn-thresh").onclick = () => sendCmd(3, 2400);
+
+    deck.draw_scope();
+    const es = new EventSource("/events");
+    es.onopen = () => { statusEl.textContent = "SSE Stream Live"; };
+    es.onmessage = (msg) => {
+      try { handleEvent(JSON.parse(msg.data)); } catch (_) {}
+    };
+    es.onerror = () => { statusEl.textContent = "SSE Reconnecting..."; };
+  </script>
+</body>
+</html>

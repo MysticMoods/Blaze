@@ -16,3 +16,4 @@ data/qlora/
 models/qlora/
 tools/qlora_pipeline/.llama.cpp/
 vscode-blaze/*.vsix
+apps/control_deck/hub_daemon.c
