@@ -1,0 +1,23 @@
+runs=5, best-of by CPU time. wall/cpu in ms, rss in MB
+bench                         blaze                   cpython                      node                     c -O2
+empty             9/     8/   9.7MB        48/    48/  11.7MB        49/    47/  41.7MB         3/     2/   9.7MB
+fib             262/   261/   9.7MB       180/   179/  11.7MB        63/    66/  48.8MB         5/     5/   9.7MB
+loop           1763/  1761/   9.7MB      1754/  1749/  11.8MB       280/   286/  50.7MB        77/    76/   9.7MB
+calls           405/   405/   9.7MB       258/   257/  11.8MB        53/    60/  51.0MB         6/     6/   9.7MB
+mandel         2229/  2224/   9.7MB       314/   313/  11.9MB        62/    69/  50.3MB        13/    13/   9.7MB
+sort            514/   513/  72.8MB       474/   473/  36.7MB       356/   373/  74.8MB       141/   140/   9.7MB
+dicts           722/   721/  53.3MB       286/   286/  40.2MB       183/   197/  86.2MB                         -
+strings         474/   468/  57.6MB       185/   185/  48.4MB       287/   349/ 122.1MB                         -
+objects         794/   793/ 129.3MB       228/   227/  60.1MB       154/   233/ 104.0MB                         -
+scan           1422/  1421/   9.7MB        50/    49/  11.9MB        49/    51/  44.1MB                         -
+
+CPU-time ratio vs CPython (blaze/cpython), and vs C:
+  fib      blaze/cpython=1.45x  blaze/node=4.0x  blaze/C=53x
+  loop     blaze/cpython=1.01x  blaze/node=6.2x  blaze/C=23x
+  calls    blaze/cpython=1.57x  blaze/node=6.8x  blaze/C=69x
+  mandel   blaze/cpython=7.10x  blaze/node=32.2x  blaze/C=173x
+  sort     blaze/cpython=1.09x  blaze/node=1.4x  blaze/C=4x
+  dicts    blaze/cpython=2.52x  blaze/node=3.7x
+  strings  blaze/cpython=2.54x  blaze/node=1.3x
+  objects  blaze/cpython=3.49x  blaze/node=3.4x
+  scan     blaze/cpython=28.88x  blaze/node=28.1x

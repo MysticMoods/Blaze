@@ -1,0 +1,11 @@
+# Unicode, escapes, and string indexing
+s = "héllo 🔥 世界"
+print("len(s):", len(s))
+print("s[0]:", s[0], "s[6]:", s[6], "s[-1]:", s[-1])
+b = s.encode()
+print("len(bytes):", len(b), "decode:", b.decode())
+raw = r"line1\nline2\\end"
+print("raw:", raw)
+# Test unicode identifier?
+café = 42
+print("café:", café)

@@ -1,0 +1,2 @@
+print("a\tb\nc\\d\"e\x41\u00e9\U0001F600")
+print(r"raw\n")

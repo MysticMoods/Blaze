@@ -1,0 +1,4 @@
+struct Point { x: i32
+ y: i32 }
+p = Point(1, 2)
+print(p.x + p.y)

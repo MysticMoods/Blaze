@@ -1,0 +1,4 @@
+def g() { yield 1 }
+x = g()
+print(next(x))
+print(next(x))

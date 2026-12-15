@@ -1,0 +1,6 @@
+# Is the error kind recovered from message text?
+try { throw "KeyError: not really a KeyError" } catch e (KeyError) { print("typed catch took a thrown STRING:", e) } catch e { print("bare catch:", e) }
+import json
+try { json.parse("{\"a\": ") } catch e { print("json error kind:", e.kind) }
+d = {"TypeError: x": 1}
+try { d["PermissionError: fake"] } catch e { print("missing-key kind:", e.kind, "|", e.message) }

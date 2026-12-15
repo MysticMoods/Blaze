@@ -1,0 +1,2 @@
+def f() { return zz + 1 }
+f()

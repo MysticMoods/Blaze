@@ -1,0 +1,31 @@
+import models
+import errors
+
+class TaskStore {
+    def init(self) {
+        self._tasks = []
+        self._next_id = 1
+    }
+
+    def add(self, title) {
+        t = models.Task(self._next_id, title)
+        self._next_id += 1
+        self._tasks.append(t)
+        return t
+    }
+
+    def complete(self, task_id) {
+        for t in self._tasks {
+            if t.id == task_id {
+                t.done = true
+                return t
+            }
+        }
+        throw errors.TaskError(f"Task {task_id} not found")
+    }
+
+    def summary(self) {
+        done = len([t for t in self._tasks if t.done])
+        return {"total": len(self._tasks), "done": done}
+    }
+}

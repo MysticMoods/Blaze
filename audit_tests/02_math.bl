@@ -1,0 +1,94 @@
+# Test 2: Mathematical Correctness
+
+def factorial(n) {
+    if n <= 1 { return 1 }
+    return n * factorial(n - 1)
+}
+
+def fib(n) {
+    if n <= 1 { return n }
+    a = 0
+    b = 1
+    for _ in range(2, n + 1) {
+        a, b = b, a + b
+    }
+    return b
+}
+
+def is_prime(n) {
+    if n < 2 { return false }
+    if n == 2 { return true }
+    if n % 2 == 0 { return false }
+    d = 3
+    while d * d <= n {
+        if n % d == 0 { return false }
+        d += 2
+    }
+    return true
+}
+
+def gcd(a, b) {
+    while b != 0 {
+        a, b = b, a % b
+    }
+    return a
+}
+
+def quicksort(arr) {
+    if len(arr) <= 1 { return arr }
+    pivot = arr[len(arr) // 2]
+    left = [x for x in arr if x < pivot]
+    mid = [x for x in arr if x == pivot]
+    right = [x for x in arr if x > pivot]
+    return quicksort(left) + mid + quicksort(right)
+}
+
+def binary_search(arr, target) {
+    lo = 0
+    hi = len(arr) - 1
+    while lo <= hi {
+        mid = (lo + hi) // 2
+        if arr[mid] == target { return mid }
+        if arr[mid] < target {
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return -1
+}
+
+def matmul(A, B) {
+    rows = len(A)
+    cols = len(B[0])
+    inner = len(B)
+    res = []
+    for i in range(rows) {
+        row = []
+        for j in range(cols) {
+            s = 0
+            for k in range(inner) {
+                s += A[i][k] * B[k][j]
+            }
+            row.append(s)
+        }
+        res.append(row)
+    }
+    return res
+}
+
+print("factorial(25):", factorial(25))
+print("fib(30):", fib(30))
+primes = [x for x in range(1, 50) if is_prime(x)]
+print("primes<50:", primes)
+print("gcd(1071, 462):", gcd(1071, 462))
+
+data = [64, 34, 25, 12, 22, 11, 90, 12]
+sorted_data = quicksort(data)
+print("quicksort:", sorted_data)
+print("bsearch(25):", binary_search(sorted_data, 25))
+print("bsearch(99):", binary_search(sorted_data, 99))
+
+A = [[1, 2, 3], [4, 5, 6]]
+B = [[7, 8], [9, 10], [11, 12]]
+print("matmul:", matmul(A, B))

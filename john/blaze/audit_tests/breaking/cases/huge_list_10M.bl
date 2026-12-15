@@ -1,0 +1,2 @@
+xs = list(range(10000000))
+print(len(xs), xs[-1])

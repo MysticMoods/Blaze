@@ -1,0 +1,5 @@
+class V { def init(self, x) { self.x = x }
+ def __add__(self, o) { return V(self.x + o.x) }
+ def __eq__(self, o) { return self.x == o.x }
+ def __lt__(self, o) { return self.x < o.x } }
+print((V(1) + V(2)).x, V(1) == V(1), V(1) < V(2), sorted([V(3), V(1)])[0].x)

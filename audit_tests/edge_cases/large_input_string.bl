@@ -1,0 +1,5 @@
+# Large string and list test
+s = "a" * 1000000
+print("1M string len:", len(s))
+xs = list(range(100000))
+print("100k list len:", len(xs), "sum first 5:", sum(xs[:5]))

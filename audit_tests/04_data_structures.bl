@@ -1,0 +1,175 @@
+# Test 4: Practical Data Structures in Blaze
+
+# 1. Stack
+class Stack {
+    def init(self) {
+        self._items = []
+    }
+    def push(self, item) {
+        self._items.append(item)
+    }
+    def pop(self) {
+        if len(self._items) == 0 { throw IndexError("pop from empty stack") }
+        return self._items.pop()
+    }
+    def peek(self) {
+        if len(self._items) == 0 { return nil }
+        return self._items[-1]
+    }
+    def size(self) { return len(self._items) }
+}
+
+# 2. Queue (ring buffer / two-stack amortized O(1))
+class Queue {
+    def init(self) {
+        self._in = []
+        self._out = []
+    }
+    def enqueue(self, item) {
+        self._in.append(item)
+    }
+    def dequeue(self) {
+        if len(self._out) == 0 {
+            while len(self._in) > 0 {
+                self._out.append(self._in.pop())
+            }
+        }
+        if len(self._out) == 0 { throw IndexError("dequeue from empty queue") }
+        return self._out.pop()
+    }
+    def size(self) { return len(self._in) + len(self._out) }
+}
+
+# 3. Singly Linked List
+class ListNode {
+    def init(self, val, next = nil) {
+        self.val = val
+        self.next = next
+    }
+}
+
+class LinkedList {
+    def init(self) {
+        self.head = nil
+    }
+    def prepend(self, val) {
+        self.head = ListNode(val, self.head)
+    }
+    def to_list(self) {
+        out = []
+        cur = self.head
+        while cur != nil {
+            out.append(cur.val)
+            cur = cur.next
+        }
+        return out
+    }
+}
+
+# 4. Open-addressed / Chained HashMap
+class HashMap {
+    def init(self, capacity = 16) {
+        self._cap = capacity
+        self._buckets = [[] for _ in range(capacity)]
+        self._count = 0
+    }
+    def _hash(self, key) {
+        s = str(key)
+        h = 5381
+        for i in range(len(s)) {
+            h = ((h * 33) + ord(s[i])) % self._cap
+        }
+        return h
+    }
+    def set(self, key, val) {
+        idx = self._hash(key)
+        bucket = self._buckets[idx]
+        for pair in bucket {
+            if pair[0] == key {
+                pair[1] = val
+                return
+            }
+        }
+        bucket.append([key, val])
+        self._count += 1
+    }
+    def get(self, key, default = nil) {
+        idx = self._hash(key)
+        for pair in self._buckets[idx] {
+            if pair[0] == key { return pair[1] }
+        }
+        return default
+    }
+}
+
+# 5. Binary Search Tree
+class TreeNode {
+    def init(self, key) {
+        self.key = key
+        self.left = nil
+        self.right = nil
+    }
+}
+
+class BST {
+    def init(self) {
+        self.root = nil
+    }
+    def insert(self, key) {
+        if self.root == nil {
+            self.root = TreeNode(key)
+            return
+        }
+        cur = self.root
+        while true {
+            if key < cur.key {
+                if cur.left == nil {
+                    cur.left = TreeNode(key)
+                    return
+                }
+                cur = cur.left
+            } elif key > cur.key {
+                if cur.right == nil {
+                    cur.right = TreeNode(key)
+                    return
+                }
+                cur = cur.right
+            } else {
+                return
+            }
+        }
+    }
+    def inorder(self) {
+        res = []
+        def walk(node) {
+            if node == nil { return }
+            walk(node.left)
+            res.append(node.key)
+            walk(node.right)
+        }
+        walk(self.root)
+        return res
+    }
+}
+
+s = Stack()
+s.push(10); s.push(20); s.push(30)
+print("Stack pop:", s.pop(), "peek:", s.peek(), "size:", s.size())
+
+q = Queue()
+for i in range(5) { q.enqueue(i) }
+print("Queue:", q.dequeue(), q.dequeue(), "remaining:", q.size())
+
+ll = LinkedList()
+for x in [1, 2, 3, 4] { ll.prepend(x) }
+print("LinkedList:", ll.to_list())
+
+hm = HashMap()
+hm.set("alpha", 1)
+hm.set("beta", 2)
+hm.set("alpha", 99)
+print("HashMap:", hm.get("alpha"), hm.get("beta"), hm.get("missing"))
+
+bst = BST()
+for k in [5, 3, 7, 1, 4, 6, 8] { bst.insert(k) }
+print("BST inorder:", bst.inorder())

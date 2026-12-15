@@ -1,0 +1,4 @@
+class Shape { def area(self) { throw NotImplementedError("abstract") } }
+class Sq extends Shape { def init(self, s) { self.s = s } def area(self) { return self.s ** 2 } }
+print([s.area() for s in [Sq(2), Sq(3)]])
+Shape().area()

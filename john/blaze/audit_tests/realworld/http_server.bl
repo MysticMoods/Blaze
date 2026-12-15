@@ -1,0 +1,38 @@
+# Test 6b: a tiny single-threaded HTTP/1.0 server on raw TCP. Serves N requests then exits.
+import net
+import json
+import sys
+
+port = int(sys.argv[1])
+limit = int(sys.argv[2])
+hits = {}
+server = net.tcp_listen(port, "127.0.0.1")
+print("listening on", port)
+sys.flush()
+
+def respond(sock, status, ctype, body) {
+    head = f"HTTP/1.0 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body.encode())}\r\nConnection: close\r\n\r\n"
+    net.tcp_write(sock, head + body)
+}
+
+served = 0
+while served < limit {
+    sock = net.tcp_accept(server)
+    request_line = net.tcp_read_line(sock)
+    while true {
+        h = net.tcp_read_line(sock)
+        if h.strip() == "" { break }
+    }
+    parts = request_line.split(" ")
+    method = parts[0]
+    path = parts[1] if len(parts) > 1 else "/"
+    hits[path] = hits.get(path, 0) + 1
+    match path {
+        case "/" { respond(sock, "200 OK", "text/plain", "hello from blaze\n") }
+        case "/stats" { respond(sock, "200 OK", "application/json", json.stringify(hits)) }
+        case _ { respond(sock, "404 Not Found", "text/plain", f"no route {path}\n") }
+    }
+    net.tcp_close(sock)
+    served += 1
+}
+print("served", served)

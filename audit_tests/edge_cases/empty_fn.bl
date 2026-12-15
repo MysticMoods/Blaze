@@ -1,0 +1,7 @@
+def empty_fn() {}
+class EmptyClass {}
+if true {}
+for i in range(3) {}
+print("empty_fn():", empty_fn())
+e = EmptyClass()
+print("EmptyClass():", e)

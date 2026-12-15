@@ -1,0 +1,2 @@
+s = "héllo wörld 日本語 🎉"
+print(len(s), s[1], s[-1], s.upper(), s[::-1])

@@ -1,0 +1,17 @@
+import sys
+import time
+n = int(sys.argv[1])
+t0 = time.monotonic()
+s = ""
+for i in range(n) { s += "a" }
+t1 = time.monotonic()
+xs = []
+for i in range(n) { xs.append(i) }
+t2 = time.monotonic()
+sl = 0
+for i in range(0, n, 100) { sl += len(xs[i:i + 50]) }
+t3 = time.monotonic()
+w = "word " * (n // 5)
+parts = w.split(" ")
+t4 = time.monotonic()
+print(n, f"str+= {t1 - t0:.3f}s  append {t2 - t1:.3f}s  slices {t3 - t2:.3f}s  split {t4 - t3:.3f}s")

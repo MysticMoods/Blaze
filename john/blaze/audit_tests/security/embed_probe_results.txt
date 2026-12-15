@@ -1,0 +1,37 @@
+read file                          stopped: Runtime PermissionError: the 'fs' module needs the Files capability, which this interpreter was not given  0.00s
+open()                             stopped: Runtime PermissionError: open() needs the Files capability, which this interpreter was not given  0.00s
+write file                         stopped: Runtime PermissionError: the 'fs' module needs the Files capability, which this interpreter was not given  0.00s
+import .bl from disk               stopped: Runtime PermissionError: importing 'os_helper_that_does_not_exist' from disk needs the Files capability, which this  0.00s
+network                            stopped: Runtime PermissionError: the 'net' module needs the Network capability, which this interpreter was not given  0.00s
+process                            stopped: Runtime PermissionError: the 'process' module needs the Processes capability, which this interpreter was not given  0.00s
+ffi                                stopped: Runtime PermissionError: the 'ffi' module needs the Ffi capability, which this interpreter was not given  0.00s
+thread                             stopped: Runtime PermissionError: the 'thread' module needs the Threads capability, which this interpreter was not given  0.00s
+env read                           stopped: Runtime PermissionError: sys.getenv needs the Environment capability, which this interpreter was not given  0.00s
+stdin                              stopped: Runtime PermissionError: input() needs the Stdin capability, which this interpreter was not given  0.00s
+sqlite (feature off here)          stopped: Runtime PermissionError: the 'sqlite' module needs the Files capability, which this interpreter was not given  0.00s
+sys.exit kills host?               stopped: Runtime SystemExit: 7  0.00s
+infinite loop (time/steps)         stopped: Runtime TimeoutError: ran more than 50000000 steps  0.47s
+infinite recursion (depth)         stopped: Runtime RecursionError: call depth exceeded 500  0.00s
+catch the limit?                   stopped: Runtime RecursionError: call depth exceeded 500  0.00s
+heap objects                       stopped: Runtime MemoryError: more than 100000 live objects  0.09s
+one giant string (bytes)           stopped: Runtime RuntimeError: repeating this sequence 1500000000 times would need 1500000000 elements  0.00s
+bigint exhaustion                  ALLOWED (ran to completion)  0.03s
+regex catastrophic                 ALLOWED (ran to completion)  0.00s
+memory allocation of 12884901888 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+deep nesting parse                 ALLOWED (ran to completion)  25.80s
+env read, granted                  ALLOWED (ran to completion)  0.00s
+  [probe exit=0]
+sleep past deadline                stopped: Runtime TimeoutError: sleeping 100s would outlast the time limit  0.00s
+env read, granted                  ALLOWED (ran to completion)  0.00s
+  [probe exit=0]
+giant str one op (300M)            ALLOWED (ran to completion)  1.48s
+env read, granted                  ALLOWED (ran to completion)  0.00s
+  [probe exit=0]
+dict comprehension blowup          stopped: Runtime TimeoutError: ran longer than 2s  2.00s
+env read, granted                  ALLOWED (ran to completion)  0.00s
+  [probe exit=0]
+memory allocation of 12800000000 bytes failed
+  [probe exit=134]
+env read, granted                  ALLOWED (ran to completion)  0.00s
+  [probe exit=0]

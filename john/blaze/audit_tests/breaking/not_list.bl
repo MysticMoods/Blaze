@@ -1,0 +1,10 @@
+xs = [1]
+print(not xs)
+print(not [])
+print(not {})
+print(not "")
+if not xs { print("empty") } else { print("nonempty") }
+class C { def init(self) { self.items = [] } }
+c = C()
+print(not c.items)
+if not c.items { print("c empty") }

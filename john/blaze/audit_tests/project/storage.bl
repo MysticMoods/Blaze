@@ -1,0 +1,16 @@
+import json
+import fs
+from models import Task, ValidationError
+
+saves = 0
+
+def save(tasks, path: str) {
+    global saves
+    saves += 1
+    fs.write_file(path, json.stringify([t.to_dict() for t in tasks]))
+}
+
+def load(path: str) {
+    if not fs.exists(path) { return [] }
+    return [Task.from_dict(d) for d in json.parse(fs.read_file(path))]
+}

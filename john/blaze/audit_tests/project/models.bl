@@ -1,0 +1,30 @@
+# Domain model for the task manager.
+class ValidationError extends ValueError { }
+
+class Task {
+    def init(self, id: int, title: str, priority: int = 2, done: bool = false) {
+        if title.strip() == "" { throw ValidationError("title must not be empty") }
+        if priority < 1 or priority > 3 { throw ValidationError(f"priority {priority} not in 1..3") }
+        self.id = id
+        self.title = title
+        self.priority = priority
+        self.done = done
+    }
+    def to_dict(self) {
+        return {"id": self.id, "title": self.title, "priority": self.priority, "done": self.done}
+    }
+    @staticmethod
+    def from_dict(d) { return Task(d["id"], d["title"], d["priority"], d["done"]) }
+    def __str__(self) {
+        mark = "x" if self.done else " "
+        return f"[{mark}] #{self.id} {self.title} (p{self.priority})"
+    }
+}
+
+class Deadline extends Task {
+    def init(self, id, title, due: str, priority = 1) {
+        super.init(id, title, priority)
+        self.due = due
+    }
+    def __str__(self) { return super.__str__() + f" due {self.due}" }
+}

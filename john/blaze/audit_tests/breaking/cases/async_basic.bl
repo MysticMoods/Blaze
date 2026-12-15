@@ -1,0 +1,4 @@
+import aio
+async def f(x) { await aio.sleep(0.01); return x * 2 }
+async def main() { return await aio.gather(f(1), f(2)) }
+print(aio.run(main()))

@@ -1,0 +1,2 @@
+def f(p: *mut u8) -> nil { volatile_write(p, 1) }
+print("defined")

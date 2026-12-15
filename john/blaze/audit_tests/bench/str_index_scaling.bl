@@ -1,0 +1,12 @@
+import sys
+import time
+n = int(sys.argv[1])
+s = "a" * n
+t0 = time.monotonic()
+i = 0
+c = 0
+while i < n {
+    if s[i] == "a" { c += 1 }
+    i += 1
+}
+print(n, c, f"{time.monotonic() - t0:.3f}s")

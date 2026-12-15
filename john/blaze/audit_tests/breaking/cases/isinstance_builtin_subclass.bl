@@ -1,0 +1,3 @@
+class MyList extends list { }
+m = MyList()
+print(isinstance(m, list))

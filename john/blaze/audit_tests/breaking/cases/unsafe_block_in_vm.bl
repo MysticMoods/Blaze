@@ -1,0 +1,1 @@
+unsafe { print("inside unsafe") }

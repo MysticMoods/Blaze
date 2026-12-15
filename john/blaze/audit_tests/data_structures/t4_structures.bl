@@ -1,0 +1,164 @@
+# Test 4: hand-built data structures using classes and dunders.
+class Stack {
+    def init(self) { self.items = [] }
+    def push(self, x) { self.items.append(x) }
+    def pop(self) {
+        if len(self.items) == 0 { throw IndexError("pop from empty stack") }
+        return self.items.pop()
+    }
+    def __len__(self) { return len(self.items) }
+}
+
+class Node {
+    def init(self, value, next = nil) {
+        self.value = value
+        self.next = next
+    }
+}
+
+class Queue {
+    def init(self) {
+        self.head = nil
+        self.tail = nil
+        self.size = 0
+    }
+    def enqueue(self, v) {
+        n = Node(v)
+        if self.tail == nil { self.head = n } else { self.tail.next = n }
+        self.tail = n
+        self.size += 1
+    }
+    def dequeue(self) {
+        if self.head == nil { throw IndexError("empty queue") }
+        v = self.head.value
+        self.head = self.head.next
+        if self.head == nil { self.tail = nil }
+        self.size -= 1
+        return v
+    }
+}
+
+class LinkedList {
+    def init(self) { self.head = nil }
+    def push_front(self, v) { self.head = Node(v, self.head) }
+    def reverse(self) {
+        prev = nil
+        cur = self.head
+        while cur != nil {
+            nxt = cur.next
+            cur.next = prev
+            prev = cur
+            cur = nxt
+        }
+        self.head = prev
+    }
+    # WORKAROUND: a generator __iter__ is rejected by the VM; wrap it in iter().
+    def __iter__(self) { return iter(self._values()) }
+    def _values(self) {
+        cur = self.head
+        while cur != nil {
+            yield cur.value
+            cur = cur.next
+        }
+    }
+    def __str__(self) { return " -> ".join([str(v) for v in self]) }
+}
+
+# A real open-addressing hash map, using hash()
+class HashMap {
+    def init(self, cap = 8) {
+        self.cap = cap
+        self.keys = [nil] * cap
+        self.vals = [nil] * cap
+        self.used = [false] * cap
+        self.count = 0
+    }
+    def _slot(self, k) {
+        i = hash(k) % self.cap
+        while self.used[i] and self.keys[i] != k { i = (i + 1) % self.cap }
+        return i
+    }
+    def __setitem__(self, k, v) {
+        if (self.count + 1) * 2 > self.cap { self._grow() }
+        i = self._slot(k)
+        if not self.used[i] { self.count += 1 }
+        self.used[i] = true
+        self.keys[i] = k
+        self.vals[i] = v
+    }
+    def __getitem__(self, k) {
+        i = self._slot(k)
+        if not self.used[i] { throw KeyError(str(k)) }
+        return self.vals[i]
+    }
+    def _grow(self) {
+        old = [(self.keys[i], self.vals[i]) for i in range(self.cap) if self.used[i]]
+        self.init(self.cap * 2)
+        for k, v in old { self[k] = v }
+    }
+}
+
+class BST {
+    def init(self) { self.root = nil }
+    def insert(self, v) { self.root = self._ins(self.root, v) }
+    def _ins(self, n, v) {
+        if n == nil { return {"v": v, "l": nil, "r": nil} }
+        if v < n["v"] { n["l"] = self._ins(n["l"], v) } else { n["r"] = self._ins(n["r"], v) }
+        return n
+    }
+    def inorder(self) {
+        out = []
+        def walk(n) {
+            if n == nil { return }
+            walk(n["l"])
+            out.append(n["v"])
+            walk(n["r"])
+        }
+        walk(self.root)
+        return out
+    }
+    def height(self) {
+        def h(n) { return 0 if n == nil else 1 + max(h(n["l"]), h(n["r"])) }
+        return h(self.root)
+    }
+}
+
+s = Stack()
+for i in range(5) { s.push(i * i) }
+print("stack", s.pop(), s.pop(), len(s))
+try { Stack().pop() } catch e (IndexError) { print("caught:", e) }
+
+q = Queue()
+for w in ["a", "b", "c"] { q.enqueue(w) }
+print("queue", q.dequeue(), q.dequeue(), q.size)
+
+ll = LinkedList()
+for i in range(5) { ll.push_front(i) }
+print("list", ll)
+ll.reverse()
+print("reversed", ll, "sum", sum(ll))
+
+m = HashMap()
+for i in range(100) { m[f"k{i}"] = i * 3 }
+m[(1, 2)] = "tuple key"
+print("hashmap", m["k0"], m["k57"], m["k99"], m[(1, 2)], m.count, m.cap)
+try { m["missing"] } catch e (KeyError) { print("KeyError:", e.message) }
+
+t = BST()
+for v in [50, 30, 70, 20, 40, 60, 80, 35, 45, 65] { t.insert(v) }
+print("bst", t.inorder(), "height", t.height())
+
+from collections import deque, Counter, defaultdict, OrderedDict
+d = deque([1, 2, 3])
+d.appendleft(0)
+d.append(4)
+print(list(d), d.popleft(), d.pop())
+print(Counter("mississippi").most_common(2))
+g = defaultdict(list)
+for w in ["apple", "avocado", "banana"] { g[w[0]].append(w) }
+print(g.to_dict())  # WORKAROUND: dict(g) and for-in-g loop forever
+import heapq
+h = []
+for x in [5, 1, 8, 3, 2] { heapq.heappush(h, x) }
+print([heapq.heappop(h) for _ in range(5)])
+print({1, 2, 3} | {3, 4}, {1, 2, 3} & {2, 3, 9}, {1, 2} <= {1, 2, 3})

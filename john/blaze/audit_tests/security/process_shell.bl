@@ -1,0 +1,5 @@
+import process
+r = process.run("echo hi; echo injected")
+print(r)
+r2 = process.run(["echo", "hi; echo not-injected"])
+print(r2)

@@ -1,0 +1,19 @@
+class A {
+    def __iter__(self) {
+        yield 1
+        yield 2
+    }
+}
+g = A().__iter__()
+print(type(g), next(g))
+try { print(list(A())) } catch e { print("list(A()):", e) }
+try { for x in A() { print(x) } } catch e { print("for:", e) }
+class B {
+    def __iter__(self) { return iter([1, 2]) }
+}
+print(list(B()))
+class C {
+    def _g(self) { yield 7 }
+    def __iter__(self) { return iter(self._g()) }
+}
+try { print(list(C())) } catch e { print("iter(gen):", e) }

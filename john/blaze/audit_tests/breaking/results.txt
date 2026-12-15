@@ -1,0 +1,239 @@
+### assign_in_condition  [error(rc=1)]  0.01s
+    stderr:    if x = 2 { print(x) }
+### async_basic  [ok]  0.02s
+    stdout: [2, 4]
+### attribute_on_nil  [error(rc=1)]  0.01s
+    stderr: AttributeError: Cannot read property 'foo' of nil
+### bad_float_conversion  [error(rc=1)]  0.01s
+    stderr: TypeError: Cannot convert "abc" to float
+### bad_int_conversion  [error(rc=1)]  0.01s
+    stderr: ValueError: invalid literal for int() with base 10: "12x"
+### big_float_print  [ok]  0.01s
+    stdout: 1.7976931348623157e+308 5e-324 inf
+### bom_source  [ok]  0.01s
+    stdout: bom ok
+### bool_arith  [error(rc=1)]  0.01s
+    stderr: TypeError: list indices must be integers, not bool
+### builtin_len_int  [error(rc=1)]  0.01s
+    stderr: RuntimeError: Len called on invalid type: 5
+### builtin_wrong_args  [error(rc=1)]  0.01s
+    stderr: RuntimeError: len() called on invalid type: 1
+### call_non_callable  [error(rc=1)]  0.01s
+    stderr: TypeError: 'int' object is not callable
+### catch_reraise  [ok]  0.01s
+    stdout: outer caught ZeroDivisionError
+    stderr: ⚠️  /mnt/Projects/Blaze/john/blaze/audit_tests/breaking/cases/catch_reraise.bl:1:13: this statement has no effect
+### chained_methods  [ok]  0.01s
+    stdout: ["hell0", "w0rld"]
+### class_attr_shared  [ok]  0.01s
+    stdout: 2
+### closure_late_binding  [ok]  0.01s
+    stdout: [2, 2, 2]
+### comment_in_string  [ok]  0.01s
+    stdout: # not a comment
+### compare_none  [error(rc=1)]  0.01s
+    stderr: TypeError: Cannot compare nil and 1 with '<'
+### context_manager  [error(rc=1)]  0.01s
+    stdout: body
+    stderr: TypeError: Missing argument a to Cm.__exit__
+### crlf_source  [ok]  0.01s
+    stdout: 1
+### cycle_dict_eq  [ok]  0.01s
+    stdout: true
+### cycle_in_list_print  [ok]  0.01s
+    stdout: [1, [...]]
+### dataclass  [ok]  0.01s
+    stdout: P(x=1, y=0) true
+### deep_recursion_10k  [ok]  0.01s
+    stdout: 10000
+### deep_recursion_1m  [ok]  0.25s
+    stdout: 1000000
+### default_mutable  [ok]  0.01s
+    stdout: [1] [1]
+### dict_missing_key  [error(rc=1)]  0.01s
+    stderr: KeyError: Key not found: "b"
+### div_zero_int  [error(rc=1)]  0.01s
+    stderr: ZeroDivisionError: Division by zero
+### duplicate_class  [ok]  0.01s
+    stdout: 2
+### duplicate_function  [ok]  0.01s
+    stdout: 2
+### duplicate_param  [error(rc=1)]  0.01s
+    stderr: TypeError: Too many arguments provided to f
+### elif_typo  [error(rc=1)]  0.01s
+    stderr: NameError: Var elsif not found
+### empty_function  [ok]  0.01s
+    stdout: nil
+### empty_program  [ok]  0.01s
+### enum_module  [error(rc=1)]  0.02s
+    stderr: AttributeError: Cannot read property 'value' of 1
+### enum_wip_feature  [error(rc=1)]  0.01s
+    stderr: NameError: Var E not found
+### eq_as_statement  [ok]  0.01s
+    stdout: 1
+    stderr: ⚠️  /mnt/Projects/Blaze/john/blaze/audit_tests/breaking/cases/eq_as_statement.bl:2:1: this comparison has no effect; did you mean '=' (assignment)?
+### escapes  [ok]  0.01s
+    stdout: raw\n
+### exit_code  [error(rc=3)]  0.01s
+### float_int_eq  [ok]  0.01s
+    stdout: false true true {1: "b"}
+### floordiv_zero  [error(rc=1)]  0.01s
+    stderr: ZeroDivisionError: Division by zero
+### fstring_error  [error(rc=1)]  0.01s
+    stderr:    print(f"{1 + }")
+### gc_cycles  [ok]  0.35s
+    stdout: ok
+### generator_exhaust  [error(rc=1)]  0.01s
+    stdout: 1
+    stderr: StopIteration: StopIteration
+### generic_function  [error(rc=1)]  0.01s
+    stderr:    def first[T](xs: list[T]) -> T { return xs[0] }
+### getattr_dynamic  [ok]  0.01s
+    stdout: 1 2 false {"x": 1, "y": 2}
+    stderr: ⚠️  /mnt/Projects/Blaze/john/blaze/audit_tests/breaking/cases/getattr_dynamic.bl:4:1: 'P' has no member 'y'. Did you mean 'x'?
+### huge_list_10M  [ok]  0.34s
+    stdout: 10000000 9999999
+### huge_pow  [ok]  2.93s
+    stdout: 3010300
+### index_float  [error(rc=1)]  0.01s
+    stderr: TypeError: list indices must be integers, not float (use // for integer division)
+### index_out_of_bounds  [error(rc=1)]  0.01s
+    stderr: IndexError: List index 5 out of range (length 2)
+### index_with_string  [error(rc=1)]  0.01s
+    stderr: TypeError: list indices must be integers, not string
+### infinite_loop_timeout  [TIMEOUT]  10.00s
+### infinite_recursion  [CRASH(signal SIGABRT)]  6.24s
+    stderr: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+### int_overflow_promotes  [ok]  0.02s
+    stdout: 9223372036854775808 -9223372036854775809
+### interface_abstract  [error(rc=1)]  0.02s
+    stdout: [4, 9]
+    stderr: NameError: Var NotImplementedError not found
+### invalid_char  [error(rc=1)]  0.01s
+    stderr:    x = 10 $ 3
+### invalid_syntax  [error(rc=1)]  0.01s
+    stderr:    def f( {
+### isinstance_builtin_subclass  [error(rc=1)]  0.02s
+    stderr: RuntimeError: Base class 'list' of 'MyList' is a type, not a class
+### keyword_as_name  [error(rc=1)]  0.01s
+    stderr:    match = 3
+### lambda_multi  [error(rc=1)]  0.01s
+    stderr:    f = lambda a, b=2: a * b
+### list_cycle_eq  [ok]  0.02s
+    stdout: true
+### long_expression_100k_terms  [CRASH(signal SIGABRT)]  7.94s
+    stderr: fatal runtime error: stack overflow, aborting
+### long_string_100M  [ok]  0.20s
+    stdout: 100000000
+### method_on_int  [error(rc=1)]  0.01s
+    stderr: AttributeError: Cannot read property 'upper' of 5
+### missing_file_import  [error(rc=1)]  0.01s
+    stderr: NameError: Module not found: does_not_exist. No standard-library module by that name, and no 'does_not_exist.bl' beside the script or on BLAZE_PATH.
+### missing_return  [ok]  0.01s
+    stdout: nil
+### mod_zero_float  [error(rc=1)]  0.01s
+    stderr: ZeroDivisionError: Modulo by zero
+### modify_dict_while_iterating  [ok]  0.01s
+    stdout: 4
+### modify_list_while_iterating  [ok]  0.01s
+    stdout: [1, 2, 3, 1, 2, 3, 1, 2, 3, 1]
+### multiple_inheritance  [ok]  0.01s
+    stdout: DBCA
+### mutual_recursion  [ok]  0.03s
+    stdout: 0
+### negative_index_oob  [error(rc=1)]  0.01s
+    stderr: IndexError: List index -2 out of range (length 1)
+### nested_blocks_500  [ok]  0.07s
+    stdout: 1
+### nested_blocks_5000  [ok]  1.49s
+    stdout: 1
+### nested_lists_5000  [PANIC]  0.37s
+    stderr: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+### nested_parens_2000  [TIMEOUT]  10.00s
+### nested_parens_20000  [PANIC]  0.36s
+    stderr: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+### newline_ambiguity  [ok]  0.01s
+    stdout: 0
+### newline_ambiguity_call  [ok]  0.01s
+    stdout: after
+### nonlocal  [ok]  0.01s
+    stdout: 2
+### null_byte_source  [error(rc=1)]  0.00s
+    stderr:    x = 1
+### numeric_literals  [error(rc=1)]  0.01s
+    stderr:    print(0xff, 0o17, 0b101, 1_000_000, 1e3, .5, 5.)
+### only_comment  [ok]  0.01s
+### operator_overload  [ok]  0.02s
+    stdout: 3 true true 1
+### pass_keyword  [error(rc=1)]  0.01s
+    stderr: NameError: Var pass not found
+### pointer_type_in_vm  [ok]  0.01s
+    stdout: defined
+### pow_refused  [error(rc=1)]  0.01s
+    stderr: OverflowError: Exponent too large: the result would not fit in memory
+### precedence  [ok]  0.01s
+    stdout: 50 -4 64 512 3 2.0 true 3
+### recursive_repr  [ok]  0.01s
+    stdout: [<object A>]
+### recursive_str  [ok]  0.01s
+    stdout: <object A>
+### return_in_finally  [ok]  0.01s
+    stdout: 2
+### semicolon  [ok]  0.01s
+    stdout: 3
+### shadow_param  [ok]  0.01s
+    stdout: 15 1
+### shadowing_builtin  [error(rc=1)]  0.01s
+    stdout: 5
+    stderr: TypeError: 'int' object is not callable
+### sort_mixed  [error(rc=1)]  0.01s
+    stderr: TypeError: Cannot compare "a" and 3 with 'sorted'
+### star_args  [ok]  0.01s
+    stdout: ((1, 2), {"x": 3})
+### str_format_mismatch  [error(rc=1)]  0.01s
+    stderr: RuntimeError: Unknown format code 'd' for object of type 'string'
+### string_concat_loop  [ok]  0.47s
+    stdout: 100000
+### string_index_perf_hint  [ok]  0.01s
+    stdout: b bab 1
+### string_mutation  [error(rc=1)]  0.01s
+    stderr: TypeError: Cannot assign by index into "abc"
+### struct_wip_feature  [error(rc=1)]  0.01s
+    stderr: NameError: Var Point not found
+### thread_spawn  [ok]  0.01s
+    stdout: nil
+### throw_in_finally  [error(rc=1)]  0.01s
+    stderr: KeyError: b
+### throw_non_error  [error(rc=1)]  0.01s
+    stderr: Error: 42
+### tuple_mutation  [error(rc=1)]  0.01s
+    stderr: TypeError: Cannot assign by index into ([1, 2])
+### type_mismatch_add  [error(rc=1)]  0.01s
+    stderr: TypeError: Cannot apply '+' to 1 and "a"
+### type_mismatch_annot  [ok]  0.01s
+    stdout: s
+    stderr: ⚠️  /mnt/Projects/Blaze/john/blaze/audit_tests/breaking/cases/type_mismatch_annot.bl:2:1: f: argument 1 is str but int expected
+### unclosed_brace  [error(rc=1)]  0.01s
+    stderr:    unexpected end of input
+### undefined_function  [error(rc=1)]  0.01s
+    stderr: NameError: Var nope not found
+### undefined_in_function  [error(rc=1)]  0.01s
+    stderr: NameError: Var zz not found
+### undefined_variable  [error(rc=1)]  0.01s
+    stderr: NameError: Var nope not found
+### unhashable_key  [error(rc=1)]  0.01s
+    stderr: TypeError: unhashable type: list
+### unicode_identifiers  [error(rc=1)]  0.00s
+    stderr:    print(café)
+### unicode_strings  [ok]  0.01s
+    stdout: 17 é 🎉 HÉLLO WÖRLD 日本語 🎉 🎉 語本日 dlröw olléh
+### unsafe_block_in_vm  [ok]  0.01s
+    stdout: inside unsafe
+### walrus  [ok]  0.01s
+    stdout: 3
+### wrong_arg_count_less  [error(rc=1)]  0.01s
+    stderr: TypeError: Missing argument b to f
+### wrong_arg_count_more  [error(rc=1)]  0.01s
+    stderr: TypeError: Too many arguments provided to f
+### wrong_kwarg  [error(rc=1)]  0.01s
+    stderr: TypeError: f has no parameter named 'b'

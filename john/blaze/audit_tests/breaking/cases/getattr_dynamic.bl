@@ -1,0 +1,4 @@
+class P { def init(self) { self.x = 1 } }
+p = P()
+setattr(p, "y", 2)
+print(getattr(p, "x"), p.y, hasattr(p, "z"), vars(p))

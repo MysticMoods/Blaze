@@ -1,0 +1,20 @@
+def name_of(id: int) -> str { return f"user{id}" }
+def get(d: dict, k: str) -> int? { return d.get(k) }
+x: int = name_of(3)                # 1 should warn: str into int
+y = name_of(4)
+z: int = y                         # 2 should warn (inferred str)
+v = get({}, "a")
+print(v + 1)                       # 3 should warn: int? used as int
+if v != nil { print(v + 1) }       # 4 should NOT warn (narrowed)
+def bad() -> int { return "no" }   # 5 should warn: return type
+xs: list[int] = [1, 2, "three"]    # 6 should warn
+def apply(f, a) { return f(a) }
+w: str = apply(name_of, 5)         # 7 unknowable without generics: no warning expected
+class A { def m(self) -> int { return 1 } }
+a = A()
+a.m(1, 2)                          # 8 should warn: arity
+q: int = a.m()                     # 9 should NOT warn
+nums = [1, 2, 3]
+s: str = nums[0]                   # 10 should warn
+def k(*, flag: bool) { return flag }
+k(true)                            # 11 should warn: keyword-only

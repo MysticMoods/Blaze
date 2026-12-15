@@ -1,0 +1,4 @@
+import thread
+def work(n) { return n * 2 }
+h = thread.spawn("work", [21])
+print(thread.join(h))

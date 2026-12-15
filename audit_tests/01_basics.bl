@@ -1,0 +1,37 @@
+# Test 1: Basic Programming in Blaze
+print("Hello, Blaze!")
+
+# Variables, constants/mutability, arithmetic
+a = 10
+b = 3
+print("add:", a + b, "sub:", a - b, "mul:", a * b, "div:", a / b, "floordiv:", a // b, "mod:", a % b, "pow:", a ** b)
+
+# Strings and f-strings
+name = "World"
+print(f"Greeting: Hello, {name}! 2+2={2+2}")
+
+# Control flow
+for i in range(1, 6) {
+    if i % 2 == 0 {
+        print(i, "even")
+    } elif i == 3 {
+        print(i, "three")
+    } else {
+        print(i, "odd")
+    }
+}
+
+# While loop + break/continue
+n = 0
+acc = 0
+while n < 10 {
+    n += 1
+    if n % 2 == 0 { continue }
+    if n > 7 { break }
+    acc += n
+}
+print("while acc:", acc)
+
+# Ternary
+label = "big" if acc > 10 else "small"
+print("label:", label)

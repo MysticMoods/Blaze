@@ -1,0 +1,127 @@
+# Test 6a: a recursive-descent JSON parser written in Blaze itself.
+class JSONError extends ValueError { }
+
+class Parser {
+    def init(self, text: str) {
+        self.s = text
+        self.i = 0
+    }
+    def fail(self, msg) { throw JSONError(f"{msg} at offset {self.i}") }
+    def ws(self) {
+        while self.i < len(self.s) and self.s[self.i] in " \t\n\r" { self.i += 1 }
+    }
+    def peek(self) {
+        self.ws()
+        return self.s[self.i] if self.i < len(self.s) else ""
+    }
+    def expect(self, c) {
+        if self.peek() != c { self.fail(f"expected {c!r}") }
+        self.i += 1
+    }
+    def value(self) {
+        c = self.peek()
+        match c {
+            case "{" { return self.obj() }
+            case "[" { return self.arr() }
+            case "\"" { return self.string() }
+            case "t" { return self.lit("true", true) }
+            case "f" { return self.lit("false", false) }
+            case "n" { return self.lit("null", nil) }
+            case _ {
+                if c == "-" or c.isdigit() { return self.number() }
+                self.fail(f"unexpected {c!r}")
+            }
+        }
+    }
+    def lit(self, word, v) {
+        if self.s[self.i:self.i + len(word)] != word { self.fail(f"bad literal") }
+        self.i += len(word)
+        return v
+    }
+    def number(self) {
+        start = self.i
+        if self.s[self.i] == "-" { self.i += 1 }
+        while self.i < len(self.s) and (self.s[self.i].isdigit() or self.s[self.i] in ".eE+-") { self.i += 1 }
+        text = self.s[start:self.i]
+        if "." in text or "e" in text or "E" in text { return float(text) }
+        return int(text)
+    }
+    def string(self) {
+        self.expect("\"")
+        out = []
+        while true {
+            if self.i >= len(self.s) { self.fail("unterminated string") }
+            c = self.s[self.i]
+            self.i += 1
+            if c == "\"" { break }
+            if c == "\\" {
+                e = self.s[self.i]
+                self.i += 1
+                esc = {"n": "\n", "t": "\t", "\"": "\"", "\\": "\\", "/": "/", "b": "\b", "f": "\f", "r": "\r"}
+                if e == "u" {
+                    out.append(chr(int(self.s[self.i:self.i + 4], 16)))
+                    self.i += 4
+                } elif e in esc {
+                    out.append(esc[e])
+                } else {
+                    self.fail(f"bad escape \\{e}")
+                }
+            } else {
+                out.append(c)
+            }
+        }
+        return "".join(out)
+    }
+    def arr(self) {
+        self.expect("[")
+        out = []
+        if self.peek() == "]" { self.i += 1; return out }
+        while true {
+            out.append(self.value())
+            if self.peek() == "," { self.i += 1 } else { break }
+        }
+        self.expect("]")
+        return out
+    }
+    def obj(self) {
+        self.expect("{")
+        out = {}
+        if self.peek() == "}" { self.i += 1; return out }
+        while true {
+            if self.peek() != "\"" { self.fail("expected key") }
+            k = self.string()
+            self.expect(":")
+            out[k] = self.value()
+            if self.peek() == "," { self.i += 1 } else { break }
+        }
+        self.expect("}")
+        return out
+    }
+}
+
+def parse(text) {
+    p = Parser(text)
+    v = p.value()
+    if p.peek() != "" { p.fail("trailing data") }
+    return v
+}
+
+import json
+docs = [
+    "{\"a\": [1, 2.5, -3e2, true, false, null], \"b\": {\"c\": \"x\\ny\\u00e9\"}}",
+    "[]",
+    "  [ {} , [ [ ] ] , \"\" ]  ",
+    "{\"nested\": {\"deep\": {\"deeper\": [1, [2, [3, [4]]]]}}}",
+    "123456789012345678901234567890",
+]
+for d in docs {
+    mine = parse(d)
+    ref = json.parse(d)
+    print(mine == ref, json.stringify(mine))
+}
+for bad in ["{", "[1,]", "{\"a\" 1}", "tru", "[1] x", "\"abc"] {
+    try { parse(bad); print("ACCEPTED (bug):", bad) } catch e (JSONError) { print("rejected", bad, "->", e.message) }
+}
+# a bigger doc, generated
+big = json.stringify([{"id": i, "name": f"item{i}", "tags": ["a", "b"], "score": i * 1.5} for i in range(2000)])
+print(len(big), parse(big) == json.parse(big))
