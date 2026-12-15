@@ -1,5 +1,7 @@
 # 13. Memory and reference counting
 
+![Stack frames hold references to heap objects, and shared references keep an object alive.](assets/ch13-stack-heap-arc.svg)
+
 ## A workbench and a storage room
 
 Programs need memory to keep values while they work. Imagine two places:

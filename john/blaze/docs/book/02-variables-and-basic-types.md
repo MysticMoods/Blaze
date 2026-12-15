@@ -1,5 +1,7 @@
 # 2. Variables and basic types
 
+![Variables are labels associated with integer, float, text, and boolean values.](assets/ch02-variables-boxes.svg)
+
 ## Give information a name
 
 A computer needs a way to remember facts while a program runs. A **variable**

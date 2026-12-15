@@ -1,5 +1,7 @@
 # 4. Repeating work
 
+![A while loop checks a condition and a for loop visits values until its inputs are exhausted.](assets/ch04-loop-cycle.svg)
+
 ## Why repetition matters
 
 Computers are good at doing the same small job many times. A person might

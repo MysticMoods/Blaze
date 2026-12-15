@@ -1,5 +1,7 @@
 # 3. Making decisions
 
+![An if and elif decision tree chooses a matching path or falls back to else.](assets/ch03-decision-tree.svg)
+
 ## A program can follow different paths
 
 A decision is like a signpost. It reads a condition and chooses which road to

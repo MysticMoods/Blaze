@@ -1,5 +1,7 @@
 # 14. Async and channels
 
+![Producer and consumer tasks exchange messages through a bounded channel under a cooperative event loop.](assets/ch14-aio-channels.svg)
+
 ## Taking turns instead of waiting alone
 
 Imagine two people sharing one desk. If one must wait for a reply, the other
@@ -110,15 +112,41 @@ program.
 
 ## Mini-program: a bounded message pipeline
 
-The main example is also a small producer-consumer program. Save it as
-`pipeline.bl` and run `blaze run pipeline.bl`. Its channel can hold the four
-messages, so the producer can send without waiting for the consumer. If you
-reduce the capacity to one, sends and receives must take turns as the
-channel fills and empties.
+This second program sends one greeting through a bounded channel. Save it as
+`greeting.bl` and run it with `blaze run greeting.bl`:
 
-The consumer returns its total. The outer `print` displays that returned
-value; the tasks themselves do not print intermediate values. This separation
-keeps output deterministic even when tasks take turns.
+```blaze
+import aio
+
+async def send_greeting(channel) {
+    await aio.chan_send(channel, "hello")
+}
+
+async def receive_greeting(channel) {
+    message = await aio.chan_recv(channel)
+    return "received: " + message
+}
+
+async def main() {
+    channel = aio.channel(1)
+    receiver = aio.spawn(receive_greeting(channel))
+    await send_greeting(channel)
+    return await receiver
+}
+
+print(aio.run(main()))
+```
+
+Expected output:
+
+```text
+received: hello
+```
+
+The channel has room for one message. The receiver task may wait before the
+sender runs, or the message may wait before the receiver runs; either way,
+the `await` operations let the event loop make progress. `main` returns the
+receiver's result, and the final `print` displays it.
 
 ## Common mistakes
 
@@ -146,7 +174,7 @@ separate message shape or define a value outside the data domain.
 single-threaded. It handles waiting efficiently but does not execute two
 instructions at once on separate CPU cores.
 
-## Try it yourself
+## Try it yourself 1
 
 Change the producer's numbers to 2, 4, and 6. Keep the sentinel at `-1`.
 

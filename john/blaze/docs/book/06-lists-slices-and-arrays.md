@@ -1,5 +1,7 @@
 # 6. Lists, slices, and arrays
 
+![A list uses zero-based indexes, negative indexes from the end, and half-open slices.](assets/ch06-list-indexes.svg)
+
 ## Keep several values together
 
 A **list** is one value that holds an ordered group of other values. Imagine a

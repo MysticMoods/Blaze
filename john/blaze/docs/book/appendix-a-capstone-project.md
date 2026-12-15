@@ -101,53 +101,6 @@ This little tool is a starting point, not a production CSV importer. A real
 application should report malformed input clearly, decide how to handle
 negative amounts, and avoid accepting a huge argument from the shell.
 
-## Exercise
-
-Change the sample data to include a third sale worth 5. The program should
-report three rows and a total of 20.
-
-**Solution program:**
-
-<!-- project: capstone-solution -->
-<!-- file: src/records.bl -->
-<!-- test: vm -->
-```blaze
-import csv
-
-def summarize(text: str) -> dict[str, int] {
-    rows = csv.parse_dicts(text)
-    total = 0
-    for row in rows {
-        total += int(row["amount"])
-    }
-    return {"count": len(rows), "total": total}
-}
-```
-
-<!-- project: capstone-solution -->
-<!-- file: src/main.bl -->
-<!-- entry: src/main.bl -->
-<!-- test: vm -->
-```blaze
-import records
-
-sample = "name,amount\nbook,12\npen,3\npaper,5\n"
-summary = records.summarize(sample)
-print(f"Rows: {summary['count']}")
-print(f"Total amount: {summary['total']}")
-```
-
-Expected output:
-
-```text
-Rows: 3
-Total amount: 20
-```
-
-The data module is unchanged. The solution modifies only the sample in the
-entry point, demonstrating the benefit of keeping the processing logic in one
-reusable function.
-
 ## Walk through one complete run
 
 Start with `blaze run src/main.bl`. The shell starts the Blaze command and
@@ -192,7 +145,7 @@ exact key. Check spelling and capitalization in the first CSV row.
 is supported by common Bash shells. On Windows, save the input to a file and
 read it with a file API, or use quoting appropriate for PowerShell.
 
-## Try it yourself 2
+## Try it yourself 1
 
 Extend the summary to report the average amount. The sample contains two
 rows, so its average is 7.5.
@@ -242,3 +195,48 @@ Average amount: 7.5
 
 The `if` prevents division by zero for an empty CSV. Integer division with
 `/` produces a floating-point result, so the average can include a fraction.
+
+## Try it yourself 2
+
+Add a third sale worth 5. The report should show three rows and a total of 20.
+
+**Solution files:**
+
+<!-- project: capstone-third-sale -->
+<!-- file: src/records.bl -->
+<!-- test: vm -->
+```blaze
+import csv
+
+def summarize(text: str) -> dict[str, int] {
+    rows = csv.parse_dicts(text)
+    total = 0
+    for row in rows {
+        total += int(row["amount"])
+    }
+    return {"count": len(rows), "total": total}
+}
+```
+
+<!-- project: capstone-third-sale -->
+<!-- file: src/main.bl -->
+<!-- entry: src/main.bl -->
+<!-- test: vm -->
+```blaze
+import records
+
+sample = "name,amount\nbook,12\npen,3\npaper,5\n"
+summary = records.summarize(sample)
+print(f"Rows: {summary['count']}")
+print(f"Total amount: {summary['total']}")
+```
+
+Expected output:
+
+```text
+Rows: 3
+Total amount: 20
+```
+
+The helper stays the same. Adding a record to the CSV input changes the count
+and sum without changing the report logic.

@@ -1,5 +1,7 @@
 # 17. WebAssembly in the browser
 
+![Blaze source becomes a WebAssembly module and JavaScript loader that connect to browser APIs.](assets/ch17-wasm-bridge.svg)
+
 ## A compact program that a browser can run
 
 WebAssembly (WASM) is a compact instruction format supported by modern
@@ -68,30 +70,6 @@ explicit `--client`/`--server` paths. The WASM target is not the full VM:
 untyped dynamic values and many general-purpose language features cannot be
 lowered directly.
 
-## Try it yourself
-
-Export an `add` function and ask JavaScript to add 19 and 23.
-
-**Solution program:**
-
-<!-- test: wasm32 -->
-```blaze
-# @strict
-@wasm_export("add")
-def add(a: i32, b: i32) -> i32 {
-    return a + b
-}
-```
-
-Expected browser result from `app.add(19, 23)`:
-
-```text
-42
-```
-
-The build produces the same `.wasm` and JavaScript loader pair. The browser
-passes two 32-bit integers to the exported function and receives their sum.
-
 ## What happens between source and browser
 
 Think of a `.wasm` file as a portable instruction package and the
@@ -143,23 +121,20 @@ development convenience, not a production hosting service.
 
 ## Mini-program: update a page
 
-The earlier `init` function is the complete Blaze side of a tiny page
-application:
+This standalone module exports a small pricing calculation to JavaScript:
 
 <!-- test: wasm32 -->
 ```blaze
-import web
-
-@wasm_export("init")
-def init() -> nil {
-    web.dom_set_text("#status", "Blaze is ready")
+# @strict
+@wasm_export("total_cents")
+def total_cents(price_cents: i32, quantity: i32) -> i32 {
+    return price_cents * quantity
 }
 ```
 
-The matching page contains an element with `id="status"`. JavaScript calls
-`app.init()` after loading the module; Blaze asks the browser binding to
-replace that element's text. The program does not print to a terminal because
-its output is the page change.
+After building it as `prices.bl`, call `app.total_cents(250, 3)` from
+JavaScript. It returns `750`, the total number of cents for three items
+priced at 250 cents each.
 
 ## Common mistakes
 
@@ -184,7 +159,7 @@ rewrite the export using supported values.
 WASM, but a browser still needs to load the page and run JavaScript. Check
 the browser console and network panel for missing files or refused requests.
 
-## Try it yourself 2
+## Try it yourself 1
 
 Export a function that converts a whole number of minutes to seconds.
 
@@ -201,3 +176,27 @@ def to_seconds(minutes: i32) -> i32 {
 
 Call `app.to_seconds(3)` in JavaScript; the result is `180`. The function
 multiplies a 32-bit integer by 60 and returns a 32-bit integer.
+
+## Try it yourself 2
+
+Export an `add` function and ask JavaScript to add 19 and 23.
+
+**Solution program:**
+
+<!-- test: wasm32 -->
+```blaze
+# @strict
+@wasm_export("add")
+def add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+```
+
+Expected browser result from `app.add(19, 23)`:
+
+```text
+42
+```
+
+The browser passes two 32-bit integers to the exported function and receives
+their sum.

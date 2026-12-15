@@ -40,29 +40,6 @@ checker cannot prove safe. For instance, RP2040 memory-mapped hardware reads
 and writes require an unsafe block; see the next chapter for a complete example.
 Use safe functions around unsafe operations and keep the unsafe section small.
 
-## Try it yourself
-
-Call the C `abs` function through the same FFI doorway.
-
-**Solution program:**
-
-<!-- test: native -->
-```blaze
-c_import("stdlib.h")
-extern def abs(value: i32) -> i32
-
-print(abs(-42))
-```
-
-Expected output:
-
-```text
-42
-```
-
-The C header declares `abs`, and the Native AOT compiler links the normal C
-runtime. The result is a signed 32-bit integer.
-
 ## The doorway has a contract
 
 Imagine two workshops that use different labels for the same tools. The FFI
@@ -164,7 +141,7 @@ wrapper, then return to safe, typed values as soon as possible.
 registers without your program. Use volatile operations where the target
 requires them; ordinary cached reads are not a substitute.
 
-## Try it yourself 2
+## Try it yourself 1
 
 Use the C math library's `sqrt` function to find the square root of 81.
 
@@ -187,3 +164,26 @@ Expected output:
 
 The declaration matches C's `double sqrt(double)` signature. `link("m")`
 provides the math library, and the Native executable calls it.
+
+## Try it yourself 2
+
+Call the C `abs` function through the same FFI doorway.
+
+**Solution program:**
+
+<!-- test: native -->
+```blaze
+c_import("stdlib.h")
+extern def abs(value: i32) -> i32
+
+print(abs(-42))
+```
+
+Expected output:
+
+```text
+42
+```
+
+The C header declares `abs`, and the Native AOT compiler links the normal C
+runtime. The result is a signed 32-bit integer.

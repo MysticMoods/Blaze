@@ -1,5 +1,7 @@
 # 1. Welcome and setup
 
+![Blaze source passes through a front end before reaching the VM, Native AOT, WebAssembly, or RP2040 target.](assets/ch01-pipeline.svg)
+
 ## What is programming?
 
 A computer is a quick worker, but it does not guess what you meant. It follows

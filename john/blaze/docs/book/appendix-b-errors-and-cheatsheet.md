@@ -70,37 +70,12 @@ shows VM instructions; its other targets include `native`, `wasm32`, and
 | Logic | `and`, `or`, `not` |
 | Error handling | `try { ... } catch e (ValueError) { ... } finally { ... }` |
 | Raise an error | `throw "message"` |
-| Module | `import csv`, `from collections import Counter` |
+| Module | `import csv`, `import helpers` |
 | Async function | `async def worker() { await aio.sleep(0) }` |
 | WebAssembly export | `@wasm_export("name")` |
 | Freestanding source | `# @freestanding` |
 | Packed struct | `@packed` above `struct Name { ... }` |
 | Type cast | `value as u8` |
-
-## Try it yourself
-
-Change the invalid text to `"20"` so conversion succeeds.
-
-**Solution program:**
-
-```blaze
-raw = "20"
-try {
-    amount = int(raw)
-    print(f"Amount: {amount}")
-} catch e {
-    print("Invalid amount: " + str(e))
-}
-```
-
-Expected output:
-
-```text
-Amount: 20
-```
-
-When conversion succeeds, the catch body is skipped. The integer is inserted
-into the output sentence by the f-string.
 
 ## A calm debugging routine
 
@@ -193,7 +168,7 @@ place the conversion in `try`/`catch` and show a useful message when it fails.
 | Build native code | `blaze build --target native file.bl` |
 | Inspect generated code | `blaze inspect --target vm file.bl` |
 
-## Try it yourself 2
+## Try it yourself 1
 
 Read two numeric strings, convert them, and print their sum.
 
@@ -215,3 +190,28 @@ Expected output:
 
 The conversions happen before addition. This avoids accidentally joining
 strings or relying on implicit conversion.
+
+## Try it yourself 2
+
+Change the invalid text to `"20"` so conversion succeeds.
+
+**Solution program:**
+
+```blaze
+raw = "20"
+try {
+    amount = int(raw)
+    print(f"Amount: {amount}")
+} catch e {
+    print("Invalid amount: " + str(e))
+}
+```
+
+Expected output:
+
+```text
+Amount: 20
+```
+
+When conversion succeeds, the catch body is skipped. The integer is inserted
+into the output sentence by the f-string.

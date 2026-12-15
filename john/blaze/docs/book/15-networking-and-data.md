@@ -151,8 +151,7 @@ reader
 The relative path is created in the program's current folder. The table
 remains after the process exits, so running this program again adds another
 row. Choose an application-specific directory and manage its permissions for
-a real application. The book's Native `sqlite` wrapper does not expose a
-connection-close function.
+a real application. Blaze's `sqlite` module does not expose a connection-close function.
 
 ## Mini-program: retrieve a local record count
 
@@ -167,7 +166,7 @@ check, and has no authentication or robust HTTP parser. Those simplifications
 keep the teaching example short; production services require stronger
 validation and resource limits.
 
-## Try it yourself
+## Try it yourself 1
 
 Change the server's inserted name to `"student"` and leave the count query
 unchanged.

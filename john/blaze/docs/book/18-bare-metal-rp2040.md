@@ -1,5 +1,7 @@
 # 18. Bare-metal RP2040
 
+![Freestanding Blaze firmware uses a documented GPIO register address to control the RP2040 LED.](assets/ch18-rp2040-mmio.svg)
+
 ## Give instructions directly to a tiny board
 
 A Raspberry Pi Pico's RP2040 microcontroller can run Blaze firmware without a
@@ -78,39 +80,6 @@ interop. Copy the UF2 to a Pico in BOOTSEL mode to flash it; the onboard LED
 then blinks. The firmware runs forever, so reset or unplug the board to stop
 it. Check the board's pinout and register map before changing an address.
 
-## Try it yourself
-
-Build the first example, then change `PacketHeader.size` from 16 to 32. The
-firmware will still compile; its returned value changes, but it does not print.
-Save it as `packet_header.bl` and run
-`blaze build --target rp2040 packet_header.bl`.
-
-**Solution program:**
-
-<!-- test: rp2040 -->
-```blaze
-# @freestanding
-@packed
-struct PacketHeader {
-    marker: u16
-    size: u32
-}
-
-def main() -> i32 {
-    header: PacketHeader = PacketHeader(0xBEEF, 32)
-    return header.size as i32
-}
-```
-
-The compiler prints a message like this (the output path depends on where
-you saved the source):
-
-```text
-Wrote /path/to/packet_header.uf2 (1536 bytes, native RP2040 Thumb-1)
-```
-
-The return value is the firmware's exit/status result, not terminal output.
-
 ## Follow the hardware setup
 
 The onboard LED is connected to GPIO pin 25 on the classic Raspberry Pi Pico.
@@ -160,14 +129,28 @@ before powering a modified circuit.
 
 ## Mini-program: packed packet header
 
-The `PacketHeader` example is useful when firmware reads a binary packet. It
-holds a marker and a byte count in a fixed order. A packed layout removes
-padding so the fields occupy the expected byte sequence.
+This second self-contained program represents one sensor reading in a
+compact, packed record:
 
-The program's `main` returns the size field, but firmware does not print this
-return value. A host test or a later communication routine would need to
-observe it. The example is intentionally separate from the LED loop so the
-layout lesson can be built without touching hardware registers.
+<!-- test: rp2040 -->
+```blaze
+# @freestanding
+@packed
+struct SensorSample {
+    sensor_id: u16
+    value: u32
+}
+
+def main() -> i32 {
+    sample: SensorSample = SensorSample(3, 28)
+    return sample.value as i32
+}
+```
+
+Save it as `sensor_sample.bl` and build it with
+`blaze build --target rp2040 sensor_sample.bl`. The compiler writes a UF2
+image; it does not execute this `main` on the desktop. A future firmware
+routine could send the packed fields to another device.
 
 ## Common mistakes
 
@@ -192,9 +175,10 @@ sense before using them.
 the source and image format; it cannot prove that the correct board is
 connected or that the LED actually lights.
 
-## Try it yourself 2
+## Try it yourself 1
 
-Change the packed packet marker to `0xCAFE` and build it for RP2040.
+Build the first example after changing `PacketHeader.size` from 16 to 32.
+The firmware's returned status changes, but it does not print.
 Save it as `packet_header.bl` and run `blaze build --target rp2040 packet_header.bl`.
 
 **Solution program:**
@@ -209,7 +193,7 @@ struct PacketHeader {
 }
 
 def main() -> i32 {
-    header: PacketHeader = PacketHeader(0xCAFE, 16)
+    header: PacketHeader = PacketHeader(0xBEEF, 32)
     return header.size as i32
 }
 ```
@@ -221,5 +205,34 @@ you saved the source):
 Wrote /path/to/packet_header.uf2 (1536 bytes, native RP2040 Thumb-1)
 ```
 
-The returned status remains 16; the marker changes to `0xCAFE`. A firmware
-image build does not execute the program on the physical Pico.
+The returned status is now 32; the marker remains `0xBEEF`. A firmware image
+build does not execute the program on the physical Pico.
+
+## Try it yourself 2
+
+Change the marker to `0xCAFE` while keeping the size at 32.
+
+**Solution program:**
+
+<!-- test: rp2040 -->
+```blaze
+# @freestanding
+@packed
+struct PacketHeader {
+    marker: u16
+    size: u32
+}
+
+def main() -> i32 {
+    header: PacketHeader = PacketHeader(0xCAFE, 32)
+    return header.size as i32
+}
+```
+
+The compiler writes a UF2 image, for example:
+
+```text
+Wrote /path/to/packet_header.uf2 (1536 bytes, native RP2040 Thumb-1)
+```
+
+The status remains 32. Only the marker changes.
