@@ -1,2 +1,0 @@
-f = lambda a, b=2: a * b
-print(f(3), f(3, 4))

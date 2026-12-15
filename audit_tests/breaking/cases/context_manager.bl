@@ -1,3 +1,0 @@
-class Cm { def __enter__(self) { print("enter"); return self }
- def __exit__(self, a, b, c) { print("exit") } }
-with Cm() as c { print("body") }

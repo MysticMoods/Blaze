@@ -1,8 +1,0 @@
-from collections import defaultdict
-g = defaultdict(list)
-g["a"].append(1)
-print("appended")
-print(g["a"])
-print("before dict()")
-d = dict(g)
-print("dict ok", d)

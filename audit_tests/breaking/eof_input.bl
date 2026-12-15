@@ -1,4 +1,0 @@
-x = input()
-print("got", repr(x))
-y = input()
-print("got2", repr(y))

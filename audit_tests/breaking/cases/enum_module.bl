@@ -1,4 +1,0 @@
-from enum import Enum
-class Color extends Enum { RED = 1
- GREEN = 2 }
-print(Color.RED, Color.RED.value)

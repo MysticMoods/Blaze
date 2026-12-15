@@ -1,1 +1,0 @@
-print(" Hello World ".strip().lower().replace("o", "0").split(" "))

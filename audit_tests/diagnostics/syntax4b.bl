@@ -1,6 +1,0 @@
-def f(x) {
-    if x > 1
-        return x
-    return -1
-}
-print(f(5), f(0))

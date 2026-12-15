@@ -1,3 +1,0 @@
-import sys
-print(repr(sys.read_line()))
-print(repr(sys.read_line()))

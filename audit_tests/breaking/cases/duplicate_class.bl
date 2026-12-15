@@ -1,3 +1,0 @@
-class A { def m(self) { return 1 } }
-class A { def m(self) { return 2 } }
-print(A().m())

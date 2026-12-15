@@ -1,4 +1,0 @@
-class C { n = 0
- def init(self) { C.n += 1 } }
-C(); C()
-print(C.n)

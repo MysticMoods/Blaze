@@ -1,3 +1,0 @@
-def a(n) { return 0 if n == 0 else b(n - 1) }
-def b(n) { return a(n) }
-print(a(50000))

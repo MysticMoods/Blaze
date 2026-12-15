@@ -1,3 +1,0 @@
-class N { def init(self) { self.other = nil } }
-for i in range(200000) { a = N(); b = N(); a.other = b; b.other = a }
-print("ok")

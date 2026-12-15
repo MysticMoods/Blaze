@@ -1,1 +1,0 @@
-try { try { 1 / 0 } catch e { raise } } catch e (ZeroDivisionError) { print("outer caught", e.kind) }

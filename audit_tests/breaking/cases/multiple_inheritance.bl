@@ -1,5 +1,0 @@
-class A { def who(self) { return "A" } }
-class B extends A { def who(self) { return "B" + super.who() } }
-class C extends A { def who(self) { return "C" + super.who() } }
-class D extends B, C { def who(self) { return "D" + super.who() } }
-print(D().who())

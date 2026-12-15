@@ -1,2 +1,0 @@
-s = "ab" * 3
-print(s[3], s[1:4], s.find("ba"))

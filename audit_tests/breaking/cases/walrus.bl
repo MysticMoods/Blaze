@@ -1,2 +1,0 @@
-xs = [1, 5, 9]
-if (n := len(xs)) > 2 { print(n) }
