@@ -147,3 +147,98 @@ Total amount: 20
 The data module is unchanged. The solution modifies only the sample in the
 entry point, demonstrating the benefit of keeping the processing logic in one
 reusable function.
+
+## Walk through one complete run
+
+Start with `blaze run src/main.bl`. The shell starts the Blaze command and
+passes the path to the script. Blaze loads the entry point, finds the nearby
+`records.bl` module, and runs its top-level import.
+
+For the built-in sample, the data flow is:
+
+1. `sample` contains one header row and two data rows.
+2. `records.summarize(input_text)` passes the text to the helper module.
+3. `csv.parse_dicts` uses `name` and `amount` as dictionary keys.
+4. The loop visits each row; `int()` turns the amount text into an integer.
+5. `len(rows)` counts the two records.
+6. The helper returns `{"count": 2, "total": 15}`.
+7. The f-strings insert those two values into the final report.
+
+The program's output is short enough to verify by hand. This is a useful
+habit for a first project: choose a sample whose expected result is obvious,
+then test a second input before trusting a larger dataset.
+
+## Common mistakes
+
+**Running the command from the wrong folder.** The `src/main.bl` path is
+relative to the current terminal directory. Run from `sales_cli/` or provide
+the correct path.
+
+**Renaming the helper but not the import.** `import records` must match
+`records.bl`. The module is resolved beside the importing script.
+
+**Passing a file path when the function expects CSV text.** This project
+accepts the text as a command-line argument; it does not open a file. A file
+reader would be a separate feature.
+
+**Forgetting CSV cells start as text.** `row["amount"]` is text, so the
+program converts it with `int()` before adding. A decimal amount would need a
+different representation and rule.
+
+**Using a header that does not contain `amount`.** The helper looks up that
+exact key. Check spelling and capitalization in the first CSV row.
+
+**Treating one shell's quoting as universal.** The `$'...'` form shown above
+is supported by common Bash shells. On Windows, save the input to a file and
+read it with a file API, or use quoting appropriate for PowerShell.
+
+## Try it yourself 2
+
+Extend the summary to report the average amount. The sample contains two
+rows, so its average is 7.5.
+
+**Solution files:**
+
+<!-- project: capstone-average -->
+<!-- file: src/records.bl -->
+<!-- test: vm -->
+```blaze
+import csv
+
+def summarize(text: str) -> dict[str, int] {
+    rows = csv.parse_dicts(text)
+    total = 0
+    for row in rows {
+        total += int(row["amount"])
+    }
+    return {"count": len(rows), "total": total}
+}
+```
+
+<!-- project: capstone-average -->
+<!-- file: src/main.bl -->
+<!-- entry: src/main.bl -->
+<!-- test: vm -->
+```blaze
+import records
+
+sample = "name,amount\nbook,12\npen,3\n"
+summary = records.summarize(sample)
+print(f"Rows: {summary['count']}")
+print(f"Total amount: {summary['total']}")
+if summary["count"] > 0 {
+    average = summary["total"] / summary["count"]
+    print(f"Average amount: {average}")
+}
+```
+
+Expected output:
+
+```text
+Rows: 2
+Total amount: 15
+Average amount: 7.5
+```
+
+The `if` prevents division by zero for an empty CSV. Integer division with
+`/` produces a floating-point result, so the average can include a fraction.

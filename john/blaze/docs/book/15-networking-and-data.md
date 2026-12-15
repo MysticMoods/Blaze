@@ -98,6 +98,75 @@ the pattern uses POSIX ERE syntax. For persistence across program runs, use a
 file path rather than `":memory:"`. `sqlite.execute` accepts raw SQL strings,
 not parameter bindings, so never concatenate untrusted input into a query.
 
+## Trace the request and response
+
+The main program uses only the loopback address `127.0.0.1`, which means
+client and server talk within the same computer. It does not contact the
+public internet.
+
+Follow the sequence:
+
+1. `sqlite.connect(":memory:")` creates a temporary database.
+2. `tcp_listen(0, "127.0.0.1")` asks the operating system for an available
+   local port.
+3. `local_address` returns the chosen port; the client needs it to connect.
+4. `aio.spawn(serve(...))` starts a task waiting for one connection.
+5. The client sends an HTTP-shaped request over TCP.
+6. The server reads it, inserts one fixed record, queries the row count, and
+   writes an HTTP response.
+7. The client reads the response to the end and prints its status line.
+8. The program queries SQLite again and prints the saved count.
+
+TCP is a byte stream, not a message-delivery system. One read may contain
+part of a request or multiple pieces together. This local example deliberately
+keeps the request small. A production HTTP server needs a real parser,
+timeouts, limits, and correct handling of partial reads.
+
+The response includes `Content-Length` because HTTP clients need to know how
+many body bytes to read. The `Connection: close` header tells the client that
+the server closes the connection after the response. `tcp_read_all` reads
+until that close.
+
+## A persistent SQLite file
+
+An in-memory SQLite database disappears when the process exits. Give
+`sqlite.connect` a path to save data in a file:
+
+```blaze
+import sqlite
+
+db = sqlite.connect("visits.db")
+sqlite.execute(db, "CREATE TABLE IF NOT EXISTS visits (name TEXT NOT NULL)")
+sqlite.execute(db, "INSERT INTO visits (name) VALUES ('reader')")
+rows = sqlite.query(db, "SELECT name FROM visits")
+print(rows[0]["name"])
+```
+
+Expected output:
+
+```text
+reader
+```
+
+The relative path is created in the program's current folder. The table
+remains after the process exits, so running this program again adds another
+row. Choose an application-specific directory and manage its permissions for
+a real application. The book's Native `sqlite` wrapper does not expose a
+connection-close function.
+
+## Mini-program: retrieve a local record count
+
+The networking example combines a loopback TCP exchange and an SQLite
+record. The server and client are both async functions because accepting,
+connecting, reading, and writing may wait. The database work is synchronous,
+but it is small and local.
+
+For a network-facing service, do not copy this minimal server as-is. It
+accepts one request, trusts a fixed local client, uses a basic substring
+check, and has no authentication or robust HTTP parser. Those simplifications
+keep the teaching example short; production services require stronger
+validation and resource limits.
+
 ## Try it yourself
 
 Change the server's inserted name to `"student"` and leave the count query
@@ -146,3 +215,58 @@ The client task sends one local request; the server stores one fixed value and
 responds. The final query reads back the stored name. Keeping the inserted
 value constant also avoids turning raw SQL construction into an unsafe
 user-input pattern.
+
+## Common mistakes
+
+**Confusing TCP with HTTP.** TCP carries bytes. The sample writes HTTP
+request and response text manually; TCP itself does not understand paths,
+headers, or status codes.
+
+**Assuming one read returns a whole request.** TCP can split data. Use a
+protocol-aware parser and enforce a maximum request size in real servers.
+
+**Sending secrets over plain HTTP.** The `http_client` module in this
+version supports `http://`, not HTTPS. Do not send passwords, tokens, or
+private data through it.
+
+**Building SQL from user text.** The wrapper accepts SQL strings and does not
+provide parameter binding. Keep queries static; do not concatenate untrusted
+input into a statement.
+
+**Expecting `:memory:` data to survive.** Each process gets a temporary
+database. Use a file path for data that must persist.
+
+**Forgetting to close a TCP connection.** Close both client and server
+connections when finished. Unclosed sockets consume operating-system
+resources.
+
+**Using the POSIX `regex` module on another target.** The Native wrapper
+depends on the platform's C regex library; it is not a VM or browser WASM
+module.
+
+## Try it yourself 2
+
+Create an in-memory table, insert two fixed labels, and print how many rows
+were stored.
+
+**Solution program:**
+
+```blaze
+import sqlite
+
+db = sqlite.connect(":memory:")
+sqlite.execute(db, "CREATE TABLE labels (name TEXT NOT NULL)")
+sqlite.execute(db, "INSERT INTO labels (name) VALUES ('north')")
+sqlite.execute(db, "INSERT INTO labels (name) VALUES ('south')")
+rows = sqlite.query(db, "SELECT COUNT(*) AS total FROM labels")
+print(rows[0]["total"])
+```
+
+Expected output:
+
+```text
+2
+```
+
+The count is returned by SQLite as an integer in the first row. The database
+exists only for this process.

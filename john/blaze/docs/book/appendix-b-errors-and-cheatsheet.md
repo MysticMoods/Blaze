@@ -101,3 +101,117 @@ Amount: 20
 
 When conversion succeeds, the catch body is skipped. The integer is inserted
 into the output sentence by the f-string.
+
+## A calm debugging routine
+
+When a program stops, resist the urge to change several lines at once. Use a
+small, repeatable routine:
+
+1. Read the file, line, and column shown in the diagnostic.
+2. Read the complete message; the last part often names the expected or
+   received type.
+3. Inspect the expression at that location and the values it uses.
+4. Make one small correction.
+5. Run `blaze check` before running the whole program again.
+6. If the checker succeeds but the result is wrong, add a small print or a
+   focused test to inspect the value.
+
+Compiler diagnostics and runtime errors answer different questions. A
+compiler diagnostic says the source could not be accepted for the requested
+mode. A runtime error says the program began executing but an operation
+failed—for example, converting nonnumeric text with `int()`.
+
+## Common mistakes, with a repair
+
+**Using a variable before assigning a value.** Give it a value before the
+first use, or make sure the branch that assigns it always runs.
+
+**Forgetting that a function must return its answer.** `print(value)` shows
+the value; `return value` sends it back to the caller. They are different
+jobs.
+
+**Using `=` where a comparison is intended.** Assignment stores a value;
+`==` asks whether two values are equal.
+
+**Assuming an empty string is the same as `nil`.** `""` is text with zero
+characters; `nil` means no value. Use the representation that matches the
+meaning.
+
+**Catching every error too early.** A catch-all can hide a programming bug.
+Prefer a typed `catch e (ValueError)` when the operation is expected to fail
+for one known reason, and let unrelated failures remain visible.
+
+**Printing an error object without converting it.** Use `str(e)` when you
+want a readable message to combine with other text.
+
+## A small type-checking example
+
+Suppose a function expects a whole number but receives text:
+
+```text
+def repeat(count: int) {
+    ...
+}
+
+repeat("three")
+```
+
+In strict mode, the checker reports that the argument does not match the
+parameter type. Convert at the boundary only after deciding what invalid
+input should do:
+
+```blaze
+count = int("3")
+print(count)
+```
+
+Expected output:
+
+```text
+3
+```
+
+This example deliberately converts a known valid string. For user input,
+place the conversion in `try`/`catch` and show a useful message when it fails.
+
+## More quick references
+
+| Need | Remember |
+|---|---|
+| Convert text to a number | `int(text)` or `float(text)`; invalid text can fail |
+| Convert a value to display text | `str(value)` |
+| Count list items or string characters | `len(value)` |
+| Check whether a list contains a value | `value in items` |
+| Add one item to a list | `items.append(value)` |
+| Remove and return an item | `items.pop()` or `items.pop(index)` |
+| Loop through a dictionary | `for key in mapping { ... }` |
+| Use a default on a dictionary lookup | `mapping.get(key, fallback)` |
+| Build a list from a loop | `[expression for item in items]` |
+| Catch one error family | `catch e (ValueError) { ... }` |
+| Run a source file | `blaze run file.bl` |
+| Check strict source | `blaze check --strict file.bl` |
+| Build native code | `blaze build --target native file.bl` |
+| Inspect generated code | `blaze inspect --target vm file.bl` |
+
+## Try it yourself 2
+
+Read two numeric strings, convert them, and print their sum.
+
+**Solution program:**
+
+```blaze
+first_text = "18"
+second_text = "24"
+first = int(first_text)
+second = int(second_text)
+print(first + second)
+```
+
+Expected output:
+
+```text
+42
+```
+
+The conversions happen before addition. This avoids accidentally joining
+strings or relying on implicit conversion.

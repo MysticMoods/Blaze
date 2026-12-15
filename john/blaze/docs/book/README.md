@@ -32,6 +32,37 @@ related files as one project so its imports are checked together. A nearby
 `<!-- test: ... -->` comment tells `tools/verify_book_examples.py` which
 compiler target to check; examples without a comment run on the VM.
 
+## How to use this book
+
+Start at Chapter 1 if programming is new to you. Each chapter builds on
+earlier ideas, so the first five chapters introduce the core building blocks
+before the book moves to collections and modules. Read a chapter in order:
+first understand the analogy, then type or copy the example, compare the
+output, and finally try the exercises without looking at their solutions.
+
+You do not need to memorize every keyword. Keep the error appendix nearby
+and return to the relevant chapter when a term is unfamiliar. “Try it
+yourself” solutions are included so you can compare a working approach after
+you have made an attempt.
+
+The later target chapters assume you have already written ordinary Blaze
+programs. Read Chapter 11 before choosing Native AOT; read Chapter 12 before
+writing fixed-width signatures; and read Chapter 13 before reasoning about
+sharing mutable containers. Chapters 16–18 are target-specific and should be
+used only when you have the matching toolchain or hardware.
+
+## What this book promises
+
+Examples follow the language implementation in this repository and are
+checked by `tools/verify_book_examples.py`. A passing compile check does not
+prove that a web page renders in a browser, a network endpoint is secure, or
+a firmware image works on a physical board. Those environments have
+additional behavior that a command-line verifier cannot test.
+
+The Native, WASM, and RP2040 backends intentionally support smaller language
+subsets than the hosted VM. When a chapter explains a difference, treat the
+compiler's diagnostic as authoritative for the current target.
+
 ## Part I — Absolute foundations
 
 1. [Welcome and setup](01-welcome-and-setup.md)
