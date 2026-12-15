@@ -11,12 +11,6 @@ env:
   # Fail the build on warnings so the lint baseline cannot quietly grow.
   RUSTFLAGS: -D warnings
 
-# The crate lives in john/blaze, not at the repository root. This file has to be
-# at the root: GitHub only reads workflows from the root's .github/ directory.
-defaults:
-  run:
-    working-directory: john/blaze
-
 jobs:
   test:
     name: test (${{ matrix.os }})
@@ -32,8 +26,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: john/blaze
 
       - name: Build
         run: cargo build --workspace --verbose
@@ -44,13 +36,13 @@ jobs:
       - name: Blaze test suite
         if: runner.os != 'macOS'
         env:
-          BLAZE_PATH: ${{ github.workspace }}/john/blaze/stdlib
+          BLAZE_PATH: ${{ github.workspace }}/stdlib
         run: cargo run -- test
 
       - name: Verify book examples
         if: runner.os == 'ubuntu-latest'
         env:
-          BLAZE_PATH: ${{ github.workspace }}/john/blaze/stdlib
+          BLAZE_PATH: ${{ github.workspace }}/stdlib
         run: python3 tools/verify_book_examples.py --blaze target/debug/blaze
 
       - name: Build with no optional features
@@ -70,8 +62,6 @@ jobs:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: john/blaze
 
       - name: Clippy
         run: cargo clippy --tests -- -D warnings

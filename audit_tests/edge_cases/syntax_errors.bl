@@ -1,5 +1,0 @@
-# Syntax error test
-x = 10 $ 3
-def foo( {
-    return 1
-}

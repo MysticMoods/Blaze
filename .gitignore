@@ -1,17 +1,58 @@
-# Build output
+# Rust & installer build output
 target/
+dist/
+**/*.rs.bk
 *.exe
 *.dll
 *.pdb
+installer/blaze.exe
+installer/blazew.exe
+installer/blaze.ico
+installer/installer.sed
+Blaze_Installer.exe
 
-# `blaze compile` artifacts, which sit beside the script they came from
+# Generated compiler & target artifacts
 *.c
-# ...except the C sources that are source, not output: the C interface's
-# test program and the instruction counter.
-!john/blaze/capi/tests/api.c
-!john/blaze/tools/icount.c
+!capi/tests/api.c
+!tools/icount.c
 *.s
 *.asm
+*.uf2
+*.wasm
+*.wasm.js
+*.db
+*.sqlite
+*.log
 
-# The interpreter keeps its own; a fetched package is not source
+# Packages & IDLE scratch
 blaze_packages/
+.blaze_idle_temp.bl
+
+# Generator scratch output in tests/
+methods_corpus.bl
+methods_expected.txt
+keys_corpus.bl
+keys_expected.txt
+mut_expected.txt
+sets_corpus.bl
+sets_expected.txt
+tests/tools/*
+!tests/tools/*.py
+!tests/tools/README.md
+
+# Local environments, caches, and QLoRA/training artifacts
+data/qlora/
+.venv*/
+.cache*/
+models/qlora/
+tools/qlora_pipeline/.llama.cpp/
+vscode-blaze/*.vsix
+__pycache__/
+*.pyc
+
+# Editor / OS noise
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

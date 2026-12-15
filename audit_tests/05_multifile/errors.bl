@@ -1,5 +1,0 @@
-class TaskError extends Exception {
-    def init(self, msg) {
-        super.init(msg)
-    }
-}

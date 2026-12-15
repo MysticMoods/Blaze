@@ -1,5 +1,0 @@
-s = "héllo 🔥 世界"
-print("len:", len(s), "s[0]:", s[0], "s[6]:", s[6], "s[-1]:", s[-1])
-b = s.encode()
-print("bytes:", len(b), "decode:", b.decode())
-print("raw:", r"a\nb\\c")
