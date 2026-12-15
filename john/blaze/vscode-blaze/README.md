@@ -1,4 +1,4 @@
-# Blaze for VS Code & Antigravity (`v1.4.0`)
+# Blaze for VS Code & Antigravity (`v1.5.0`)
 
 Syntax highlighting, snippets, target-aware LSP diagnostics/completions, and integrated build/debug panels:
 

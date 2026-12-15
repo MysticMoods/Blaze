@@ -8,9 +8,11 @@ regex, collections, itertools, heapq, fractions, datetime, csv, argparse,
 logging, filesystem, JSON, HTTP, sockets, SQLite, crypto, threads, and C FFI —
 plus a small GUI editor. Most of those modules are written in Blaze itself.
 
-> **Status: early alpha.** Blaze is usable for small scripts, but the language has
-> significant gaps — see [Known limitations](#known-limitations). Semantics may
-> change without notice before 1.0.
+> **v1.5.0:** Blaze ships a bytecode VM, Native AOT C backend (`--target native`
+> with `# @strict` unboxed execution and zero-leak ARC), WASM32 emitter
+> (`--target wasm32`), bare-metal RP2040 ARMv6-M UF2 compiler (`--target rp2040`),
+> and a full 18-chapter textbook ([`blaze/docs/book/`](blaze/docs/book/README.md)).
+> See [Known limitations](#known-limitations) for remaining edges.
 
 ## Quick start
 

@@ -2,6 +2,12 @@
 name = "blaze"
 version.workspace = true
 edition = "2021"
+description = "A multi-target Python-like systems and scripting language targeting bytecode VM, Native AOT C, WASM32, and RP2040 ARMv6-M firmware"
+license = "MIT"
+repository = "https://github.com/MysticMoods/Blaze"
+readme = "README.md"
+keywords = ["compiler", "language", "wasm", "embedded", "rp2040"]
+categories = ["compilers", "command-line-utilities", "embedded", "wasm"]
 # Without this, `cargo run` is ambiguous because the crate also builds `blazew`.
 default-run = "blaze"
 

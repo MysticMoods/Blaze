@@ -46,9 +46,11 @@ Check that the command can be found:
 blaze version
 ```
 
-The tag is `v1.5.0`; its internal Cargo version and `blaze version` text still
-say `1.3.0`. That stale label does not change the tagged source or the examples
-in this book.
+Expected output:
+
+```text
+Blaze Version 1.5.0
+```
 
 ## A first program
 

@@ -242,6 +242,16 @@ def verify(
         return True, output
 
 
+def _default_blaze(crate_root: Path) -> str:
+    for candidate in (
+        crate_root / "target" / "release" / "blaze",
+        crate_root / "target" / "debug" / "blaze",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("blaze") or "blaze"
+
+
 def main() -> int:
     script = Path(__file__).resolve()
     crate_root = script.parent.parent
@@ -254,7 +264,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--blaze",
-        default="/home/john/.cargo/bin/blaze",
+        default=_default_blaze(crate_root),
         help="path to the Blaze compiler binary",
     )
     parser.add_argument(

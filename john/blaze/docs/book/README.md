@@ -3,10 +3,9 @@
 A practical, source-grounded guide to Blaze, from a first program through
 native code, browser WebAssembly, and Raspberry Pi Pico firmware.
 
-> **Version note:** This book follows the repository tagged `v1.5.0`. The
-> internal Cargo version and `blaze version` output still say `1.3.0`; those
-> strings were not changed when the tag was created. Examples are checked with
-> the compiler built from this repository.
+> **Version note:** This book tracks Blaze `v1.5.0` (matching Cargo metadata and
+> `blaze version` output). Examples are verified directly against the compiler
+> built from this repository.
 
 Blaze uses braces for blocks, `nil`/`true`/`false` for built-in values, and
 `.bl` files for source. The safest way to learn is to save each complete

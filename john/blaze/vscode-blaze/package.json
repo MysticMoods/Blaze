@@ -3,7 +3,8 @@
   "displayName": "Blaze Language Support",
   "description": "Blaze IDE support: target-aware LSP, Codegen Inspector, Live WASM Preview, Pico UF2 flashing, and Serial Monitor",
   "publisher": "blaze-lang",
-  "version": "1.4.0",
+  "version": "1.5.0",
+  "repository": "https://github.com/MysticMoods/Blaze",
   "engines": {
     "vscode": "^1.74.0"
   },

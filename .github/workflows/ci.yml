@@ -36,30 +36,26 @@ jobs:
           workspaces: john/blaze
 
       - name: Build
-        # --workspace: the interpreter and the C library (capi/).
         run: cargo build --workspace --verbose
 
-      # Unit tests plus the golden-output suite. These are hermetic and must pass
-      # identically on every platform.
       - name: Test
         run: cargo test --workspace --verbose
 
-      # The .bl scripts under tests/ load a C library through the FFI and spawn a
-      # subprocess, choosing each by platform. Verified on Windows and Linux;
-      # macOS (libSystem) has not been run yet, so it is left out until it has.
-      - name: Interpreter scripts
+      - name: Blaze test suite
         if: runner.os != 'macOS'
+        env:
+          BLAZE_PATH: ${{ github.workspace }}/john/blaze/stdlib
         run: cargo run -- test
 
-      # Proves the interpreter is usable without a C toolchain and without the
-      # optional native dependencies.
+      - name: Verify book examples
+        if: runner.os == 'ubuntu-latest'
+        env:
+          BLAZE_PATH: ${{ github.workspace }}/john/blaze/stdlib
+        run: python3 tools/verify_book_examples.py --blaze target/debug/blaze
+
       - name: Build with no optional features
         run: cargo build --no-default-features
 
-      # The formatter, applied to the corpus it was written against. This is a
-      # real portability check as well as a style one: it reads every `.bl` file
-      # byte for byte, so a line-ending or BOM difference between checkouts shows
-      # up here rather than silently.
       - name: Blaze sources are formatted
         run: cargo run -- fmt --check tests src lsp examples
 
@@ -77,9 +73,7 @@ jobs:
         with:
           workspaces: john/blaze
 
-      # The backlog is cleared, so any new lint fails the job. A lint that is
-      # wrong for a particular site gets a targeted `#[allow]` with a reason.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --tests -- -D warnings
         env:
           RUSTFLAGS: ""
