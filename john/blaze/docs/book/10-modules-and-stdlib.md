@@ -179,8 +179,8 @@ file. We will make a small greeting app with two files:
 
 ```text
 greeting_app/
-├── helpers.bl
-└── main.bl
+|-- helpers.bl
+`-- main.bl
 ```
 
 From a terminal, create the folder and move into it:

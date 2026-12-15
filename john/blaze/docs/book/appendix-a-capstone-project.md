@@ -12,9 +12,9 @@ Create this directory layout:
 
 ```text
 sales_cli/
-└── src/
-    ├── main.bl
-    └── records.bl
+`-- src/
+    |-- main.bl
+    `-- records.bl
 ```
 
 ### Step 1: write the reusable module

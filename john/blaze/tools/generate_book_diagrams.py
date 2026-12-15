@@ -66,7 +66,7 @@ def pipeline() -> str:
     s += card(42, 104, 190, 96, ".bl source", ["Your instructions"], AMBER)
     s += card(280, 104, 230, 96, "Front end", ["Lexer → parser", "→ type checker"], CYAN)
     s += arrow(232, 152, 280, 152)
-    s += card(570, 84, 220, 100, "Bytecode VM", ["Run with `blaze run`"], GREEN)
+    s += card(570, 84, 220, 100, "Bytecode VM", ["Run with blaze run"], GREEN)
     s += card(570, 206, 220, 100, "Native AOT", ["Build a native program"], AMBER)
     s += card(570, 328, 220, 100, "WebAssembly", ["Run in a browser"], CYAN)
     s += card(570, 450, 220, 100, "RP2040", ["Build Pico firmware"], GREEN)
@@ -112,10 +112,10 @@ def decisions() -> str:
     s += label(706, 137, "no", 15, AMBER)
     s += '<path d="M830 228 L912 286 L830 344 L748 286 Z" fill="#172554" stroke="#fbbf24" stroke-width="2"/>'
     s += label(775, 280, "waiting?", 17, INK, 700)
-    s += card(680, 392, 150, 72, "elif true", ["Wait"], CYAN)
-    s += card(860, 392, 150, 72, "else", ["Fallback"], AMBER)
-    s += arrow(830, 344, 755, 392, CYAN)
-    s += arrow(830, 344, 935, 392, AMBER)
+    s += card(680, 412, 150, 72, "elif true", ["Wait"], CYAN)
+    s += card(860, 412, 150, 72, "else", ["Fallback"], AMBER)
+    s += '<path d="M830 344 L755 412" fill="none" stroke="#22d3ee" stroke-width="3" marker-end="url(#arrow)"/>'
+    s += '<path d="M830 344 L935 412" fill="none" stroke="#fbbf24" stroke-width="3" marker-end="url(#arrow)"/>'
     return s + "</svg>"
 
 
@@ -126,10 +126,10 @@ def loops() -> str:
     s += card(60, 286, 340, 90, "for item in range(...)", ["Take the next value"], AMBER)
     s += card(700, 196, 260, 100, "Loop body", ["Do one small job"], GREEN)
     s += arrow(400, 155, 700, 220, CYAN)
-    s += arrow(960, 220, 540, 155, CYAN)
+    s += '<path d="M960 220 H1000 V84 H230 V110" fill="none" stroke="#22d3ee" stroke-width="3" marker-end="url(#arrow)"/>'
     s += arrow(400, 330, 700, 270, AMBER)
-    s += arrow(960, 270, 540, 330, AMBER)
-    s += label(480, 426, "Stop when the condition is false or the values run out.", 17, MUTED)
+    s += '<path d="M960 270 H1000 V402 H230 V376" fill="none" stroke="#fbbf24" stroke-width="3" marker-end="url(#arrow)"/>'
+    s += label(480, 444, "Stop when the condition is false or the values run out.", 17, MUTED)
     return s + "</svg>"
 
 
@@ -175,7 +175,7 @@ def channels() -> str:
     s += card(810, 154, 250, 118, "Consumer task", ["await chan_recv", "process message"], GREEN)
     s += arrow(310, 214, 434, 214, AMBER)
     s += arrow(684, 214, 810, 214, GREEN)
-    s += label(60, 350, "Ready tasks run until they wait; the event loop resumes tasks when data is ready.", 17, MUTED)
+    s += label(60, 452, "Ready tasks run until they wait; the event loop resumes tasks when data is ready.", 17, MUTED)
     s += '<path d="M930 302 C930 390 176 390 176 302" fill="none" stroke="#64748b" stroke-width="2" stroke-dasharray="8 8" marker-end="url(#arrow)"/>'
     s += label(462, 420, "event loop", 16, CYAN, 700)
     return s + "</svg>"

@@ -99,6 +99,7 @@ def title_for(path: Path) -> str:
 
 
 def render_fences(source: str) -> str:
+    source = source.replace(r"\$", "$")
     fence = re.compile(r"(?m)^```([^\n]*)\n(.*?)^```[ \t]*$", re.DOTALL)
     formatter = HtmlFormatter(nowrap=True)
 
