@@ -1,4 +1,4 @@
-# Blaze Language Cheatsheet (v1.3.0 LLM Reference)
+# Blaze Language Cheatsheet (v1.5.0 LLM Reference)
 
 Blaze uses `{ ... }` blocks (never Python indentation), `#` comments, dynamic VM execution (`blaze run`), Native AOT compilation via C11/C23 (`blaze build --target native`), WASM32 (`--target wasm32`), and bare-metal RP2040 (`--target rp2040`).
 

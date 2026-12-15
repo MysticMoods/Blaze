@@ -12,7 +12,7 @@ members = ["capi"]
 
 # The one version number, which the C library shares.
 [workspace.package]
-version = "1.3.0"
+version = "1.5.0"
 
 [features]
 # Both are on by default, so a plain `cargo build` is unchanged. They exist so the

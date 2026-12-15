@@ -801,6 +801,29 @@ compared before anything is timed:
 the current round of work.) Run them with `python3 bench/run.py` after
 `cargo build --release`.
 
+### Benchmarks (`v1.5.0`)
+
+Measured as median wall-clock time and Peak RSS (`/usr/bin/time -v`) over **5 runs** (after 1 warm-up) using [`blaze/bench/v150_suite.py`](blaze/bench/v150_suite.py):
+
+- **Machine:** 13th Gen Intel Core i5-13420H (12 logical CPUs), 14 GiB RAM
+- **OS:** Ubuntu 26.04.1 LTS (`Linux 7.0.0-48-generic x86_64`)
+- **Toolchains:** `blaze 1.5.0`, `gcc 15.2.0 (-O3)`, `rustc 1.98.1 (-O)`, `python3 3.14.4`
+
+| Workload | Blaze Native (`# @strict` / `--target native`) | Blaze VM (`blaze run`) | C (`gcc -O3`) | Rust (`rustc -O`) | Python 3.14 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`fib(35)`** (time / RSS) | **13.03 ms** / 2.06 MB | 1,198.08 ms / 9.04 MB | 13.57 ms / 1.64 MB | 25.62 ms / 1.98 MB | 600.62 ms / 11.81 MB |
+| **Sieve 1M** (time / RSS) | **4.56 ms** / 2.67 MB | 267.09 ms / 39.68 MB | 3.87 ms / 2.39 MB | 4.48 ms / 3.01 MB | 25.04 ms / 13.14 MB |
+| **10k CSV + SHA-256** (`csv` + `hash`) | 874.30 ms / 6.70 MB | 9,608.54 ms / 15.33 MB | 5.84 ms / 1.91 MB | 12.38 ms / 5.57 MB | 32.42 ms / 20.67 MB |
+
+**Native `aio` Async HTTP Throughput (2,000 loopback requests @ concurrency 32):**
+
+| Server | Median Throughput | Peak RSS |
+| --- | ---: | ---: |
+| **Blaze Native AOT `aio`** (`--target native`) | **15,858.2 req/s** | **2.52 MB** |
+| **Python 3.14 `asyncio`** | 13,786.2 req/s | 20.83 MB |
+
+*Notes:* Blaze's `# @strict` Native AOT emitter lowers `fib(35)` and `sieve(1M)` to unboxed C (`13.03 ms` vs C's `13.57 ms`, and `4.56 ms` vs Rust's `4.48 ms`), while `csv` and `hash` run pure-Blaze Core 10 code (`11.0×` faster in Native AOT than the VM; Python's `csv`/`hashlib` delegate to C extensions).
+
 ## Known limitations
 
 Blaze is early and these are real. They are being worked on in roughly this order:
