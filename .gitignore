@@ -11,15 +11,18 @@ installer/blaze.ico
 installer/installer.sed
 Blaze_Installer.exe
 
-# Generated compiler & target artifacts
+# Generated compiler, docs & target artifacts
 *.c
 !capi/tests/api.c
 !tools/icount.c
+!**/c_shims.c
 *.s
 *.asm
 *.uf2
 *.wasm
 *.wasm.js
+*.vsix
+*.pdf
 *.db
 *.sqlite
 *.log
@@ -40,15 +43,24 @@ tests/tools/*
 !tests/tools/*.py
 !tests/tools/README.md
 
-# Local environments, caches, and QLoRA/training artifacts
-data/qlora/
+# Local environments, caches, plans, datasets & QLoRA/training artifacts
+data/
+docs/plans/
 .venv*/
 .cache*/
 models/qlora/
 tools/qlora_pipeline/.llama.cpp/
-vscode-blaze/*.vsix
 __pycache__/
 *.pyc
+
+# Local-only historical audit snapshots & internal notes
+audit_tests/
+AUDIT_RESULTS.md
+BLAZE_LANGUAGE_AUDIT.md
+BLAZE_RESOURCE_SAFETY_REPORT.md
+CLAUDE.md
+IMPLEMENTATION_PLAN.md
+ROADMAP.md
 
 # Editor / OS noise
 .vscode/

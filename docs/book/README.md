@@ -5,7 +5,10 @@ native code, browser WebAssembly, and Raspberry Pi Pico firmware.
 
 > **Version note:** This book tracks Blaze `v1.5.0` (matching Cargo metadata and
 > `blaze version` output). Examples are verified directly against the compiler
-> built from this repository.
+> built from this repository. Download the print-ready
+> `Blaze-v1.5.0-Textbook.pdf` edition from
+> [GitHub Releases (`v1.5.0`)](https://github.com/MysticMoods/Blaze/releases/tag/v1.5.0)
+> or build it locally with `python3 tools/build_book_pdf.py`.
 
 Blaze uses braces for blocks, `nil`/`true`/`false` for built-in values, and
 `.bl` files for source. The safest way to learn is to save each complete

@@ -98,7 +98,8 @@ Run end-to-end verification: `python3 apps/control_deck/test_e2e.py`.
 
 ## Documentation, Textbook & IDE Support
 
-- **The Blaze Book (`v1.5.0`)**: 18 chapters + 2 appendices + 9 SVG diagrams — [docs/book/README.md](docs/book/README.md) & [Blaze-v1.5.0-Textbook.pdf](docs/book/Blaze-v1.5.0-Textbook.pdf)
+- **The Blaze Book (`v1.5.0`)**: 18 chapters + 2 appendices + 9 SVG diagrams — [docs/book/README.md](docs/book/README.md) (download `Blaze-v1.5.0-Textbook.pdf` on [GitHub Releases (`v1.5.0`)](https://github.com/MysticMoods/Blaze/releases/tag/v1.5.0) or build locally with `tools/build_book_pdf.py`)
 - **LLM Grammar Cheatsheet**: [docs/BLAZE_CHEATSHEET.md](docs/BLAZE_CHEATSHEET.md)
-- **VS Code & Antigravity Extension**: [vscode-blaze/README.md](vscode-blaze/README.md) (`blaze lsp` target switcher, Codegen Inspector, BOOTSEL Pico flasher, Serial Monitor)
+- **VS Code & Antigravity Extension**: [vscode-blaze/README.md](vscode-blaze/README.md) (`blaze lsp` target switcher, Codegen Inspector, BOOTSEL Pico flasher, Serial Monitor — prebuilt `blaze-lang-1.5.0.vsix` on [GitHub Releases (`v1.5.0`)](https://github.com/MysticMoods/Blaze/releases/tag/v1.5.0))
+- **Prebuilt Binaries & RP2040 Firmware**: Linux `x86_64` tarball and Control Deck `pico_node.uf2` on [GitHub Releases (`v1.5.0`)](https://github.com/MysticMoods/Blaze/releases/tag/v1.5.0)
 - **Contributing & Release History**: [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) · [LICENSE](LICENSE)

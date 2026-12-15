@@ -21,3 +21,10 @@
 # Binary assets must never be line-ending converted.
 *.ico binary
 *.exe binary
+
+# GitHub Linguist stats: highlight Blaze compiler, stdlib, and apps
+docs/**         linguist-documentation
+tests/**        linguist-vendored
+tools/**        linguist-vendored
+bench/**        linguist-vendored
+vscode-blaze/** linguist-vendored
