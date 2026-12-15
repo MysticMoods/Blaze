@@ -1,41 +1,123 @@
 # Core 10 stdlib: path — POSIX path manipulation in pure Blaze
 
-# Join two path components, avoiding duplicate '/' and respecting absolute rhs.
 def join(a: str, b: str) -> str {
-    throw "not implemented: path.join"
+    if len(b) == 0 {
+        return a
+    }
+    if b.startswith("/") or len(a) == 0 {
+        return b
+    }
+    if a.endswith("/") {
+        return a + b
+    }
+    return a + "/" + b
 }
 
-# Join a list of path components.
 def join_all(parts: list[str]) -> str {
-    throw "not implemented: path.join_all"
+    if len(parts) == 0 {
+        return ""
+    }
+    acc = parts[0]
+    i = 1
+    while i < len(parts) {
+        acc = join(acc, parts[i])
+        i += 1
+    }
+    return acc
 }
 
-# Return parent directory path (empty or "." / "/" per POSIX rules).
+def _last_slash(p: str) -> int {
+    i = len(p) - 1
+    while i >= 0 {
+        if p[i:i + 1] == "/" {
+            return i
+        }
+        i -= 1
+    }
+    return -1
+}
+
 def dirname(p: str) -> str {
-    throw "not implemented: path.dirname"
+    if len(p) == 0 {
+        return "."
+    }
+    end = len(p)
+    while end > 1 and p[end - 1:end] == "/" {
+        end -= 1
+    }
+    trimmed = p[:end]
+    idx = _last_slash(trimmed)
+    if idx < 0 {
+        return "."
+    }
+    if idx == 0 {
+        return "/"
+    }
+    return trimmed[:idx]
 }
 
-# Return final path component (empty string for trailing slash or empty input).
 def basename(p: str) -> str {
-    throw "not implemented: path.basename"
+    if len(p) == 0 {
+        return ""
+    }
+    idx = _last_slash(p)
+    if idx < 0 {
+        return p
+    }
+    return p[idx + 1:]
 }
 
-# Return file extension including leading dot (e.g. ".bl"), or "" if none.
 def ext(p: str) -> str {
-    throw "not implemented: path.ext"
+    b = basename(p)
+    i = len(b) - 1
+    while i > 0 {
+        if b[i:i + 1] == "." {
+            return b[i:]
+        }
+        i -= 1
+    }
+    return ""
 }
 
-# Return basename without its trailing extension.
 def stem(p: str) -> str {
-    throw "not implemented: path.stem"
+    b = basename(p)
+    e = ext(p)
+    if len(e) == 0 {
+        return b
+    }
+    return b[:len(b) - len(e)]
 }
 
-# Collapse redundant slashes, ".", and ".." segments lexically.
 def normalize(p: str) -> str {
-    throw "not implemented: path.normalize"
+    if len(p) == 0 {
+        return "."
+    }
+    abs_path = p.startswith("/")
+    parts = p.split("/")
+    stack: list[str] = []
+    for seg in parts {
+        if seg == "" or seg == "." {
+            continue
+        } elif seg == ".." {
+            if len(stack) > 0 and stack[len(stack) - 1] != ".." {
+                stack.pop()
+            } elif not abs_path {
+                stack.append("..")
+            }
+        } else {
+            stack.append(seg)
+        }
+    }
+    joined = "/".join(stack)
+    if abs_path {
+        return "/" + joined
+    }
+    if len(joined) == 0 {
+        return "."
+    }
+    return joined
 }
 
-# Return true if `p` starts with '/'.
 def is_abs(p: str) -> bool {
-    throw "not implemented: path.is_abs"
+    return p.startswith("/")
 }

@@ -1,30 +1,146 @@
 # Core 10 stdlib (C FFI): regex — POSIX <regex.h> ERE wrapper for --target native
 
 c_import("regex.h")
+c_import("stdio.h")
 c_import("stdlib.h")
 
-extern def malloc(sz: usize) -> *mut u8
+extern def calloc(nmemb: usize, sz: usize) -> *mut u8
 extern def free(p: *mut u8) -> nil
+extern def fmemopen(buf: *mut u8, size: usize, mode: str) -> *mut u8
+extern def fgetc(stream: *mut u8) -> int
+extern def fclose(stream: *mut u8) -> int
 extern def regcomp(preg: *mut u8, pattern: str, cflags: i32) -> i32
 extern def regexec(preg: *u8, text: str, nmatch: usize, pmatch: *mut u8, eflags: i32) -> i32
 extern def regfree(preg: *mut u8) -> nil
 
-# Return true if POSIX ERE `pattern` matches anywhere in `text`; throws on invalid pattern.
+def _read_i32_le(ptr: *mut u8, offset: int, total_size: int) -> int {
+    fp = fmemopen(ptr, total_size as usize, "rb")
+    i = 0
+    while i < offset {
+        fgetc(fp)
+        i += 1
+    }
+    b0 = fgetc(fp)
+    b1 = fgetc(fp)
+    b2 = fgetc(fp)
+    b3 = fgetc(fp)
+    fclose(fp)
+    v = (b0 & 0xFF) | ((b1 & 0xFF) << 8) | ((b2 & 0xFF) << 16) | ((b3 & 0xFF) << 24)
+    if (v & 0x80000000) != 0 {
+        return v - 0x100000000
+    }
+    return v
+}
+
 def is_match(pattern: str, text: str) -> bool {
-    throw "not implemented: regex.is_match"
+    # Linux x86_64: sizeof(regex_t) == 64, REG_EXTENDED == 1
+    preg = calloc(1 as usize, 64 as usize)
+    rc = regcomp(preg, pattern, 1 as i32)
+    if rc != 0 {
+        free(preg)
+        throw f"RegexError: invalid pattern '{pattern}' (code {rc})"
+    }
+    m = regexec(preg as *u8, text, 0 as usize, 0 as *mut u8, 0 as i32)
+    regfree(preg)
+    free(preg)
+    return m == 0
 }
 
-# Return first substring matched by POSIX ERE `pattern`, or "" if no match; throws on invalid pattern.
 def find_first(pattern: str, text: str) -> str {
-    throw "not implemented: regex.find_first"
+    preg = calloc(1 as usize, 64 as usize)
+    rc = regcomp(preg, pattern, 1 as i32)
+    if rc != 0 {
+        free(preg)
+        throw f"RegexError: invalid pattern '{pattern}' (code {rc})"
+    }
+    # sizeof(regmatch_t) == 8 (rm_so @ 0, rm_eo @ 4)
+    pmatch = calloc(1 as usize, 8 as usize)
+    m = regexec(preg as *u8, text, 1 as usize, pmatch, 0 as i32)
+    out = ""
+    if m == 0 {
+        so = _read_i32_le(pmatch, 0, 8)
+        eo = _read_i32_le(pmatch, 4, 8)
+        if so >= 0 and eo >= so {
+            out = text[so:eo]
+        }
+    }
+    free(pmatch)
+    regfree(preg)
+    free(preg)
+    return out
 }
 
-# Find all non-overlapping matches of POSIX ERE `pattern` in `text`.
 def find_all(pattern: str, text: str) -> list[str] {
-    throw "not implemented: regex.find_all"
+    preg = calloc(1 as usize, 64 as usize)
+    rc = regcomp(preg, pattern, 1 as i32)
+    if rc != 0 {
+        free(preg)
+        throw f"RegexError: invalid pattern '{pattern}' (code {rc})"
+    }
+    pmatch = calloc(1 as usize, 8 as usize)
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos <= n {
+        sub = text[pos:]
+        m = regexec(preg as *u8, sub, 1 as usize, pmatch, 0 as i32)
+        if m != 0 {
+            break
+        }
+        so = _read_i32_le(pmatch, 0, 8)
+        eo = _read_i32_le(pmatch, 4, 8)
+        if so < 0 or eo < so {
+            break
+        }
+        out.append(sub[so:eo])
+        if eo == so {
+            pos += eo + 1
+        } else {
+            pos += eo
+        }
+    }
+    free(pmatch)
+    regfree(preg)
+    free(preg)
+    return out
 }
 
-# Replace all non-overlapping matches of POSIX ERE `pattern` with `replacement`.
 def replace_all(pattern: str, text: str, replacement: str) -> str {
-    throw "not implemented: regex.replace_all"
+    preg = calloc(1 as usize, 64 as usize)
+    rc = regcomp(preg, pattern, 1 as i32)
+    if rc != 0 {
+        free(preg)
+        throw f"RegexError: invalid pattern '{pattern}' (code {rc})"
+    }
+    pmatch = calloc(1 as usize, 8 as usize)
+    out = ""
+    pos = 0
+    n = len(text)
+    while pos <= n {
+        sub = text[pos:]
+        m = regexec(preg as *u8, sub, 1 as usize, pmatch, 0 as i32)
+        if m != 0 {
+            out = out + sub
+            break
+        }
+        so = _read_i32_le(pmatch, 0, 8)
+        eo = _read_i32_le(pmatch, 4, 8)
+        if so < 0 or eo < so {
+            out = out + sub
+            break
+        }
+        out = out + sub[:so] + replacement
+        if eo == so {
+            if pos + eo < n {
+                out = out + sub[eo:eo + 1]
+            }
+            pos += eo + 1
+        } else {
+            pos += eo
+        }
+    }
+    free(pmatch)
+    regfree(preg)
+    free(preg)
+    return out
 }

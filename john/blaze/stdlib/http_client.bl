@@ -1,30 +1,204 @@
 # Core 10 stdlib (C FFI): http_client — minimal POSIX socket HTTP/1.1 client for --target native
-# Uses <sys/socket.h>, <netdb.h>, and <unistd.h> (system lacks curl/curl.h headers).
 
+c_import("stdio.h")
+c_import("stdlib.h")
+c_import("string.h")
 c_import("sys/types.h")
 c_import("sys/socket.h")
 c_import("netdb.h")
 c_import("unistd.h")
 
+extern def calloc(nmemb: usize, sz: usize) -> *mut u8
+extern def malloc(sz: usize) -> *mut u8
+extern def free(p: *mut u8) -> nil
 extern def close(fd: i32) -> i32
-extern def write(fd: i32, buf: str, count: usize) -> isize
+extern def dup(fd: i32) -> i32
+extern def socket(domain: i32, socktype: i32, protocol: i32) -> i32
+extern def connect(sockfd: i32, addr: *u8, addrlen: u32) -> i32
+extern def getaddrinfo(node: str, service: str, hints: *u8, res: *mut u8) -> i32
+extern def freeaddrinfo(res: *mut u8) -> nil
+extern def fdopen(fd: i32, mode: str) -> *mut u8
+extern def fmemopen(buf: *mut u8, size: usize, mode: str) -> *mut u8
+extern def fgetc(stream: *mut u8) -> int
+extern def fputc(ch: int, stream: *mut u8) -> int
+extern def fputs(s: str, stream: *mut u8) -> int
+extern def fflush(stream: *mut u8) -> int
+extern def fclose(stream: *mut u8) -> int
+extern def strstr(haystack: *mut u8, needle: str) -> str
 
-# Parse "http://host[:port][/path]" into {"host": str, "port": str, "path": str}; throws on invalid URL.
+def _write_u32_le(ptr: *mut u8, offset: int, val: int, total_size: int) -> nil {
+    fp = fmemopen(ptr, total_size as usize, "r+b")
+    i = 0
+    while i < offset {
+        fgetc(fp)
+        i += 1
+    }
+    fputc(val & 0xFF, fp)
+    fputc((val >> 8) & 0xFF, fp)
+    fputc((val >> 16) & 0xFF, fp)
+    fputc((val >> 24) & 0xFF, fp)
+    fclose(fp)
+}
+
+def _read_u32_le(ptr: *mut u8, offset: int, total_size: int) -> int {
+    fp = fmemopen(ptr, total_size as usize, "rb")
+    i = 0
+    while i < offset {
+        fgetc(fp)
+        i += 1
+    }
+    b0 = fgetc(fp)
+    b1 = fgetc(fp)
+    b2 = fgetc(fp)
+    b3 = fgetc(fp)
+    fclose(fp)
+    return (b0 & 0xFF) | ((b1 & 0xFF) << 8) | ((b2 & 0xFF) << 16) | ((b3 & 0xFF) << 24)
+}
+
+def _read_u64_le(ptr: *mut u8, offset: int, total_size: int) -> int {
+    lo = _read_u32_le(ptr, offset, total_size)
+    hi = _read_u32_le(ptr, offset + 4, total_size)
+    return lo | (hi << 32)
+}
+
 def parse_url(url: str) -> dict[str, str] {
-    throw "not implemented: http_client.parse_url"
+    if not url.startswith("http://") {
+        throw f"HTTPError: only http:// URLs are supported (got '{url}')"
+    }
+    rest = url[7:]
+    slash = rest.find("/")
+    authority = rest if slash < 0 else rest[:slash]
+    req_path = "/" if slash < 0 else rest[slash:]
+    if len(authority) == 0 {
+        throw f"HTTPError: missing host in URL '{url}'"
+    }
+    colon = authority.find(":")
+    host = authority if colon < 0 else authority[:colon]
+    port = "80" if colon < 0 else authority[colon + 1:]
+    if len(host) == 0 or len(port) == 0 {
+        throw f"HTTPError: malformed authority '{authority}'"
+    }
+    return {"host": host, "port": port, "path": req_path}
 }
 
-# Perform HTTP/1.1 request; returns {"status": str, "headers": str, "body": str} or throws on network/URL error.
+def _read_stream_all(rfp: *mut u8) -> str {
+    cap = 4096
+    buf = malloc(cap as usize)
+    wfp = fmemopen(buf, cap as usize, "wb")
+    n = 0
+    while true {
+        ch = fgetc(rfp)
+        if ch < 0 {
+            break
+        }
+        if n + 1 >= cap {
+            fclose(wfp)
+            new_cap = cap * 2
+            nbuf = calloc(1 as usize, new_cap as usize)
+            # Copy old bytes into new buffer via fmemopen
+            old_r = fmemopen(buf, n as usize, "rb")
+            new_w = fmemopen(nbuf, new_cap as usize, "wb")
+            k = 0
+            while k < n {
+                fputc(fgetc(old_r), new_w)
+                k += 1
+            }
+            fclose(old_r)
+            free(buf)
+            buf = nbuf
+            cap = new_cap
+            wfp = new_w
+        }
+        fputc(ch, wfp)
+        n += 1
+    }
+    fputc(0, wfp)
+    fclose(wfp)
+    text = strstr(buf, "")
+    free(buf)
+    return text
+}
+
 def request(method: str, url: str, headers: dict[str, str], body: str) -> dict[str, str] {
-    throw "not implemented: http_client.request"
+    u = parse_url(url)
+    host = u["host"]
+    port = u["port"]
+    req_path = u["path"]
+
+    # Linux x86_64: sizeof(struct addrinfo) == 48, ai_family @ 4, ai_socktype @ 8, ai_addrlen @ 16, ai_addr @ 24
+    hints = calloc(1 as usize, 48 as usize)
+    _write_u32_le(hints, 4, 2, 48)
+    _write_u32_le(hints, 8, 1, 48)
+    res_slot = calloc(1 as usize, 8 as usize)
+
+    rc = getaddrinfo(host, port, hints as *u8, res_slot)
+    free(hints)
+    if rc != 0 {
+        free(res_slot)
+        throw f"HTTPError: getaddrinfo failed for {host}:{port} (code {rc})"
+    }
+
+    ai_ptr = _read_u64_le(res_slot, 0, 8)
+    free(res_slot)
+    if ai_ptr == 0 {
+        throw f"HTTPError: no addresses resolved for {host}:{port}"
+    }
+
+    family = _read_u32_le(ai_ptr as *mut u8, 4, 48)
+    socktype = _read_u32_le(ai_ptr as *mut u8, 8, 48)
+    addrlen = _read_u32_le(ai_ptr as *mut u8, 16, 48)
+    sa_ptr = _read_u64_le(ai_ptr as *mut u8, 24, 48)
+
+    fd = socket(family as i32, socktype as i32, 0 as i32)
+    if (fd as int) < 0 {
+        freeaddrinfo(ai_ptr as *mut u8)
+        throw "HTTPError: socket() failed"
+    }
+
+    crc = connect(fd, sa_ptr as *u8, addrlen as u32)
+    freeaddrinfo(ai_ptr as *mut u8)
+    if crc != 0 {
+        close(fd)
+        throw f"HTTPError: connect failed to {host}:{port}"
+    }
+
+    req_lines: list[str] = [
+        f"{method} {req_path} HTTP/1.1",
+        f"Host: {host}",
+        "Connection: close",
+    ]
+    for hk in headers.keys() {
+        req_lines.append(f"{hk}: {headers[hk]}")
+    }
+    if len(body) > 0 {
+        req_lines.append("Content-Length: " + str(len(body)))
+    }
+    wire = "\r\n".join(req_lines) + "\r\n\r\n" + body
+
+    wfd = dup(fd)
+    wfp = fdopen(wfd, "wb")
+    fputs(wire, wfp)
+    fflush(wfp)
+    fclose(wfp)
+
+    rfp = fdopen(fd, "rb")
+    raw_resp = _read_stream_all(rfp)
+    fclose(rfp)
+
+    sep = raw_resp.find("\r\n\r\n")
+    hdr_block = raw_resp if sep < 0 else raw_resp[:sep]
+    resp_body = "" if sep < 0 else raw_resp[sep + 4:]
+    first_line = hdr_block.split("\r\n")[0]
+    status_parts = first_line.split(" ")
+    status = status_parts[1] if len(status_parts) >= 2 else ""
+
+    return {"status": status, "headers": hdr_block, "body": resp_body}
 }
 
-# Convenience HTTP GET returning {"status": str, "headers": str, "body": str}.
 def get(url: str) -> dict[str, str] {
-    throw "not implemented: http_client.get"
+    return request("GET", url, {}, "")
 }
 
-# Convenience HTTP POST returning {"status": str, "headers": str, "body": str}.
 def post(url: str, body: str, content_type: str) -> dict[str, str] {
-    throw "not implemented: http_client.post"
+    return request("POST", url, {"Content-Type": content_type}, body)
 }

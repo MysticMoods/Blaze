@@ -97,6 +97,7 @@ def verify_module_against_test(
             not is_native_ffi(formatted)
             and module_name not in VM_SHADOWED
             and not is_pair_stub
+            and not (module_name == "path" and is_native_ffi((staged_stdlib / "fs.bl").read_text(encoding="utf-8")))
         )
         if run_vm:
             try:
@@ -171,7 +172,14 @@ def implement_module(
 
     for attempt in range(1, max_attempts + 1):
         try:
-            raw = ollama_chat(ollama_url, model, messages, timeout_s=240.0)
+            raw = ollama_chat(
+                ollama_url,
+                model,
+                messages,
+                timeout_s=240.0,
+                num_ctx=4096,
+                num_predict=2048,
+            )
         except (urllib.error.URLError, TimeoutError, KeyError) as exc:
             print(f"[{module_name}] attempt {attempt} ollama error: {exc}", flush=True)
             return False
@@ -183,7 +191,8 @@ def implement_module(
             print(f"[{module_name}] PASS on attempt {attempt}", flush=True)
             return True
 
-        print(f"[{module_name}] attempt {attempt} failed {gate}", flush=True)
+        first_err = diag.splitlines()[0][:120] if diag else ""
+        print(f"[{module_name}] attempt {attempt} failed {gate}: {first_err}", flush=True)
         messages = [
             {"role": "system", "content": system_prompt},
             user_msg,

@@ -47,6 +47,8 @@ def ollama_chat(
     model: str,
     messages: List[Dict[str, str]],
     timeout_s: float = 240.0,
+    num_ctx: int = 4096,
+    num_predict: int = 480,
 ) -> str:
     payload = json.dumps(
         {
@@ -54,7 +56,7 @@ def ollama_chat(
             "messages": messages,
             "stream": False,
             "keep_alive": "15m",
-            "options": {"temperature": 0.3, "num_ctx": 4096, "num_predict": 480},
+            "options": {"temperature": 0.3, "num_ctx": num_ctx, "num_predict": num_predict},
         }
     ).encode("utf-8")
     req = urllib.request.Request(

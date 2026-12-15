@@ -7,24 +7,37 @@ typedef struct BlazeExcFrame {
     jmp_buf env;
     struct BlazeExcFrame* prev;
     int tmp_mark;
+    int is_cleanup;
+    Value** cleanup_vars;
+    int n_cleanup_vars;
 } BlazeExcFrame;
 
 static BlazeExcFrame* blaze_exc_top = NULL;
 static Value blaze_exc_value = { VAL_NIL, { 0 } };
 
 void blaze_throw(Value err) {
-    if (blaze_exc_top) {
-        blaze_release(blaze_exc_value);
-        blaze_exc_value = blaze_retain(err);
+    Value prev_exc = blaze_exc_value;
+    blaze_exc_value = err;
+    blaze_release(prev_exc);
+    while (blaze_exc_top) {
         BlazeExcFrame* f = blaze_exc_top;
         blaze_exc_top = f->prev;
+        if (f->is_cleanup) {
+            for (int i = 0; i < f->n_cleanup_vars; i++) {
+                blaze_release(*(f->cleanup_vars[i]));
+                *(f->cleanup_vars[i]) = val_nil();
+            }
+            continue;
+        }
         blaze_tmp_drain(f->tmp_mark);
         longjmp(f->env, 1);
     }
-    Value msg = val_str_from(err);
+    Value msg = val_str_from(blaze_exc_value);
     fflush(stdout);
     fprintf(stderr, "Uncaught exception: %s\n", msg.type == VAL_STR ? msg.str_ptr->data : "<error>");
     blaze_release(msg);
+    blaze_release(blaze_exc_value);
+    blaze_exc_value = val_nil();
     blaze_tmp_drain(0);
     exit(1);
 }

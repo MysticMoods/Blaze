@@ -3,51 +3,192 @@
 const PI: float = 3.141592653589793
 const TAU: float = 6.283185307179586
 const E: float = 2.718281828459045
+const _LN2: float = 0.6931471805599453
 
 def clamp(x: float, lo: float, hi: float) -> float {
-    throw "not implemented: math.clamp"
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
 }
 
 def lerp(a: float, b: float, t: float) -> float {
-    throw "not implemented: math.lerp"
+    return a + (b - a) * t
 }
 
 def sqrt(x: float) -> float {
-    throw "not implemented: math.sqrt"
+    if x < 0.0 {
+        throw "MathError: sqrt of negative number"
+    }
+    if x == 0.0 {
+        return 0.0
+    }
+    g = x if x >= 1.0 else 1.0
+    i = 0
+    while i < 32 {
+        g = 0.5 * (g + x / g)
+        i += 1
+    }
+    return g
 }
 
 def exp(x: float) -> float {
-    throw "not implemented: math.exp"
+    # Range reduction: x = k * ln(2) + r
+    k = int(x / _LN2)
+    r = x - float(k) * _LN2
+    term = 1.0
+    sum = 1.0
+    n = 1
+    while n <= 20 {
+        term = term * r / float(n)
+        sum = sum + term
+        n += 1
+    }
+    if k > 0 {
+        i = 0
+        while i < k {
+            sum = sum * 2.0
+            i += 1
+        }
+    } elif k < 0 {
+        i = 0
+        while i < (0 - k) {
+            sum = sum * 0.5
+            i += 1
+        }
+    }
+    return sum
 }
 
 def ln(x: float) -> float {
-    throw "not implemented: math.ln"
+    if x <= 0.0 {
+        throw "MathError: ln domain error (x <= 0)"
+    }
+    k = 0
+    v = x
+    while v >= 2.0 {
+        v = v * 0.5
+        k += 1
+    }
+    while v < 0.5 {
+        v = v * 2.0
+        k -= 1
+    }
+    # atanh series: ln(v) = 2 * (y + y^3/3 + y^5/5 + ...) where y = (v-1)/(v+1)
+    y = (v - 1.0) / (v + 1.0)
+    y2 = y * y
+    term = y
+    sum = y
+    denom = 3.0
+    i = 0
+    while i < 20 {
+        term = term * y2
+        sum = sum + term / denom
+        denom = denom + 2.0
+        i += 1
+    }
+    return 2.0 * sum + float(k) * _LN2
+}
+
+def _wrap_angle(x: float) -> float {
+    turns = int(x / TAU)
+    v = x - float(turns) * TAU
+    while v > PI {
+        v = v - TAU
+    }
+    while v < (0.0 - PI) {
+        v = v + TAU
+    }
+    return v
 }
 
 def sin(x: float) -> float {
-    throw "not implemented: math.sin"
+    r = _wrap_angle(x)
+    r2 = r * r
+    term = r
+    sum = r
+    k = 1
+    while k <= 12 {
+        denom = float((2 * k) * (2 * k + 1))
+        term = (0.0 - term) * r2 / denom
+        sum = sum + term
+        k += 1
+    }
+    return sum
 }
 
 def cos(x: float) -> float {
-    throw "not implemented: math.cos"
+    r = _wrap_angle(x)
+    r2 = r * r
+    term = 1.0
+    sum = 1.0
+    k = 1
+    while k <= 12 {
+        denom = float((2 * k - 1) * (2 * k))
+        term = (0.0 - term) * r2 / denom
+        sum = sum + term
+        k += 1
+    }
+    return sum
 }
 
-# Arithmetic mean; throws on empty list.
 def mean(xs: list[float]) -> float {
-    throw "not implemented: math.mean"
+    if len(xs) == 0 {
+        throw "MathError: mean of empty list"
+    }
+    total = 0.0
+    for x in xs {
+        total = total + x
+    }
+    return total / float(len(xs))
 }
 
-# Median (exact middle or average of two middles); throws on empty list.
 def median(xs: list[float]) -> float {
-    throw "not implemented: math.median"
+    n = len(xs)
+    if n == 0 {
+        throw "MathError: median of empty list"
+    }
+    cp: list[float] = []
+    for x in xs {
+        cp.append(x)
+    }
+    i = 1
+    while i < n {
+        cur = cp[i]
+        j = i - 1
+        while j >= 0 and cp[j] > cur {
+            cp[j + 1] = cp[j]
+            j -= 1
+        }
+        cp[j + 1] = cur
+        i += 1
+    }
+    mid = n // 2
+    if (n % 2) == 1 {
+        return cp[mid]
+    }
+    return 0.5 * (cp[mid - 1] + cp[mid])
 }
 
-# Population standard deviation over non-empty list; throws on empty list.
 def stddev(xs: list[float]) -> float {
-    throw "not implemented: math.stddev"
+    mu = mean(xs)
+    sq_sum = 0.0
+    for x in xs {
+        d = x - mu
+        sq_sum = sq_sum + d * d
+    }
+    return sqrt(sq_sum / float(len(xs)))
 }
 
-# Sum over typed # @strict float slice.
 def slice_sum(xs: slice[float], n: i64) -> f64 {
-    throw "not implemented: math.slice_sum"
+    acc = 0.0
+    i: i64 = 0
+    while i < n {
+        acc = acc + xs[i]
+        i = i + 1
+    }
+    return acc
 }

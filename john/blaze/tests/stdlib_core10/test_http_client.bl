@@ -1,7 +1,14 @@
-# Run with `--target native` (POSIX sockets HTTP/1.1 FFI client tested against local aio server)
+# Run with `--target native` (POSIX sockets HTTP/1.1 FFI client tested against local forked aio server)
 import aio
+import fs
 import http_client
 import testing
+
+c_import("unistd.h")
+c_import("sys/wait.h")
+extern def fork() -> i32
+extern def waitpid(pid: i32, status: *mut u8, options: i32) -> i32
+extern def _exit(status: i32) -> nil
 
 # URL parser unit tests
 u = http_client.parse_url("http://127.0.0.1:18080/hello?x=1")
@@ -22,10 +29,17 @@ try {
 }
 testing.assert_error_contains(err_url, "", "unsupported URL scheme throws")
 
-# Loopback HTTP/1.1 GET & POST test server
-async def serve_two(listener: int) -> nil {
+port_file = "/tmp/blaze_core10_http_port.txt"
+if fs.exists(port_file) {
+    fs.remove_file(port_file)
+}
+
+async def serve_two(pf: str) -> nil {
+    lst = aio.tcp_listen(0, "127.0.0.1")
+    addr = aio.local_address(lst)
+    fs.write_text(pf, addr.split(":")[1])
     for i in range(2) {
-        conn = await aio.tcp_accept(listener)
+        conn = await aio.tcp_accept(lst)
         req = (await aio.tcp_read(conn, 4096)).decode()
         resp = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong"
         if req.startswith("POST ") {
@@ -34,26 +48,45 @@ async def serve_two(listener: int) -> nil {
         await aio.tcp_write(conn, resp.encode())
         aio.tcp_close(conn)
     }
-}
-
-async def run_client_checks() -> nil {
-    lst = aio.tcp_listen(0, "127.0.0.1")
-    addr = aio.local_address(lst)
-    port = addr["port"]
-    srv = aio.spawn(serve_two(lst))
-    await aio.sleep(0.01)
-
-    r1 = http_client.get(f"http://127.0.0.1:{port}/ping")
-    testing.assert_eq_str(r1["status"], "200", "HTTP GET 200")
-    testing.assert_eq_str(r1["body"], "pong", "HTTP GET body")
-
-    r2 = http_client.post(f"http://127.0.0.1:{port}/items", "{\"k\":1}", "application/json")
-    testing.assert_eq_str(r2["status"], "201", "HTTP POST 201")
-    testing.assert_eq_str(r2["body"], "created", "HTTP POST body")
-
-    await srv
     aio.tcp_close(lst)
 }
 
-aio.run(run_client_checks())
+pid = fork()
+if (pid as int) == 0 {
+    aio.run(serve_two(port_file))
+    _exit(0 as i32)
+}
+
+async def _wait_tick() -> nil {
+    await aio.sleep(0.005)
+}
+
+# Wait for child to write listening port
+port = ""
+tries = 0
+while tries < 200 {
+    if fs.exists(port_file) {
+        port = fs.read_text(port_file).strip()
+        if len(port) > 0 {
+            break
+        }
+    }
+    aio.run(_wait_tick())
+    tries += 1
+}
+testing.assert_true(len(port) > 0, "loopback HTTP server published port")
+
+r1 = http_client.get(f"http://127.0.0.1:{port}/ping")
+testing.assert_eq_str(r1["status"], "200", "HTTP GET 200")
+testing.assert_eq_str(r1["body"], "pong", "HTTP GET body")
+
+r2 = http_client.post(f"http://127.0.0.1:{port}/items", "{\"k\":1}", "application/json")
+testing.assert_eq_str(r2["status"], "201", "HTTP POST 201")
+testing.assert_eq_str(r2["body"], "created", "HTTP POST body")
+
+waitpid(pid, 0 as *mut u8, 0 as i32)
+if fs.exists(port_file) {
+    fs.remove_file(port_file)
+}
+
 print("test_http_client PASS")

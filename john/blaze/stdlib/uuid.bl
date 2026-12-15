@@ -1,16 +1,71 @@
 # Core 10 stdlib: uuid — RFC 4122 UUID v4 generation & validation
 
-# Format two 64-bit words into a canonical RFC 4122 version 4 UUID string (sets version=4, variant=10xx).
+_rng_state = 0x243F6A8885A308D3
+
+def _hex_nib(n: int) -> str {
+    digits = "0123456789abcdef"
+    return digits[n:n + 1]
+}
+
+def _word_hex(val: int, nibbles: int) -> str {
+    out = ""
+    shift = (nibbles - 1) * 4
+    while shift >= 0 {
+        out = out + _hex_nib((val >> shift) & 0xF)
+        shift -= 4
+    }
+    return out
+}
+
 def v4_from_seed(hi: u64, lo: u64) -> str {
-    throw "not implemented: uuid.v4_from_seed"
+    hi_i = hi as int
+    lo_i = lo as int
+    time_low = (hi_i >> 32) & 0xFFFFFFFF
+    time_mid = (hi_i >> 16) & 0xFFFF
+    # Set version 4 (0x4xxx)
+    time_hi = (hi_i & 0x0FFF) | 0x4000
+    # Set RFC 4122 variant 10xx (0x8000..0xBFFF)
+    clk_seq = ((lo_i >> 48) & 0x3FFF) | 0x8000
+    node_hi = (lo_i >> 32) & 0xFFFF
+    node_lo = lo_i & 0xFFFFFFFF
+    return _word_hex(time_low, 8) + "-" + _word_hex(time_mid, 4) + "-" + _word_hex(time_hi, 4) + "-" + _word_hex(clk_seq, 4) + "-" + _word_hex(node_hi, 4) + _word_hex(node_lo, 8)
 }
 
-# Generate an RFC 4122 v4 UUID string (lowercase 8-4-4-4-12 hex).
+def _next_lcg31(x: int) -> int {
+    return ((x * 1103515245) + 12345) & 0x7FFFFFFF
+}
+
 def v4() -> str {
-    throw "not implemented: uuid.v4"
+    global _rng_state
+    a = _next_lcg31(_rng_state)
+    b = _next_lcg31(a)
+    c = _next_lcg31(b)
+    d = _next_lcg31(c)
+    _rng_state = d
+    hi = ((a & 0x7FFFFFFF) << 32) | (b & 0xFFFFFFFF)
+    lo = ((c & 0x7FFFFFFF) << 32) | (d & 0xFFFFFFFF)
+    return v4_from_seed(hi as u64, lo as u64)
 }
 
-# Return true if `s` is a well-formed 36-char UUID string (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
+def _is_hex(ch: str) -> bool {
+    return ("0" <= ch and ch <= "9") or ("a" <= ch and ch <= "f") or ("A" <= ch and ch <= "F")
+}
+
 def is_valid(s: str) -> bool {
-    throw "not implemented: uuid.is_valid"
+    if len(s) != 36 {
+        return false
+    }
+    i = 0
+    while i < 36 {
+        ch = s[i:i + 1]
+        if i == 8 or i == 13 or i == 18 or i == 23 {
+            if ch != "-" {
+                return false
+            }
+        } elif not _is_hex(ch) {
+            return false
+        }
+        i += 1
+    }
+    return true
 }

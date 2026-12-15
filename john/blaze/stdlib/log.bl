@@ -5,27 +5,74 @@ const INFO: int = 20
 const WARN: int = 30
 const ERROR: int = 40
 
-# Map numeric level to upper-case level name ("DEBUG", "INFO", "WARN", "ERROR").
 def level_name(level: int) -> str {
-    throw "not implemented: log.level_name"
+    if level == DEBUG {
+        return "DEBUG"
+    } elif level == INFO {
+        return "INFO"
+    } elif level == WARN {
+        return "WARN"
+    } elif level == ERROR {
+        return "ERROR"
+    }
+    throw f"LogError: unknown level {level}"
 }
 
-# Parse level name (case-insensitive) to numeric level constant; throws on unknown name.
 def parse_level(name: str) -> int {
-    throw "not implemented: log.parse_level"
+    norm = name.strip().upper()
+    if norm == "DEBUG" {
+        return DEBUG
+    } elif norm == "INFO" {
+        return INFO
+    } elif norm == "WARN" or norm == "WARNING" {
+        return WARN
+    } elif norm == "ERROR" {
+        return ERROR
+    }
+    throw f"LogError: unknown level name '{name}'"
 }
 
-# Return true if `level >= min_level`.
 def should_log(min_level: int, level: int) -> bool {
-    throw "not implemented: log.should_log"
+    return level >= min_level
 }
 
-# Format a structured log line: `[LEVEL] name: msg key1=val1 key2=val2` (sorted keys).
+def _sort_keys(keys: list[str]) -> list[str] {
+    out: list[str] = []
+    for k in keys {
+        out.append(k)
+    }
+    i = 1
+    while i < len(out) {
+        cur = out[i]
+        j = i - 1
+        while j >= 0 and out[j] > cur {
+            out[j + 1] = out[j]
+            j -= 1
+        }
+        out[j + 1] = cur
+        i += 1
+    }
+    return out
+}
+
 def format_record(logger_name: str, level: int, msg: str, fields: dict[str, str]) -> str {
-    throw "not implemented: log.format_record"
+    lvl = level_name(level)
+    head = f"[{lvl}] {logger_name}: {msg}"
+    if len(fields) == 0 {
+        return head
+    }
+    parts: list[str] = [head]
+    for k in _sort_keys(fields.keys()) {
+        parts.append(f"{k}={fields[k]}")
+    }
+    return " ".join(parts)
 }
 
-# Format and print to stdout when enabled (`level >= min_level`); returns formatted string or "".
 def emit(logger_name: str, min_level: int, level: int, msg: str, fields: dict[str, str]) -> str {
-    throw "not implemented: log.emit"
+    if not should_log(min_level, level) {
+        return ""
+    }
+    line = format_record(logger_name, level, msg, fields)
+    print(line)
+    return line
 }

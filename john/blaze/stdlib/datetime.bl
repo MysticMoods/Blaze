@@ -1,41 +1,149 @@
 # Core 10 stdlib: datetime — Unix epoch, ISO-8601 parse/format, and calendar arithmetic
 
-# Return true when `year` is a Gregorian leap year.
 def is_leap_year(year: int) -> bool {
-    throw "not implemented: datetime.is_leap_year"
+    return (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
 }
 
-# Days in month (1..12) for `year`; throws on invalid month.
 def days_in_month(year: int, month: int) -> int {
-    throw "not implemented: datetime.days_in_month"
+    if month < 1 or month > 12 {
+        throw f"DateTimeError: invalid month {month}"
+    }
+    if month == 2 {
+        return 29 if is_leap_year(year) else 28
+    }
+    if month == 4 or month == 6 or month == 9 or month == 11 {
+        return 30
+    }
+    return 31
 }
 
-# Convert Unix epoch seconds (UTC) into {"year": int, "month": int, "day": int, "hour": int, "minute": int, "second": int}.
+def _floor_div(a: int, b: int) -> int {
+    q = a // b
+    return q
+}
+
 def from_epoch(secs: int) -> dict[str, int] {
-    throw "not implemented: datetime.from_epoch"
+    days = _floor_div(secs, 86400)
+    rem = secs - days * 86400
+    hour = rem // 3600
+    rem2 = rem - hour * 3600
+    minute = rem2 // 60
+    second = rem2 - minute * 60
+
+    # Howard Hinnant civil_from_days
+    z = days + 719468
+    era = z // 146097 if z >= 0 else (z - 146096) // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    if m <= 2 {
+        y += 1
+    }
+    return {"year": y, "month": m, "day": d, "hour": hour, "minute": minute, "second": second}
 }
 
-# Convert UTC datetime dict back to Unix epoch seconds; throws on out-of-range fields.
 def to_epoch(dt: dict[str, int]) -> int {
-    throw "not implemented: datetime.to_epoch"
+    y = dt["year"]
+    m = dt["month"]
+    d = dt["day"]
+    hour = dt.get("hour", 0)
+    minute = dt.get("minute", 0)
+    second = dt.get("second", 0)
+    dim = days_in_month(y, m)
+    if d < 1 or d > dim {
+        throw f"DateTimeError: invalid day {d} for {y}-{m}"
+    }
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+        throw "DateTimeError: invalid time field"
+    }
+    yy = y - 1 if m <= 2 else y
+    era = yy // 400 if yy >= 0 else (yy - 399) // 400
+    yoe = yy - era * 400
+    m_adj = m + 9 if m <= 2 else m - 3
+    doy = (153 * m_adj + 2) // 5 + d - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    days = era * 146097 + doe - 719468
+    return days * 86400 + hour * 3600 + minute * 60 + second
 }
 
-# Parse ISO-8601 date ("YYYY-MM-DD") or UTC timestamp ("YYYY-MM-DDTHH:MM:SSZ"). Throws on invalid syntax/dates.
+def _parse_digits(s: str, label: str) -> int {
+    if len(s) == 0 {
+        throw f"DateTimeError: missing {label}"
+    }
+    i = 0
+    while i < len(s) {
+        ch = s[i:i + 1]
+        if not ("0" <= ch and ch <= "9") {
+            throw f"DateTimeError: invalid digits in {label}: '{s}'"
+        }
+        i += 1
+    }
+    return int(s)
+}
+
 def parse_iso(s: str) -> dict[str, int] {
-    throw "not implemented: datetime.parse_iso"
+    if len(s) != 10 and len(s) != 19 and len(s) != 20 {
+        throw f"DateTimeError: invalid ISO-8601 string '{s}'"
+    }
+    if s[4:5] != "-" or s[7:8] != "-" {
+        throw f"DateTimeError: invalid date separator in '{s}'"
+    }
+    year = _parse_digits(s[0:4], "year")
+    month = _parse_digits(s[5:7], "month")
+    day = _parse_digits(s[8:10], "day")
+    hour = 0
+    minute = 0
+    second = 0
+    if len(s) >= 19 {
+        if s[10:11] != "T" or s[13:14] != ":" or s[16:17] != ":" {
+            throw f"DateTimeError: invalid time separator in '{s}'"
+        }
+        if len(s) == 20 and s[19:20] != "Z" {
+            throw f"DateTimeError: expected trailing Z in '{s}'"
+        }
+        hour = _parse_digits(s[11:13], "hour")
+        minute = _parse_digits(s[14:16], "minute")
+        second = _parse_digits(s[17:19], "second")
+    }
+    dt = {"year": year, "month": month, "day": day, "hour": hour, "minute": minute, "second": second}
+    # Validate calendar bounds
+    to_epoch(dt)
+    return dt
 }
 
-# Format datetime dict as "YYYY-MM-DDTHH:MM:SSZ".
+def _pad2(n: int) -> str {
+    if n < 10 {
+        return "0" + str(n)
+    }
+    return str(n)
+}
+
+def _pad4(n: int) -> str {
+    s = str(n)
+    while len(s) < 4 {
+        s = "0" + s
+    }
+    return s
+}
+
 def format_iso(dt: dict[str, int]) -> str {
-    throw "not implemented: datetime.format_iso"
+    y = _pad4(dt["year"])
+    mo = _pad2(dt["month"])
+    d = _pad2(dt["day"])
+    h = _pad2(dt.get("hour", 0))
+    mi = _pad2(dt.get("minute", 0))
+    s = _pad2(dt.get("second", 0))
+    return f"{y}-{mo}-{d}T{h}:{mi}:{s}Z"
 }
 
-# Add `delta_secs` (positive or negative) to `dt`.
 def add_seconds(dt: dict[str, int], delta_secs: int) -> dict[str, int] {
-    throw "not implemented: datetime.add_seconds"
+    return from_epoch(to_epoch(dt) + delta_secs)
 }
 
-# Signed difference `a - b` in seconds.
 def diff_seconds(a: dict[str, int], b: dict[str, int]) -> int {
-    throw "not implemented: datetime.diff_seconds"
+    return to_epoch(a) - to_epoch(b)
 }

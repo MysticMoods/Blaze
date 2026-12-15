@@ -1,48 +1,158 @@
-# Core 10 stdlib: fs — Native AOT & hosted file/directory helpers (C stdio / POSIX sys/stat)
+# Core 10 stdlib: fs — Native AOT file/directory helpers (C stdio / POSIX sys/stat)
 
 c_import("stdio.h")
+c_import("stdlib.h")
+c_import("string.h")
 c_import("sys/stat.h")
 c_import("unistd.h")
 
 extern def access(pathname: str, mode: int) -> int
 extern def unlink(pathname: str) -> int
+extern def mkdir(pathname: str, mode: int) -> int
+extern def stat(pathname: str, buf: *mut u8) -> int
+extern def fopen(pathname: str, mode: str) -> *mut u8
+extern def fclose(stream: *mut u8) -> int
+extern def fgetc(stream: *mut u8) -> int
+extern def fputc(ch: int, stream: *mut u8) -> int
+extern def fseek(stream: *mut u8, offset: int, whence: int) -> int
+extern def ftell(stream: *mut u8) -> int
+extern def fread(ptr: *mut u8, size: usize, nmemb: usize, stream: *mut u8) -> usize
+extern def fputs(s: str, stream: *mut u8) -> int
+extern def fmemopen(buf: *mut u8, size: usize, mode: str) -> *mut u8
+extern def calloc(nmemb: usize, size: usize) -> *mut u8
+extern def malloc(size: usize) -> *mut u8
+extern def free(ptr: *mut u8) -> nil
+extern def strstr(haystack: *mut u8, needle: str) -> str
 
-# Read entire UTF-8 text file, or throw an error if missing or unreadable.
+def _read_u32_le(ptr: *mut u8, offset: int, total_size: int) -> int {
+    fp = fmemopen(ptr, total_size as usize, "rb")
+    if (fp as int) == 0 {
+        return 0
+    }
+    i = 0
+    while i < offset {
+        fgetc(fp)
+        i += 1
+    }
+    b0 = fgetc(fp)
+    b1 = fgetc(fp)
+    b2 = fgetc(fp)
+    b3 = fgetc(fp)
+    fclose(fp)
+    return (b0 & 0xFF) | ((b1 & 0xFF) << 8) | ((b2 & 0xFF) << 16) | ((b3 & 0xFF) << 24)
+}
+
+def _stat_mode(p: str) -> int {
+    buf = calloc(1 as usize, 144 as usize)
+    rc = stat(p, buf)
+    if rc != 0 {
+        free(buf)
+        return -1
+    }
+    # Linux x86_64 struct stat: offsetof(st_mode) == 24
+    mode = _read_u32_le(buf, 24, 144)
+    free(buf)
+    return mode
+}
+
 def read_text(p: str) -> str {
-    throw "not implemented: fs.read_text"
+    fp = fopen(p, "rb")
+    if (fp as int) == 0 {
+        throw f"FSError: cannot open '{p}' for reading"
+    }
+    fseek(fp, 0, 2)
+    sz = ftell(fp)
+    fseek(fp, 0, 0)
+    if sz <= 0 {
+        fclose(fp)
+        return ""
+    }
+    buf = calloc(1 as usize, (sz + 1) as usize)
+    fread(buf, 1 as usize, sz as usize, fp)
+    fclose(fp)
+    out = strstr(buf, "")
+    free(buf)
+    return out
 }
 
-# Write `content` to `p` (creating or truncating). Returns true on success or throws.
 def write_text(p: str, content: str) -> bool {
-    throw "not implemented: fs.write_text"
+    fp = fopen(p, "wb")
+    if (fp as int) == 0 {
+        throw f"FSError: cannot open '{p}' for writing"
+    }
+    rc = fputs(content, fp)
+    fclose(fp)
+    if rc < 0 {
+        throw f"FSError: write failed on '{p}'"
+    }
+    return true
 }
 
-# Append `content` to `p`. Returns true on success or throws.
 def append_text(p: str, content: str) -> bool {
-    throw "not implemented: fs.append_text"
+    fp = fopen(p, "ab")
+    if (fp as int) == 0 {
+        throw f"FSError: cannot open '{p}' for appending"
+    }
+    rc = fputs(content, fp)
+    fclose(fp)
+    if rc < 0 {
+        throw f"FSError: append failed on '{p}'"
+    }
+    return true
 }
 
-# Return true if path exists on disk.
 def exists(p: str) -> bool {
-    throw "not implemented: fs.exists"
+    return access(p, 0) == 0
 }
 
-# Return true if path exists and is a regular file.
 def is_file(p: str) -> bool {
-    throw "not implemented: fs.is_file"
+    mode = _stat_mode(p)
+    if mode < 0 {
+        return false
+    }
+    return (mode & 0xf000) == 0x8000
 }
 
-# Return true if path exists and is a directory.
 def is_dir(p: str) -> bool {
-    throw "not implemented: fs.is_dir"
+    mode = _stat_mode(p)
+    if mode < 0 {
+        return false
+    }
+    return (mode & 0xf000) == 0x4000
 }
 
-# Create directory and missing parents recursively (mode 0755).
 def mkdir_p(p: str) -> bool {
-    throw "not implemented: fs.mkdir_p"
+    if len(p) == 0 {
+        return false
+    }
+    if is_dir(p) {
+        return true
+    }
+    parts = p.split("/")
+    cur = ""
+    if p.startswith("/") {
+        cur = "/"
+    }
+    for seg in parts {
+        if len(seg) == 0 or seg == "." {
+            continue
+        }
+        if cur == "" or cur == "/" {
+            cur = cur + seg
+        } else {
+            cur = cur + "/" + seg
+        }
+        if not is_dir(cur) {
+            mkdir(cur, 493)
+        }
+    }
+    return is_dir(p)
 }
 
-# Remove a regular file; throws if removal fails.
 def remove_file(p: str) -> bool {
-    throw "not implemented: fs.remove_file"
+    rc = unlink(p)
+    if rc != 0 {
+        throw f"FSError: failed to remove '{p}'"
+    }
+    return true
 }

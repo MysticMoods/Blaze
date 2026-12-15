@@ -3199,10 +3199,37 @@ impl Codegen {
             }
         }
         self.hoist_declarations(&func.body);
+        let fn_exc_seq = if !self.local_owned_vars.is_empty() {
+            let seq = self.temp_counter;
+            self.temp_counter += 1;
+            let ptrs = self
+                .local_owned_vars
+                .iter()
+                .map(|lv| format!("&var_{}", lv))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.output.push_str(&format!(
+                "{}Value* _cv_{}[] = {{ {} }};\n",
+                self.indent(), seq, ptrs
+            ));
+            self.output.push_str(&format!(
+                "{}BlazeExcFrame exc_frame_{}; exc_frame_{}.prev = blaze_exc_top; exc_frame_{}.tmp_mark = blaze_tmp_mark(); exc_frame_{}.is_cleanup = 1; exc_frame_{}.cleanup_vars = _cv_{}; exc_frame_{}.n_cleanup_vars = {}; blaze_exc_top = &exc_frame_{};\n",
+                self.indent(), seq, seq, seq, seq, seq, seq, seq, self.local_owned_vars.len(), seq
+            ));
+            self.try_frames.push((seq, true));
+            Some(seq)
+        } else {
+            None
+        };
         for stmt in &func.body {
             self.transpile_statement(stmt);
         }
         let locals_to_release = std::mem::take(&mut self.local_owned_vars);
+        if let Some(seq) = fn_exc_seq {
+            self.try_frames.pop();
+            self.output.push_str(&format!("{}blaze_tmp_drain(exc_frame_{}.tmp_mark);\n", self.indent(), seq));
+            self.output.push_str(&format!("{}blaze_exc_top = exc_frame_{}.prev;\n", self.indent(), seq));
+        }
         for lv in &locals_to_release {
             self.output.push_str(&format!("{}blaze_release(var_{});\n", self.indent(), lv));
         }
@@ -3276,6 +3303,7 @@ impl Codegen {
         self.output.push_str("    BlazeExcFrame step_exc;\n");
         self.output.push_str("    step_exc.prev = blaze_exc_top;\n");
         self.output.push_str("    step_exc.tmp_mark = blaze_tmp_mark();\n");
+        self.output.push_str("    step_exc.is_cleanup = 0; step_exc.cleanup_vars = NULL; step_exc.n_cleanup_vars = 0;\n");
         self.output.push_str("    blaze_exc_top = &step_exc;\n");
         self.output.push_str("    if (setjmp(step_exc.env) != 0) {\n");
         self.output.push_str("        is_err = 1;\n");
@@ -4443,10 +4471,14 @@ impl Codegen {
                     self.output.push_str(&format!("{}}}\n", self.indent()));
                     self.output.push_str(&format!("{}blaze_release(f->{}); f->{} = val_nil();\n", self.indent(), iter_var, iter_var));
                 } else {
+                    let loop_tm = format!("_ltm_{}", seq);
+                    let iter_owned = format!("_io_{}", seq);
+                    self.output.push_str(&format!("{}int {} = blaze_tmp_mark();\n", self.indent(), loop_tm));
                     self.emit_with_temp_scope(|this| {
                         let iter_code = this.transpile_owned_expr(&lit);
-                        this.output.push_str(&format!("{}Value {} = {};\n", this.indent(), iter_var, iter_code));
+                        this.output.push_str(&format!("{}Value {} = {};\n", this.indent(), iter_owned, iter_code));
                     });
+                    self.output.push_str(&format!("{}Value {} = blaze_tmp({});\n", self.indent(), iter_var, iter_owned));
                     self.output.push_str(&format!("{}int {} = val_iter_len({});\n", self.indent(), len_var, iter_var));
                     self.output.push_str(&format!("{}for (int {} = 0; {} < {}; {}++) {{\n", self.indent(), idx_var, idx_var, len_var, idx_var));
                     self.indent_level += 1;
@@ -4457,7 +4489,7 @@ impl Codegen {
                     }
                     self.indent_level -= 1;
                     self.output.push_str(&format!("{}}}\n", self.indent()));
-                    self.output.push_str(&format!("{}blaze_release({});\n", self.indent(), iter_var));
+                    self.output.push_str(&format!("{}blaze_tmp_drain({});\n", self.indent(), loop_tm));
                 }
             }
             StatementNode::Return(expr) => {
@@ -4487,6 +4519,7 @@ impl Codegen {
                     }
                     for &(fseq, in_try) in self.try_frames.iter().rev() {
                         if in_try {
+                            self.output.push_str(&format!("{}blaze_tmp_drain(exc_frame_{}.tmp_mark);\n", self.indent(), fseq));
                             self.output.push_str(&format!("{}blaze_exc_top = exc_frame_{}.prev;\n", self.indent(), fseq));
                         }
                     }
@@ -4528,7 +4561,7 @@ impl Codegen {
                         .map(|e| this.transpile_subexpr_temp(e))
                         .unwrap_or_else(|| "blaze_tmp(val_str(\"AssertionError\"))".to_string());
                     this.output.push_str(&format!(
-                        "{}if (!val_truthy({})) blaze_throw({});\n",
+                        "{}if (!val_truthy({})) blaze_throw(blaze_retain({}));\n",
                         this.indent(),
                         c,
                         m
@@ -4627,8 +4660,8 @@ impl Codegen {
                 let seq = self.temp_counter;
                 self.temp_counter += 1;
                 self.output.push_str(&format!(
-                    "{}BlazeExcFrame exc_frame_{}; exc_frame_{}.prev = blaze_exc_top; exc_frame_{}.tmp_mark = blaze_tmp_mark(); blaze_exc_top = &exc_frame_{};\n",
-                    self.indent(), seq, seq, seq, seq
+                    "{}BlazeExcFrame exc_frame_{}; exc_frame_{}.prev = blaze_exc_top; exc_frame_{}.tmp_mark = blaze_tmp_mark(); exc_frame_{}.is_cleanup = 0; exc_frame_{}.cleanup_vars = NULL; exc_frame_{}.n_cleanup_vars = 0; blaze_exc_top = &exc_frame_{};\n",
+                    self.indent(), seq, seq, seq, seq, seq, seq, seq
                 ));
                 self.output.push_str(&format!(
                     "{}int exc_caught_{} = 1; Value exc_uncaught_{} = val_nil();\n",
@@ -5498,7 +5531,7 @@ impl Codegen {
                                     Some(BlazeType::Ptr { inner, .. }) => {
                                         if matches!(**inner, BlazeType::U8 | BlazeType::I8) {
                                             format!(
-                                                "({{ Value _pv = ({}); _pv.type == VAL_STR && _pv.str_ptr ? (const char*)_pv.str_ptr->data : (_pv.type == VAL_BYTES && _pv.bytes_ptr ? (const char*)_pv.bytes_ptr->data : (const char*)(uintptr_t)_pv.int_val); }})",
+                                                "({{ Value _pv = ({}); _pv.type == VAL_STR && _pv.str_ptr ? (void*)_pv.str_ptr->data : (_pv.type == VAL_BYTES && _pv.bytes_ptr ? (void*)_pv.bytes_ptr->data : (void*)(uintptr_t)_pv.int_val); }})",
                                                 vc
                                             )
                                         } else {
@@ -5518,6 +5551,9 @@ impl Codegen {
                                 format!("val_float({})", call)
                             }
                             Some(BlazeType::Str) => format!("val_str({})", call),
+                            Some(BlazeType::Ptr { .. }) => {
+                                format!("val_int((long long)(uintptr_t)({}))", call)
+                            }
                             _ => format!("val_int({})", call),
                         };
                     } else if let Some((params, ret)) = self.unboxed_funcs.get(name).cloned() {
@@ -6745,35 +6781,42 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                 self.out.functions.push(f);
             }
 
-            if keep_statements {
-                let mut locals = HashSet::new();
-                for mut st in prog.statements {
-                    if let StatementNode::Import(ref m) = st.node {
-                        if (m == "web" || (self.keep_stdlib && is_stdlib_module_name(m)))
-                            && Self::find_module(dir, m).is_err()
-                        {
-                            self.out.statements.push(st);
-                            continue;
-                        }
-                    }
-                    if let StatementNode::ImportFrom { ref module, .. } = st.node {
-                        if self.keep_stdlib
-                            && is_stdlib_module_name(module)
-                            && Self::find_module(dir, module).is_err()
-                        {
-                            self.out.statements.push(st);
-                            continue;
-                        }
-                    }
-                    if matches!(
-                        st.node,
-                        StatementNode::Import(_) | StatementNode::ImportFrom { .. }
-                    ) {
+            let mut locals = HashSet::new();
+            for mut st in prog.statements {
+                if let StatementNode::Import(ref m) = st.node {
+                    if (m == "web" || (self.keep_stdlib && is_stdlib_module_name(m)))
+                        && Self::find_module(dir, m).is_err()
+                    {
+                        self.out.statements.push(st);
                         continue;
                     }
-                    rewrite_stmt(&mut st, &mut locals, &mod_aliases, &direct_renames, &mut rewrite_ty)?;
-                    self.out.statements.push(st);
                 }
+                if let StatementNode::ImportFrom { ref module, .. } = st.node {
+                    if self.keep_stdlib
+                        && is_stdlib_module_name(module)
+                        && Self::find_module(dir, module).is_err()
+                    {
+                        self.out.statements.push(st);
+                        continue;
+                    }
+                }
+                if matches!(
+                    st.node,
+                    StatementNode::Import(_) | StatementNode::ImportFrom { .. }
+                ) {
+                    continue;
+                }
+                let is_directive = matches!(
+                    &st.node,
+                    StatementNode::ExprStatement(Expr::Call { callee, .. })
+                        if matches!(&**callee, Expr::Variable(n) if n == "c_import" || n == "link")
+                );
+                let is_module_init = matches!(&st.node, StatementNode::Assignment { .. });
+                if !keep_statements && !is_directive && !is_module_init {
+                    continue;
+                }
+                rewrite_stmt(&mut st, &mut locals, &mod_aliases, &direct_renames, &mut rewrite_ty)?;
+                self.out.statements.push(st);
             }
 
             Ok(exports)

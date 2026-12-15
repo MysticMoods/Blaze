@@ -1,19 +1,118 @@
 # Core 10 stdlib: csv — RFC 4180 parser & serializer
 
-# Parse RFC 4180 CSV text into rows of string fields.
-# Handles double-quoted fields, embedded commas/newlines, "" escapes, and CRLF/LF.
-# Throws on unclosed quoted fields.
 def parse(text: str) -> list[list[str]] {
-    throw "not implemented: csv.parse"
+    if len(text) == 0 {
+        return []
+    }
+    rows: list[list[str]] = []
+    row: list[str] = []
+    field = ""
+    in_quotes = false
+    just_closed = false
+    i = 0
+    n = len(text)
+    while i < n {
+        ch = text[i:i + 1]
+        if in_quotes {
+            if ch == "\"" {
+                if i + 1 < n and text[i + 1:i + 2] == "\"" {
+                    field = field + "\""
+                    i += 2
+                    continue
+                }
+                in_quotes = false
+                just_closed = true
+                i += 1
+                continue
+            }
+            field = field + ch
+            i += 1
+        } else {
+            if ch == "\"" and len(field) == 0 and not just_closed {
+                in_quotes = true
+                i += 1
+                continue
+            }
+            just_closed = false
+            if ch == "," {
+                row.append(field)
+                field = ""
+                i += 1
+            } elif ch == "\r" {
+                if i + 1 < n and text[i + 1:i + 2] == "\n" {
+                    i += 1
+                }
+                row.append(field)
+                rows.append(row)
+                row = []
+                field = ""
+                i += 1
+            } elif ch == "\n" {
+                row.append(field)
+                rows.append(row)
+                row = []
+                field = ""
+                i += 1
+            } else {
+                field = field + ch
+                i += 1
+            }
+        }
+    }
+    if in_quotes {
+        throw "CSVError: unclosed quoted field"
+    }
+    if len(field) > 0 or len(row) > 0 {
+        row.append(field)
+        rows.append(row)
+    }
+    return rows
 }
 
-# Parse CSV with header row into list of key->value string dicts.
-# Throws if header is empty or row column count mismatches header count.
 def parse_dicts(text: str) -> list[dict[str, str]] {
-    throw "not implemented: csv.parse_dicts"
+    rows = parse(text)
+    if len(rows) == 0 {
+        throw "CSVError: empty CSV cannot build header dicts"
+    }
+    headers = rows[0]
+    out: list[dict[str, str]] = []
+    r = 1
+    while r < len(rows) {
+        row = rows[r]
+        if len(row) != len(headers) {
+            throw f"CSVError: row {r} has {len(row)} columns, expected {len(headers)}"
+        }
+        d: dict[str, str] = {}
+        c = 0
+        while c < len(headers) {
+            d[headers[c]] = row[c]
+            c += 1
+        }
+        out.append(d)
+        r += 1
+    }
+    return out
 }
 
-# Serialize list of string rows into RFC 4180 CSV text (quoting fields with ',', '"', '\n', '\r').
+def _escape_field(val: str) -> str {
+    needs_quote = (val.find(",") >= 0 or val.find("\"") >= 0 or val.find("\n") >= 0 or val.find("\r") >= 0)
+    if not needs_quote {
+        return val
+    }
+    return "\"" + val.replace("\"", "\"\"") + "\""
+}
+
 def stringify(rows: list[list[str]]) -> str {
-    throw "not implemented: csv.stringify"
+    out_lines: list[str] = []
+    for row in rows {
+        escaped: list[str] = []
+        for field in row {
+            escaped.append(_escape_field(field))
+        }
+        out_lines.append(",".join(escaped))
+    }
+    if len(out_lines) == 0 {
+        return ""
+    }
+    return "\n".join(out_lines) + "\n"
 }

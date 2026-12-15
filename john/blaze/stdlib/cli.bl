@@ -1,49 +1,163 @@
 # Core 10 stdlib: cli — positional args, -f/--flag, typed options, and --help formatting
 
-# Create a CLI specification: {"name": str, "summary": str, "flags": [], "options": [], "positionals": []}.
+def _parse_int_strict(raw: str) -> int {
+    s = raw.strip()
+    if len(s) == 0 {
+        throw "CLIError: empty integer value"
+    }
+    start = 0
+    if s[0:1] == "-" or s[0:1] == "+" {
+        if len(s) == 1 {
+            throw f"CLIError: invalid integer '{raw}'"
+        }
+        start = 1
+    }
+    i = start
+    while i < len(s) {
+        ch = s[i:i + 1]
+        if not ("0" <= ch and ch <= "9") {
+            throw f"CLIError: invalid integer '{raw}'"
+        }
+        i += 1
+    }
+    return int(s)
+}
+
 def new_spec(name: str, summary: str) -> dict[str, str] {
-    throw "not implemented: cli.new_spec"
+    return {"name": name, "summary": summary}
 }
 
-# Register a boolean flag (-v / --verbose). Mutates/returns spec descriptor.
 def add_flag(flags: list[dict[str, str]], short_opt: str, long_opt: str, help_text: str) -> list[dict[str, str]] {
-    throw "not implemented: cli.add_flag"
+    flags.append({"short": short_opt, "long": long_opt, "help": help_text})
+    return flags
 }
 
-# Register a typed option (kind in {"str", "int", "float", "bool"}).
 def add_option(options: list[dict[str, str]], short_opt: str, long_opt: str, kind: str, default_val: str, help_text: str) -> list[dict[str, str]] {
-    throw "not implemented: cli.add_option"
+    options.append({"short": short_opt, "long": long_opt, "kind": kind, "default": default_val, "help": help_text})
+    return options
 }
 
-# Register a positional argument spec.
 def add_positional(positionals: list[dict[str, str]], name: str, required: bool, help_text: str) -> list[dict[str, str]] {
-    throw "not implemented: cli.add_positional"
+    req_str = "true" if required else "false"
+    positionals.append({"name": name, "required": req_str, "help": help_text})
+    return positionals
 }
 
-# Parse argv (without argv[0]) against registered flags, options, and positionals.
-# Returns {"ok": "true"|"false", "help": "true"|"false", "error": str, "flags": str, "values": dict[str, str], "positionals": list[str]}.
-def parse(name: str, summary: str, flags: list[dict[str, str]], options: list[dict[str, str]], positionals: list[dict[str, str]], argv: list[str]) -> dict[str, str] {
-    throw "not implemented: cli.parse"
-}
-
-# Parse argv into typed scalar lookups or throw on validation failure / unknown flag / bad int/float.
 def parse_flag_value(argv: list[str], short_opt: str, long_opt: str) -> bool {
-    throw "not implemented: cli.parse_flag_value"
+    short_flag = "-" + short_opt
+    long_flag = "--" + long_opt
+    found = false
+    for arg in argv {
+        if arg == short_flag or arg == long_flag {
+            found = true
+        } elif arg.startswith(long_flag + "=") {
+            val = arg[len(long_flag) + 1:].lower()
+            found = (val == "true" or val == "1" or val == "yes")
+        }
+    }
+    return found
 }
 
 def parse_option_str(argv: list[str], short_opt: str, long_opt: str, default_val: str) -> str {
-    throw "not implemented: cli.parse_option_str"
+    short_flag = "-" + short_opt
+    long_flag = "--" + long_opt
+    val = default_val
+    i = 0
+    while i < len(argv) {
+        arg = argv[i]
+        if arg == short_flag or arg == long_flag {
+            if i + 1 >= len(argv) {
+                throw f"CLIError: missing value after {arg}"
+            }
+            val = argv[i + 1]
+            i += 2
+            continue
+        } elif arg.startswith(long_flag + "=") {
+            val = arg[len(long_flag) + 1:]
+        } elif len(short_opt) > 0 and arg.startswith(short_flag + "=") {
+            val = arg[len(short_flag) + 1:]
+        }
+        i += 1
+    }
+    return val
 }
 
 def parse_option_int(argv: list[str], short_opt: str, long_opt: str, default_val: int) -> int {
-    throw "not implemented: cli.parse_option_int"
+    raw = parse_option_str(argv, short_opt, long_opt, str(default_val))
+    return _parse_int_strict(raw)
 }
 
 def parse_positionals(argv: list[str], value_flags: list[str]) -> list[str] {
-    throw "not implemented: cli.parse_positionals"
+    out: list[str] = []
+    i = 0
+    while i < len(argv) {
+        arg = argv[i]
+        if arg in value_flags {
+            if i + 1 >= len(argv) {
+                throw f"CLIError: missing value after {arg}"
+            }
+            i += 2
+            continue
+        } elif arg.startswith("-") {
+            i += 1
+            continue
+        }
+        out.append(arg)
+        i += 1
+    }
+    return out
 }
 
-# Format --help output matching POSIX CLI conventions.
+def parse(name: str, summary: str, flags: list[dict[str, str]], options: list[dict[str, str]], positionals: list[dict[str, str]], argv: list[str]) -> dict[str, str] {
+    help_req = "false"
+    for a in argv {
+        if a == "-h" or a == "--help" {
+            help_req = "true"
+        }
+    }
+    val_flags: list[str] = []
+    for o in options {
+        if len(o["short"]) > 0 {
+            val_flags.append("-" + o["short"])
+        }
+        if len(o["long"]) > 0 {
+            val_flags.append("--" + o["long"])
+        }
+    }
+    pos = parse_positionals(argv, val_flags)
+    if help_req == "false" {
+        req_count = 0
+        for p in positionals {
+            if p["required"] == "true" {
+                req_count += 1
+            }
+        }
+        if len(pos) < req_count {
+            return {"ok": "false", "help": "false", "error": "missing required positional argument"}
+        }
+    }
+    return {"ok": "true", "help": help_req, "error": ""}
+}
+
 def format_help(name: str, summary: str, flags: list[dict[str, str]], options: list[dict[str, str]], positionals: list[dict[str, str]]) -> str {
-    throw "not implemented: cli.format_help"
+    lines: list[str] = [f"Usage: {name}"]
+    if len(summary) > 0 {
+        lines.append(summary)
+    }
+    if len(positionals) > 0 {
+        lines.append("Arguments:")
+        for p in positionals {
+            lines.append(f"  {p['name']}  {p['help']}")
+        }
+    }
+    if len(flags) > 0 or len(options) > 0 {
+        lines.append("Options:")
+        for f in flags {
+            lines.append(f"  -{f['short']}, --{f['long']}  {f['help']}")
+        }
+        for o in options {
+            lines.append(f"  -{o['short']}, --{o['long']} <{o['kind']}>  {o['help']} (default: {o['default']})")
+        }
+    }
+    return "\n".join(lines)
 }

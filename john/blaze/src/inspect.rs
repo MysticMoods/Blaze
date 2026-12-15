@@ -299,7 +299,7 @@ fn inspect_rp2040(
 fn disassemble_rp2040_uf2(uf2: &[u8]) -> String {
     let num_blocks = uf2.len() / 512;
     let mut image = Vec::with_capacity(num_blocks * 256);
-    for blk in uf2.chunks_exact(512) {
+    for blk in uf2.as_chunks::<512>().0 {
         let payload_len = u32::from_le_bytes(blk[16..20].try_into().unwrap()) as usize;
         let len = payload_len.min(476);
         image.extend_from_slice(&blk[32..32 + len]);

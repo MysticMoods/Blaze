@@ -44,9 +44,29 @@ thread_local! {
     };
 }
 
-/// Whether the VM defines `name` before any program runs.
+fn is_compiler_intrinsic(name: &str) -> bool {
+    matches!(
+        name,
+        "volatile_read"
+            | "volatile_write"
+            | "outb"
+            | "inb"
+            | "asm"
+            | "section"
+            | "export"
+            | "interrupt"
+            | "packed"
+            | "align"
+            | "c_import"
+            | "link"
+            | "wasm_import"
+            | "wasm_export"
+    )
+}
+
+/// Whether the VM or compiler defines `name` before any program runs.
 pub(crate) fn is_builtin(name: &str) -> bool {
-    BUILTINS.with(|builtins| builtins.contains(name))
+    BUILTINS.with(|builtins| builtins.contains(name)) || is_compiler_intrinsic(name)
 }
 
 /// Iterate over every name the VM defines before running a program -- every
@@ -121,6 +141,7 @@ impl Checker<'_> {
         self.scopes.iter().any(|s| s.contains(name))
             || self.module.contains(name)
             || self.builtins.contains(name)
+            || is_compiler_intrinsic(name)
     }
 
     fn report(&mut self, name: &str, span: Option<&std::ops::Range<usize>>) {

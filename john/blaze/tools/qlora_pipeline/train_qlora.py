@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
-from typing import Dict, List
+from typing import Any, Dict, List
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 LLAMA_CPP_DIR = Path(__file__).resolve().parent / ".llama.cpp"
+
+# Keep HF cache off root `/` onto `/mnt/Projects` workspace disk.
+CACHE_BASE = REPO_ROOT / ".cache-qlora"
+os.environ.setdefault("HF_HOME", str(CACHE_BASE / "hf"))
+os.environ.setdefault("TMPDIR", str(CACHE_BASE / "tmp"))
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+CACHE_BASE.joinpath("hf").mkdir(parents=True, exist_ok=True)
+CACHE_BASE.joinpath("tmp").mkdir(parents=True, exist_ok=True)
 
 
 def build_chatml_records(
@@ -85,11 +95,15 @@ def export_to_ollama(
     import sys
 
     if quant_bin.is_file():
+        qenv = os.environ.copy()
+        qbin_dir = str(quant_bin.parent)
+        qenv["LD_LIBRARY_PATH"] = f"{qbin_dir}:{qenv.get('LD_LIBRARY_PATH', '')}"
         subprocess.run(
             [sys.executable, str(converter), str(merged_dir), "--outfile", str(f16_gguf), "--outtype", "f16"],
+            env=qenv,
             check=True,
         )
-        subprocess.run([str(quant_bin), str(f16_gguf), str(q4_gguf), "Q4_K_M"], check=True)
+        subprocess.run([str(quant_bin), str(f16_gguf), str(q4_gguf), "Q4_K_M"], env=qenv, check=True)
         final_gguf = q4_gguf
         if f16_gguf.exists():
             f16_gguf.unlink()
@@ -181,31 +195,47 @@ def main() -> int:
     gguf_dir = args.output_dir / "gguf"
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    train_args = SFTConfig(
-        output_dir=str(adapter_dir),
-        num_train_epochs=args.epochs,
-        per_device_train_batch_size=1,
-        gradient_accumulation_steps=8,
-        learning_rate=args.lr,
-        fp16=True,
-        optim="paged_adamw_8bit",
-        gradient_checkpointing=True,
-        max_seq_length=args.max_seq_length,
-        dataset_text_field="text",
-        logging_steps=5,
-        save_strategy="epoch",
-        warmup_ratio=0.05,
-        lr_scheduler_type="cosine",
-        report_to="none",
-    )
+    sft_params = inspect.signature(SFTConfig.__init__).parameters
+    sft_kwargs: Dict[str, Any] = {
+        "output_dir": str(adapter_dir),
+        "num_train_epochs": args.epochs,
+        "per_device_train_batch_size": 1,
+        "gradient_accumulation_steps": 8,
+        "learning_rate": args.lr,
+        "fp16": True,
+        "optim": "paged_adamw_8bit",
+        "gradient_checkpointing": True,
+        "logging_steps": 5,
+        "save_strategy": "epoch",
+        "lr_scheduler_type": "cosine",
+        "report_to": "none",
+    }
+    if "max_seq_length" in sft_params:
+        sft_kwargs["max_seq_length"] = args.max_seq_length
+    elif "max_length" in sft_params:
+        sft_kwargs["max_length"] = args.max_seq_length
+    if "dataset_text_field" in sft_params:
+        sft_kwargs["dataset_text_field"] = "text"
+    if "warmup_steps" in sft_params and "warmup_ratio" not in sft_params:
+        sft_kwargs["warmup_steps"] = 2
+    elif "warmup_ratio" in sft_params:
+        sft_kwargs["warmup_ratio"] = 0.05
 
-    trainer = SFTTrainer(
-        model=model,
-        processing_class=tokenizer,
-        train_dataset=ds,
-        peft_config=lora_config,
-        args=train_args,
-    )
+    train_args = SFTConfig(**sft_kwargs)
+
+    trainer_params = inspect.signature(SFTTrainer.__init__).parameters
+    trainer_kwargs: Dict[str, Any] = {
+        "model": model,
+        "train_dataset": ds,
+        "peft_config": lora_config,
+        "args": train_args,
+    }
+    if "processing_class" in trainer_params:
+        trainer_kwargs["processing_class"] = tokenizer
+    elif "tokenizer" in trainer_params:
+        trainer_kwargs["tokenizer"] = tokenizer
+
+    trainer = SFTTrainer(**trainer_kwargs)
     trainer.train()
     trainer.model.save_pretrained(str(adapter_dir))
     tokenizer.save_pretrained(str(adapter_dir))
@@ -228,6 +258,9 @@ def main() -> int:
 
     if not args.skip_gguf:
         export_to_ollama(merged_dir, gguf_dir, args.ollama_name, cheatsheet)
+        if merged_dir.exists():
+            shutil.rmtree(merged_dir)
+            print(f"Cleaned temporary merged FP16 weights at {merged_dir}")
     return 0
 
 

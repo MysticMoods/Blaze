@@ -1,14 +1,204 @@
 # Core 10 stdlib: toml — TOML subset parser (tables, keys, strings, numbers, bools, inline arrays)
+import json
 
-# Parse TOML document text into nested dict[str, str] / typed fields JSON or structured dict.
-# Returns JSON-encoded tree OR flat dotted dict[str, str] via `parse_flat`, plus structured helpers:
-# Here `parse(text)` returns a dict supporting strings, ints, floats, bools, arrays, and [table] sections;
-# throws on syntax errors (unclosed string/array, invalid key, bad table header).
-def parse_str_map(text: str) -> dict[str, str] {
-    throw "not implemented: toml.parse_str_map"
+def _strip_comment(line: str) -> str {
+    in_dq = false
+    in_sq = false
+    escaped = false
+    i = 0
+    while i < len(line) {
+        ch = line[i:i + 1]
+        if in_dq {
+            if escaped {
+                escaped = false
+            } elif ch == "\\" {
+                escaped = true
+            } elif ch == "\"" {
+                in_dq = false
+            }
+        } elif in_sq {
+            if ch == "'" {
+                in_sq = false
+            }
+        } else {
+            if ch == "\"" {
+                in_dq = true
+            } elif ch == "'" {
+                in_sq = true
+            } elif ch == "#" {
+                return line[:i].strip()
+            }
+        }
+        i += 1
+    }
+    if in_dq or in_sq {
+        throw "TOMLError: unclosed string literal"
+    }
+    return line.strip()
 }
 
-# Parse TOML and return canonical JSON string preserving exact types (bool, int, float, str, array, table).
+def _parse_scalar_json(raw: str) -> str {
+    v = raw.strip()
+    if len(v) == 0 {
+        throw "TOMLError: empty value"
+    }
+    if v.startswith("\"") {
+        if not v.endswith("\"") or len(v) < 2 {
+            throw "TOMLError: unclosed double-quoted string"
+        }
+        return json.dumps(v[1:len(v) - 1])
+    }
+    if v.startswith("'") {
+        if not v.endswith("'") or len(v) < 2 {
+            throw "TOMLError: unclosed single-quoted string"
+        }
+        return json.dumps(v[1:len(v) - 1])
+    }
+    if v == "true" or v == "false" {
+        return v
+    }
+    if v.startswith("[") {
+        if not v.endswith("]") {
+            throw "TOMLError: unclosed inline array"
+        }
+        inner = v[1:len(v) - 1].strip()
+        if len(inner) == 0 {
+            return "[]"
+        }
+        items = _split_array_items(inner)
+        parts: list[str] = []
+        for it in items {
+            parts.append(_parse_scalar_json(it))
+        }
+        return "[" + ", ".join(parts) + "]"
+    }
+    if v.find(".") >= 0 {
+        return json.dumps(float(v))
+    }
+    return json.dumps(int(v))
+}
+
+def _split_array_items(inner: str) -> list[str] {
+    out: list[str] = []
+    cur = ""
+    in_dq = false
+    in_sq = false
+    depth = 0
+    i = 0
+    while i < len(inner) {
+        ch = inner[i:i + 1]
+        if in_dq {
+            cur = cur + ch
+            if ch == "\"" {
+                in_dq = false
+            }
+        } elif in_sq {
+            cur = cur + ch
+            if ch == "'" {
+                in_sq = false
+            }
+        } else {
+            if ch == "\"" {
+                in_dq = true
+                cur = cur + ch
+            } elif ch == "'" {
+                in_sq = true
+                cur = cur + ch
+            } elif ch == "[" {
+                depth += 1
+                cur = cur + ch
+            } elif ch == "]" {
+                depth -= 1
+                cur = cur + ch
+            } elif ch == "," and depth == 0 {
+                if len(cur.strip()) > 0 {
+                    out.append(cur.strip())
+                }
+                cur = ""
+            } else {
+                cur = cur + ch
+            }
+        }
+        i += 1
+    }
+    if len(cur.strip()) > 0 {
+        out.append(cur.strip())
+    }
+    return out
+}
+
+def _scalar_to_str(raw: str) -> str {
+    v = raw.strip()
+    if (v.startswith("\"") and v.endswith("\"")) or (v.startswith("'") and v.endswith("'")) {
+        return v[1:len(v) - 1]
+    }
+    return v
+}
+
+def parse_str_map(text: str) -> dict[str, str] {
+    out: dict[str, str] = {}
+    section = ""
+    for raw_line in text.split("\n") {
+        line = _strip_comment(raw_line)
+        if len(line) == 0 {
+            continue
+        }
+        if line.startswith("[") {
+            if not line.endswith("]") {
+                throw f"TOMLError: unclosed table header '{line}'"
+            }
+            section = line[1:len(line) - 1].strip()
+            continue
+        }
+        eq = line.find("=")
+        if eq < 0 {
+            throw f"TOMLError: expected key = value on '{line}'"
+        }
+        key = line[:eq].strip()
+        val = line[eq + 1:].strip()
+        # Validate scalar syntax
+        _parse_scalar_json(val)
+        full_key = key if len(section) == 0 else section + "." + key
+        out[full_key] = _scalar_to_str(val)
+    }
+    return out
+}
+
 def parse_to_json(text: str) -> str {
-    throw "not implemented: toml.parse_to_json"
+    top_pairs: list[str] = []
+    tables: dict[str, list[str]] = {}
+    section = ""
+    for raw_line in text.split("\n") {
+        line = _strip_comment(raw_line)
+        if len(line) == 0 {
+            continue
+        }
+        if line.startswith("[") {
+            if not line.endswith("]") {
+                throw f"TOMLError: unclosed table header '{line}'"
+            }
+            section = line[1:len(line) - 1].strip()
+            if section not in tables {
+                tables[section] = []
+            }
+            continue
+        }
+        eq = line.find("=")
+        if eq < 0 {
+            throw f"TOMLError: expected key = value on '{line}'"
+        }
+        key = line[:eq].strip()
+        val_json = _parse_scalar_json(line[eq + 1:].strip())
+        entry = json.dumps(key) + ": " + val_json
+        if len(section) == 0 {
+            top_pairs.append(entry)
+        } else {
+            tables[section].append(entry)
+        }
+    }
+    for tbl in tables.keys() {
+        pairs = tables[tbl]
+        top_pairs.append(json.dumps(tbl) + ": {" + ", ".join(pairs) + "}")
+    }
+    return "{" + ", ".join(top_pairs) + "}"
 }

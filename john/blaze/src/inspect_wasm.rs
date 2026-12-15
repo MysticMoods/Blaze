@@ -444,7 +444,7 @@ fn disassemble_instructions(
         match op {
             0x00 => { let _ = writeln!(out, "{pad}unreachable"); }
             0x01 => { let _ = writeln!(out, "{pad}nop"); }
-            0x02 | 0x03 | 0x04 => {
+            0x02..=0x04 => {
                 let bt = cur.byte()?;
                 let name = match op { 0x02 => "block", 0x03 => "loop", _ => "if" };
                 let res = val_type_name(bt);
