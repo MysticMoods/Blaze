@@ -1,0 +1,9 @@
+4.0 2
+9.0 true
+{"a": [1, 2]} 2 0123456789
+2 {}
+math is not bound
+sqrt is not bound
+(2.0, ["a", "b"], 6)
+st is local to f
+true true

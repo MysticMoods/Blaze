@@ -283,7 +283,7 @@ impl Checker<'_> {
                     self.expr(message, span);
                 }
             }
-            StatementNode::Import(_)
+            StatementNode::Import { .. }
             | StatementNode::ImportFrom { .. }
             | StatementNode::Break
             | StatementNode::Continue
@@ -485,7 +485,7 @@ fn statement_exprs(stmt: &Statement) -> Vec<&Expr> {
         StatementNode::Match { subject, arms } => std::iter::once(subject)
             .chain(arms.iter().filter_map(|arm| arm.guard.as_ref()))
             .collect(),
-        StatementNode::Import(_)
+        StatementNode::Import { .. }
         | StatementNode::ImportFrom { .. }
         | StatementNode::Break
         | StatementNode::Continue
@@ -618,7 +618,7 @@ pub(crate) fn bind_all(statements: &[Statement], out: &mut HashSet<String>) {
                 out.insert(loop_variable.clone());
                 bind_all(body, out);
             }
-            StatementNode::Import(name) => {
+            StatementNode::Import { name, .. } => {
                 out.insert(name.clone());
             }
             StatementNode::ImportFrom { names, .. } => out.extend(names.iter().cloned()),
@@ -752,7 +752,7 @@ fn collect_globals(statements: &[Statement], out: &mut HashSet<String>) {
             | StatementNode::CompoundAssign { .. }
             | StatementNode::Return(_)
             | StatementNode::ExprStatement(_)
-            | StatementNode::Import(_)
+            | StatementNode::Import { .. }
             | StatementNode::ImportFrom { .. }
             | StatementNode::Break
             | StatementNode::Continue
@@ -905,6 +905,10 @@ mod tests {
         let intended = [
             ("exception_types.bl", "'undefined_name' is not defined"),
             ("inheritance_modules.bl", "'Nowhere' is not defined"),
+            // An alias binds only the alias, and a function's imports are local.
+            ("import_alias.bl", "'math' is not defined; did you mean 'maths'?"),
+            ("import_alias.bl", "'sqrt' is not defined; did you mean 'sort'?"),
+            ("import_alias.bl", "'st' is not defined"),
         ];
         found.retain(|f| {
             !intended

@@ -1,0 +1,28 @@
+# Python's import spellings: `as`, several modules at once, and a
+# parenthesised `from` list with a trailing comma.
+import math as m
+print(m.sqrt(16), m.floor(2.7))
+from math import sqrt as root, pi
+print(root(81), pi > 3)
+import json, math as maths, string
+print(json.dumps({"a": [1, 2]}), maths.ceil(1.2), string.digits)
+from collections import (
+    Counter,
+    defaultdict as dd,
+)
+print(Counter("aab")["a"], dict(dd(int)))
+# An alias binds only the alias.
+try { print(math) } catch e (NameError) { print("math is not bound") }
+try { print(sqrt) } catch e (NameError) { print("sqrt is not bound") }
+# Inside a function, the names are local to it.
+def f() {
+    import statistics as st, itertools
+    from functools import reduce as fold
+    return st.mean([1.0, 2.0, 3.0]), list(itertools.islice("abc", 2)), fold(lambda a, b: a + b, [1, 2, 3])
+}
+print(f())
+try { print(st) } catch e (NameError) { print("st is local to f") }
+# The same module under two names is still one module.
+import math as a1
+import math as a2
+print(a1 is a2, a1.tau == a2.tau)

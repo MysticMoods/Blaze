@@ -3955,19 +3955,29 @@ impl VM {
                                     .sandbox
                                     .require(capability, &format!("the '{}' module", name))?;
                             }
-                            let module = match crate::stdlib::load_module(name) {
-                                Some(m) => m,
-                                None => {
-                                    // Distinguish "built in, but not in this build"
-                                    // from "no such module".
-                                    if let Some(reason) = crate::stdlib::unavailable_reason(name) {
-                                        return Err(format!("Cannot import '{}': {}", name, reason));
+                            // A native module is built once per interpreter, as
+                            // every other kind is, so two imports -- `import math`
+                            // and `import math as m` -- are the same object.
+                            let native_key = format!("<native>/{}", name);
+                            let module = match self.module_cache.get(&native_key) {
+                                Some(cached) => cached.clone(),
+                                None => match crate::stdlib::load_module(name) {
+                                    Some(m) => {
+                                        self.module_cache.insert(native_key, m.clone());
+                                        m
                                     }
-                                    match crate::stdlib::embedded_source(name) {
-                                        Some(source) => self.load_embedded_module(name, source)?,
-                                        None => self.load_user_module(name)?,
+                                    None => {
+                                        // Distinguish "built in, but not in this build"
+                                        // from "no such module".
+                                        if let Some(reason) = crate::stdlib::unavailable_reason(name) {
+                                            return Err(format!("Cannot import '{}': {}", name, reason));
+                                        }
+                                        match crate::stdlib::embedded_source(name) {
+                                            Some(source) => self.load_embedded_module(name, source)?,
+                                            None => self.load_user_module(name)?,
+                                        }
                                     }
-                                }
+                                },
                             };
                             self.stack.push(module);
                         }

@@ -392,6 +392,11 @@ enum ImportBinding {
     From(String, String),
 }
 
+/// The identifier starting at byte `at`.
+fn word_at(source: &str, at: usize) -> String {
+    source[at..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
+}
+
 /// `at` is where the bound name is written (a definition span from
 /// `resolve`), which for `from m import a, b` says which of the names it is.
 fn import_binding(source: &str, body: &[crate::ast::Statement], at: usize) -> Option<ImportBinding> {
@@ -401,14 +406,16 @@ fn import_binding(source: &str, body: &[crate::ast::Statement], at: usize) -> Op
             continue;
         }
         match &stmt.node {
-            S::Import(module) => return Some(ImportBinding::Module(module.clone())),
-            S::ImportFrom { module, names } => {
-                let written: String = source[at..]
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                let name = names.iter().find(|n| **n == written)?;
-                return Some(ImportBinding::From(module.clone(), name.clone()));
+            // `import a, b` is several imports sharing one span, so the word
+            // written at `at` says which; an alias leads back to its module.
+            S::Import { module, name } if *name == word_at(source, at) => {
+                return Some(ImportBinding::Module(module.clone()))
+            }
+            S::Import { .. } => {}
+            S::ImportFrom { module, names, members } => {
+                let written = word_at(source, at);
+                let i = names.iter().position(|n| *n == written)?;
+                return Some(ImportBinding::From(module.clone(), members[i].clone()));
             }
             S::NestedFunction(def) => return import_binding(source, &def.body, at),
             _ => {
@@ -617,7 +624,7 @@ fn first_binding(
         let binds = match &stmt.node {
             S::Assignment { names, .. } | S::ImportFrom { names, .. } => names.iter().any(|n| n == name),
             S::ForBlock { loop_variable, .. } => loop_variable == name,
-            S::Import(module) => module == name,
+            S::Import { name: bound, .. } => bound == name,
             S::WithBlock { name: Some(bound), .. } => bound == name,
             S::NestedFunction(def) => def.name == name,
             S::TryCatch { catches, .. } => catches.iter().any(|c| c.name == name),
@@ -954,7 +961,7 @@ fn check_target_imports(
 ) {
     for stmt in &program.statements {
         let mod_name = match &stmt.node {
-            crate::ast::StatementNode::Import(m) => Some(m.as_str()),
+            crate::ast::StatementNode::Import { module: m, .. } => Some(m.as_str()),
             crate::ast::StatementNode::ImportFrom { module, .. } => Some(module.as_str()),
             _ => None,
         };
@@ -1659,7 +1666,7 @@ fn completions_including_hidden(
             // Check if receiver is a module
             let is_module = program.as_ref().is_some_and(|p| {
                 p.statements.iter().any(|s| match &s.node {
-                    crate::ast::StatementNode::Import(m) => m == &receiver,
+                    crate::ast::StatementNode::Import { name, .. } => name == &receiver,
                     crate::ast::StatementNode::ImportFrom { names, .. } => names.contains(&receiver),
                     _ => false,
                 })
@@ -1819,14 +1826,14 @@ fn completions_including_hidden(
         }
         for stmt in &program.statements {
             match &stmt.node {
-                crate::ast::StatementNode::Import(m) => {
-                    map.entry(m.clone()).or_insert_with(|| CompletionItem {
-                        label: m.clone(),
+                crate::ast::StatementNode::Import { module, name } => {
+                    map.entry(name.clone()).or_insert_with(|| CompletionItem {
+                        label: name.clone(),
                         kind: KIND_MODULE,
-                        detail: Some(format!("module {}", m)),
+                        detail: Some(format!("module {}", module)),
                     });
                 }
-                crate::ast::StatementNode::ImportFrom { module, names } => {
+                crate::ast::StatementNode::ImportFrom { module, names, .. } => {
                     for n in names {
                         map.entry(n.clone()).or_insert_with(|| CompletionItem {
                             label: n.clone(),
@@ -2232,6 +2239,32 @@ print(shapes.area(2), area(3), Square(), shapes.UNIT, shapes.missing, collection
                 .map(|f| (f.file.is_none(), position(&f.text, f.span.start))),
             Some((true, (1, 19)))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn go_to_definition_follows_an_import_alias() {
+        let dir = std::env::temp_dir().join("blaze_lang_import_alias");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("geo.bl"), "def area(s) {\n    return s * s\n}\nPI = 3\n").unwrap();
+        let main = dir.join("main.bl");
+        // Two modules in one `import`, so the right one must be told apart.
+        let source = "import json, geo as g\nfrom geo import area as size, PI\nprint(g.area(2), size(3), PI)\n";
+        std::fs::write(&main, source).unwrap();
+        let at = |word: &str, nth: usize| {
+            let offset = source.match_indices(word).nth(nth).unwrap().0 + 1;
+            definition_anywhere(source, offset, Some(&main)).map(|found| {
+                let file = found.file.map(|f| f.file_name().unwrap().to_string_lossy().into_owned());
+                (file, position(&found.text, found.span.start))
+            })
+        };
+        let geo = Some("geo.bl".to_string());
+        // `g.area`: the alias leads to the module.
+        assert_eq!(at("area", 1), Some((geo.clone(), (0, 4))));
+        // `size(3)`: the alias leads to the member it renames.
+        assert_eq!(at("size", 1), Some((geo.clone(), (0, 4))));
+        assert_eq!(at("PI", 1), Some((geo.clone(), (3, 0))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

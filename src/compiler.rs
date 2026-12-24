@@ -1733,19 +1733,19 @@ pub fn compile_statement_in(
         StatementNode::Continue => {
             emit_loop_jump(program, spans, &span, loops, false);
         }
-        StatementNode::Import(name) => {
-            program.push(Instruction::Import(name.clone()));
+        StatementNode::Import { module, name } => {
+            program.push(Instruction::Import(module.clone()));
             spans.push(span.clone());
             program.push(scope.store(&name));
             spans.push(span.clone());
         }
-        StatementNode::ImportFrom { module, names } => {
+        StatementNode::ImportFrom { module, names, members } => {
             // The module is a dict, so each name is an ordinary lookup on it.
             // Only the extracted names are bound; the module itself is not.
             program.push(Instruction::Import(module.clone()));
             spans.push(span.clone());
-            for name in &names {
-                program.push(Instruction::ImportMember(module.clone(), name.clone()));
+            for (name, member) in names.iter().zip(&members) {
+                program.push(Instruction::ImportMember(module.clone(), member.clone()));
                 spans.push(span.clone());
                 program.push(scope.store(name));
                 spans.push(span.clone());

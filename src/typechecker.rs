@@ -1742,7 +1742,7 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
             }
         }
         // Imports bind names whose types the checker does not model.
-        StatementNode::Import(name) => env.set(name, BlazeType::Any),
+        StatementNode::Import { name, .. } => env.set(name, BlazeType::Any),
         StatementNode::ImportFrom { names, .. } => {
             for name in names {
                 env.set(name, BlazeType::Any);

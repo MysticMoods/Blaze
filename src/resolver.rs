@@ -646,7 +646,7 @@ fn collect_assigned(body: &[Statement], out: &mut Vec<String>) {
                 push(name, out);
             }
             // An import inside a function binds there, not globally.
-            StatementNode::Import(name) => push(name, out),
+            StatementNode::Import { name, .. } => push(name, out),
             StatementNode::ImportFrom { names, .. } => {
                 for name in names {
                     push(name, out);

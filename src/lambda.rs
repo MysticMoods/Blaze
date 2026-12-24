@@ -287,7 +287,7 @@ fn own_exprs_mut(node: &mut StatementNode) -> Vec<&mut Expr> {
             out.extend(arms.iter_mut().filter_map(|arm| arm.guard.as_mut()));
             out
         }
-        StatementNode::Import(_)
+        StatementNode::Import { .. }
         | StatementNode::ImportFrom { .. }
         | StatementNode::Break
         | StatementNode::Continue

@@ -1090,7 +1090,7 @@ impl<'a> FuncCompiler<'a> {
 
     fn emit_stmt(&mut self, stmt: &Statement) -> Result<(), String> {
         match &stmt.node {
-            StatementNode::Import(_) | StatementNode::ImportFrom { .. } => Ok(()),
+            StatementNode::Import { .. } | StatementNode::ImportFrom { .. } => Ok(()),
             StatementNode::Assignment { names, types, values, .. } => {
                 if names.len() != values.len() {
                     return Err("wasm32 target requires 1-to-1 assignments".to_string());

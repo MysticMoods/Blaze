@@ -632,12 +632,17 @@ pub enum StatementNode {
     // A function call on its own line
     ExprStatement(Expr), 
 
-    // import math
-    Import(String),
+    // `import math`, or `import math as m`: `name` is what the module is bound
+    // to, and equals `module` when there is no `as`. `import a, b` parses as
+    // one of these per module.
+    Import { module: String, name: String },
 
-    // `from math import sqrt, pi` — binds each name directly, without also
-    // binding the module. `*` is deliberately not supported.
-    ImportFrom { module: String, names: Vec<String> },
+    // `from math import sqrt, pi as PI` -- binds each name directly, without
+    // also binding the module. `names` are the bound names and `members` what
+    // each is read from, in step and equal except where `as` renamed one; a
+    // pass that only asks what is bound reads `names`. `*` is deliberately not
+    // supported.
+    ImportFrom { module: String, names: Vec<String>, members: Vec<String> },
 
     // break / continue, valid only inside a loop
     Break,

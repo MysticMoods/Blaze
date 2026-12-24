@@ -379,11 +379,15 @@ impl Scan {
                     self.block(fb);
                 }
             }
-            StatementNode::Import(m)
+            // An `as` falls through to the rejection: the emitted C names a
+            // module's functions by the module, so an alias would be ignored.
+            StatementNode::Import { module: m, name }
                 if self.mode == CodegenMode::Hosted
+                    && m == name
                     && matches!(m.as_str(), "json" | "sqlite" | "aio" | "sys") => {}
-            StatementNode::ImportFrom { module, .. }
+            StatementNode::ImportFrom { module, names, members }
                 if self.mode == CodegenMode::Hosted
+                    && names == members
                     && matches!(module.as_str(), "json" | "sqlite" | "aio" | "sys") => {}
             StatementNode::Global(_) if self.mode == CodegenMode::Hosted => {}
             StatementNode::Throw(opt) if self.mode == CodegenMode::Hosted => {
@@ -403,7 +407,7 @@ impl Scan {
                     StatementNode::SetIndex { .. } => "index assignment",
                     StatementNode::SetSlice { .. } => "slice assignment",
                     StatementNode::CompoundAssign { .. } => "compound assignment",
-                    StatementNode::Import(_) => "`import`",
+                    StatementNode::Import { .. } => "`import`",
                     StatementNode::ImportFrom { .. } => "`from ... import`",
                     StatementNode::Global(_) => "`global`",
                     StatementNode::Nonlocal(_) => "`nonlocal`",
@@ -2330,7 +2334,7 @@ fn push_link_lib(lib: &str, seen: &mut HashSet<String>, out: &mut Vec<String>) {
 fn collect_link_libs_stmts(stmts: &[Statement], seen: &mut HashSet<String>, out: &mut Vec<String>) {
     for s in stmts {
         match &s.node {
-            StatementNode::Import(m) if m == "sqlite" => push_link_lib("sqlite3", seen, out),
+            StatementNode::Import { module: m, .. } if m == "sqlite" => push_link_lib("sqlite3", seen, out),
             StatementNode::ImportFrom { module, .. } if module == "sqlite" => {
                 push_link_lib("sqlite3", seen, out);
             }
@@ -2916,7 +2920,7 @@ fn collect_c_imports_all(
 fn collect_hosted_modules_stmts(stmts: &[Statement], out: &mut HashSet<String>) {
     for s in stmts {
         match &s.node {
-            StatementNode::Import(m) => {
+            StatementNode::Import { module: m, .. } => {
                 out.insert(m.clone());
             }
             StatementNode::ImportFrom { module, .. } => {
@@ -4742,7 +4746,7 @@ impl Codegen {
             StatementNode::Continue => {
                 self.output.push_str(&format!("{}continue;\n", self.indent()));
             }
-            StatementNode::Import(m) => {
+            StatementNode::Import { module: m, .. } => {
                 if self.hosted_modules.contains(m) {
                     self.output.push_str(&format!(
                         "{}if (var_{}.type != VAL_OBJECT) {{ blaze_release(var_{}); var_{} = val_object(\"__mod_{}\"); }}\n",
@@ -4754,7 +4758,7 @@ impl Codegen {
                     ));
                 }
             }
-            StatementNode::ImportFrom { module, names } => {
+            StatementNode::ImportFrom { module, names, .. } => {
                 for n in names {
                     self.imported_fns.insert(n.clone(), module.clone());
                 }
@@ -6349,7 +6353,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
     let has_imports = program.statements.iter().any(|s| {
         matches!(
             s.node,
-            StatementNode::Import(_) | StatementNode::ImportFrom { .. }
+            StatementNode::Import { .. } | StatementNode::ImportFrom { .. }
         )
     });
     if !has_imports {
@@ -6413,8 +6417,19 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
             let mut direct_renames: HashMap<String, String> = HashMap::new();
 
             for stmt in &prog.statements {
+                // Modules are linked by their own names here, so an `as` would
+                // be silently ignored; refuse it instead.
                 match &stmt.node {
-                    StatementNode::Import(mname) => {
+                    StatementNode::Import { module, name } if module != name => {
+                        return Err(format!("`import {module} as {name}` is not supported by this backend"));
+                    }
+                    StatementNode::ImportFrom { module, names, members } if names != members => {
+                        return Err(format!("`from {module} import ... as ...` is not supported by this backend"));
+                    }
+                    _ => {}
+                }
+                match &stmt.node {
+                    StatementNode::Import { module: mname, .. } => {
                         if (mname == "web" || (self.keep_stdlib && (is_stdlib_module_name(mname) || Self::find_module(dir, mname).is_err())))
                             && Self::find_module(dir, mname).is_err()
                         {
@@ -6424,7 +6439,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                         let info = self.load_module(&mpath)?;
                         mod_aliases.insert(mname.clone(), info);
                     }
-                    StatementNode::ImportFrom { module, names } => {
+                    StatementNode::ImportFrom { module, names, .. } => {
                         if (module == "web" || (self.keep_stdlib && (is_stdlib_module_name(module) || Self::find_module(dir, module).is_err())))
                             && Self::find_module(dir, module).is_err()
                         {
@@ -6877,7 +6892,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
 
             let mut locals = HashSet::new();
             for mut st in prog.statements {
-                if let StatementNode::Import(ref m) = st.node {
+                if let StatementNode::Import { module: ref m, .. } = st.node {
                     if (m == "web" || (self.keep_stdlib && is_stdlib_module_name(m)))
                         && Self::find_module(dir, m).is_err()
                     {
@@ -6896,7 +6911,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                 }
                 if matches!(
                     st.node,
-                    StatementNode::Import(_) | StatementNode::ImportFrom { .. }
+                    StatementNode::Import { .. } | StatementNode::ImportFrom { .. }
                 ) {
                     continue;
                 }

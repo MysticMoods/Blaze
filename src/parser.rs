@@ -1135,19 +1135,48 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
         let blaze_type = type_parser();
 
         // 3. STATEMENTS
-        let import_stmt = just(Token::KwImport)
-            .ignore_then(select! { Token::Identifier(s) => s })
-            .map(StatementNode::Import);
+        // `name` or `name as alias`, the unit of both import forms.
+        let import_name = select! { Token::Identifier(s) => s }
+            .then(just(Token::KwAs).ignore_then(select! { Token::Identifier(s) => s }).or_not());
 
+        // `import a`, `import a as b`, `import a, b as c`. Several modules
+        // become one `Import` each, grouped; `program_parser` flattens a
+        // top-level group so tools scanning the top level see every import.
+        let import_stmt = just(Token::KwImport)
+            .ignore_then(import_name.clone().separated_by(just(Token::Comma)).at_least(1))
+            .map_with_span(|modules: Vec<(String, Option<String>)>, span: std::ops::Range<usize>| {
+                let mut imports: Vec<Statement> = modules
+                    .into_iter()
+                    .map(|(module, alias)| Statement {
+                        node: StatementNode::Import { name: alias.unwrap_or_else(|| module.clone()), module },
+                        span: span.clone(),
+                    })
+                    .collect();
+                match imports.len() {
+                    1 => imports.remove(0).node,
+                    _ => group(imports),
+                }
+            });
+
+        // `from m import a, b as c`, optionally parenthesised -- the form a
+        // long import list is written in -- with a trailing comma allowed
+        // inside the parentheses, as in Python.
+        let from_names = import_name.clone().separated_by(just(Token::Comma)).at_least(1);
         let from_import_stmt = just(Token::KwFrom)
             .ignore_then(select! { Token::Identifier(s) => s })
             .then_ignore(just(Token::KwImport))
             .then(
-                select! { Token::Identifier(s) => s }
-                    .separated_by(just(Token::Comma))
-                    .at_least(1),
+                from_names
+                    .clone()
+                    .then_ignore(just(Token::Comma).or_not())
+                    .delimited_by(just(Token::LeftParen), just(Token::RightParen))
+                    .or(from_names),
             )
-            .map(|(module, names)| StatementNode::ImportFrom { module, names });
+            .map(|(module, pairs): (String, Vec<(String, Option<String>)>)| {
+                let members: Vec<String> = pairs.iter().map(|(m, _)| m.clone()).collect();
+                let names = pairs.into_iter().map(|(m, alias)| alias.unwrap_or(m)).collect();
+                StatementNode::ImportFrom { module, names, members }
+            });
 
         // x (int) = 10
         // A target is a name, or -- once -- `*name`, which collects the rest.
@@ -2321,6 +2350,17 @@ pub fn program_parser() -> impl Parser<Token, Program, Error = Simple<Token>> {
                         program.statements.push(rebind);
                     }
                     program.functions.push(f);
+                }
+                // `import a, b` is a group of imports; at the top level it is
+                // spread out, so the outline, go-to-definition, and the C
+                // backend's module scan each see every import.
+                TopLevel::Stmt(Statement {
+                    node: StatementNode::IfBlock { condition: Expr::Bool(true), body, else_body: None },
+                    ..
+                }) if !body.is_empty()
+                    && body.iter().all(|s| matches!(s.node, StatementNode::Import { .. })) =>
+                {
+                    program.statements.extend(body)
                 }
                 TopLevel::Stmt(s) => program.statements.push(s),
             }
