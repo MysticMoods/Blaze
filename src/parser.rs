@@ -390,6 +390,24 @@ pub const TUPLE_BUILTIN: &str = "tuple#builtin";
 pub const SET_BUILTIN: &str = "set#builtin";
 pub const DICT_MERGE: &str = "dict#merge";
 
+/// What follows `for` in a comprehension: the targets, the iterable, and
+/// the optional `if`.
+type CompClause = ((Vec<crate::ast::Target>, Expr), Option<Expr>);
+
+fn comprehension(kind: crate::ast::CompKind, element: Expr, value: Option<Expr>, clause: CompClause) -> Expr {
+    let ((targets, iterable), condition) = clause;
+    let (variable, unpack) = comprehension_targets(targets);
+    Expr::Comprehension {
+        kind,
+        element: Box::new(element),
+        value: value.map(Box::new),
+        variable,
+        unpack,
+        iterable: Box::new(iterable),
+        condition: condition.map(Box::new),
+    }
+}
+
 fn has_spread(items: &[Expr]) -> bool {
     items.iter().any(|e| matches!(e, Expr::Spread { .. }))
 }
@@ -466,89 +484,111 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .or(expr.clone())
             .boxed();
 
-        // Comprehension first: `[x for x in xs]` would otherwise parse its head
-        // as a one-element list and then choke on `for`.
-        let list_expr = expr
+        // Every bracketed form parses its first element exactly once and then
+        // decides what it is from what follows: `for` makes a comprehension, a
+        // comma or the closing bracket a literal, `:` a dict entry. Trying
+        // "comprehension, else literal" as two alternatives parsed the element
+        // twice, at every level of nesting -- so the time to parse doubled with
+        // each bracket, and 25 nested parentheses took minutes.
+        #[derive(Clone)]
+        enum Tail<T> {
+            Comp(CompClause),
+            // The remaining elements, and whether a trailing comma followed.
+            More(Vec<T>, bool),
+        }
+        let more = |element: chumsky::BoxedParser<'static, Token, Expr, Simple<Token>>| {
+            just(Token::Comma)
+                .ignore_then(element)
+                .repeated()
+                .then(just(Token::Comma).or_not())
+                .map(|(rest, trailing)| (rest, trailing.is_some()))
+        };
+        let seq_tail = comp_clause
             .clone()
-            .then(comp_clause.clone())
-            .map(|(element, ((targets, iterable), condition))| Expr::Comprehension {
-                kind: crate::ast::CompKind::List,
-                element: Box::new(element),
-                value: None,
-                variable: comprehension_targets(targets.clone()).0,
-                unpack: comprehension_targets(targets).1,
-                iterable: Box::new(iterable),
-                condition: condition.map(Box::new),
-            })
-            .or(item
-                .clone()
-                .separated_by(just(Token::Comma))
-                .allow_trailing()
-                .map(Expr::List))
-            .delimited_by(just(Token::LeftBracket), just(Token::RightBracket));
+            .map(Tail::Comp)
+            .or(more(item.clone()).map(|(rest, trailing)| Tail::More(rest, trailing)))
+            .boxed();
+        let no_spread_in_comprehension = |head: &Expr, span: std::ops::Range<usize>| {
+            if matches!(head, Expr::Spread { .. }) {
+                Err(Simple::custom(span, "iterable unpacking cannot be used in a comprehension"))
+            } else {
+                Ok(())
+            }
+        };
 
-        let dict_comp = expr
+        let list_expr = item
             .clone()
-            .then_ignore(just(Token::Colon))
-            .then(expr.clone())
-            .then(comp_clause.clone())
-            .map(|((key, val), ((targets, iterable), condition))| Expr::Comprehension {
-                kind: crate::ast::CompKind::Dict,
-                element: Box::new(key),
-                value: Some(Box::new(val)),
-                variable: comprehension_targets(targets.clone()).0,
-                unpack: comprehension_targets(targets).1,
-                iterable: Box::new(iterable),
-                condition: condition.map(Box::new),
-            });
-
-        let set_comp = expr
-            .clone()
-            .then(comp_clause.clone())
-            .map(|(element, ((targets, iterable), condition))| Expr::Comprehension {
-                kind: crate::ast::CompKind::Set,
-                element: Box::new(element),
-                value: None,
-                variable: comprehension_targets(targets.clone()).0,
-                unpack: comprehension_targets(targets).1,
-                iterable: Box::new(iterable),
-                condition: condition.map(Box::new),
-            });
-
-        // A set literal needs at least one element — `{}` stays the empty dict,
-        // as in Python. The dict forms are tried first because `{a: b ...}`
-        // shares a prefix with the set forms.
-        let set_literal = item
-            .clone()
-            .separated_by(just(Token::Comma))
-            .allow_trailing()
-            .at_least(1)
-            .map(|items| {
-                if has_spread(&items) {
-                    spread_literal(SET_BUILTIN, items)
-                } else {
-                    Expr::Set(items)
+            .then(seq_tail.clone())
+            .or_not()
+            .delimited_by(just(Token::LeftBracket), just(Token::RightBracket))
+            .try_map(move |contents, span| match contents {
+                None => Ok(Expr::List(Vec::new())),
+                Some((head, Tail::Comp(clause))) => {
+                    no_spread_in_comprehension(&head, span)?;
+                    Ok(comprehension(crate::ast::CompKind::List, head, None, clause))
+                }
+                Some((head, Tail::More(rest, _))) => {
+                    Ok(Expr::List(std::iter::once(head).chain(rest).collect()))
                 }
             });
 
-        // At least one pair, so an empty match cannot commit here and starve the
-        // set alternative below it.
-        // `**d` is one token, so it cannot be mistaken for a key.
-        let dict_literal = just(Token::Power)
+        // `{}` is the empty dict, as in Python -- there is no empty set
+        // literal. A `**d` can only start a dict; anything else is parsed once
+        // and is a dict key if a `:` follows it, a set element otherwise.
+        let dict_entry = just(Token::Power)
             .ignore_then(expr.clone())
             .map(|e| (Expr::Spread { value: Box::new(e), map: true }, Expr::Nil))
-            .or(expr.clone().then_ignore(just(Token::Colon)).then(expr.clone()))
-            .separated_by(just(Token::Comma))
-            .allow_trailing()
-            .at_least(1)
-            .map(dict_literal_of);
-
-        let dict_expr = dict_comp
-            .or(set_comp)
-            .or(dict_literal)
-            .or(set_literal)
-            // `{}` is the empty dict, matching Python — there is no empty set
-            // literal.
+            .or(expr.clone().then_ignore(just(Token::Colon)).then(expr.clone()));
+        let dict_rest = just(Token::Comma)
+            .ignore_then(dict_entry)
+            .repeated()
+            .then_ignore(just(Token::Comma).or_not());
+        #[derive(Clone)]
+        enum Brace {
+            Pair(Expr, Tail<(Expr, Expr)>),
+            Item(Tail<Expr>),
+        }
+        let pair_tail = comp_clause
+            .clone()
+            .map(Tail::Comp)
+            .or(dict_rest.clone().map(|rest| Tail::More(rest, false)));
+        let dict_spread_first = just(Token::Power)
+            .ignore_then(expr.clone())
+            .then(dict_rest)
+            .map(|(first, rest)| {
+                let first = (Expr::Spread { value: Box::new(first), map: true }, Expr::Nil);
+                dict_literal_of(std::iter::once(first).chain(rest).collect())
+            });
+        let brace_body = item
+            .clone()
+            .then(
+                just(Token::Colon)
+                    .ignore_then(expr.clone())
+                    .then(pair_tail)
+                    .map(|(value, tail)| Brace::Pair(value, tail))
+                    .or(seq_tail.clone().map(Brace::Item)),
+            )
+            .try_map(move |(head, body), span| match body {
+                Brace::Pair(..) if matches!(head, Expr::Spread { .. }) => {
+                    Err(Simple::custom(span, "a dict key cannot be unpacked with `*`"))
+                }
+                Brace::Pair(value, Tail::Comp(clause)) => {
+                    Ok(comprehension(crate::ast::CompKind::Dict, head, Some(value), clause))
+                }
+                Brace::Pair(value, Tail::More(rest, _)) => {
+                    Ok(dict_literal_of(std::iter::once((head, value)).chain(rest).collect()))
+                }
+                Brace::Item(Tail::Comp(clause)) => {
+                    no_spread_in_comprehension(&head, span)?;
+                    Ok(comprehension(crate::ast::CompKind::Set, head, None, clause))
+                }
+                Brace::Item(Tail::More(rest, _)) => {
+                    let items: Vec<Expr> = std::iter::once(head).chain(rest).collect();
+                    Ok(if has_spread(&items) { spread_literal(SET_BUILTIN, items) } else { Expr::Set(items) })
+                }
+            });
+        let dict_expr = dict_spread_first
+            .or(brace_body)
             .or(empty().to(Expr::Dict(Vec::new())))
             .delimited_by(just(Token::LeftBrace), just(Token::RightBrace));
 
@@ -560,21 +600,16 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             Kw(String, Expr),
         }
 
-        // A generator expression: `x * x for x in xs if x`. Written inside
-        // parentheses, or bare as a call's argument (`sum(x for x in xs)`).
-        let genexp = expr
+        // A generator expression -- `x * x for x in xs if x` -- is written in
+        // parentheses (see `paren_expr`) or bare as a call's argument, where it
+        // is the argument's expression followed by a `for` clause.
+        let positional = expr
             .clone()
-            .then(comp_clause.clone())
-            .map(|(element, ((targets, iterable), condition))| Expr::Comprehension {
-                kind: crate::ast::CompKind::Generator,
-                element: Box::new(element),
-                value: None,
-                variable: comprehension_targets(targets.clone()).0,
-                unpack: comprehension_targets(targets).1,
-                iterable: Box::new(iterable),
-                condition: condition.map(Box::new),
-            })
-            .boxed();
+            .then(comp_clause.clone().or_not())
+            .map(|(element, clause)| match clause {
+                Some(clause) => comprehension(crate::ast::CompKind::Generator, element, None, clause),
+                None => element,
+            });
 
         let kwarg_name = filter_map(|span, token: Token| match token {
             Token::Identifier(s) => Ok(s),
@@ -598,8 +633,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .or(just(Token::Multiply).ignore_then(expr.clone()).map(|e| {
                 Arg::Pos(Expr::Spread { value: Box::new(e), map: false })
             }))
-            .or(genexp.clone().map(Arg::Pos))
-            .or(expr.clone().map(Arg::Pos))
+            .or(positional.map(Arg::Pos))
             .separated_by(just(Token::Comma))
             .allow_trailing()
             .delimited_by(just(Token::LeftParen), just(Token::RightParen))
@@ -668,30 +702,26 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         // `(a)` is grouping; `(a,)` and `(a, b)` are tuples, and `()` is the
         // empty tuple. The trailing comma is what disambiguates the 1-element
         // case, so it has to be tracked rather than merely allowed.
-        let paren_genexp = genexp
-            .clone()
-            .delimited_by(just(Token::LeftParen), just(Token::RightParen));
         let paren_expr = item
             .clone()
-            .then(just(Token::Comma).ignore_then(item.clone()).repeated())
-            .then(just(Token::Comma).or_not())
+            .then(seq_tail)
             .or_not()
             .delimited_by(just(Token::LeftParen), just(Token::RightParen))
-            .map(|contents| match contents {
-                None => Expr::Tuple(Vec::new()),
-                Some(((first, rest), trailing)) => {
+            .try_map(move |contents, span| match contents {
+                None => Ok(Expr::Tuple(Vec::new())),
+                Some((head, Tail::Comp(clause))) => {
+                    no_spread_in_comprehension(&head, span)?;
+                    Ok(comprehension(crate::ast::CompKind::Generator, head, None, clause))
+                }
+                Some((first, Tail::More(rest, trailing))) => {
                     // `(*xs)` alone is still a tuple: a spread is not a value
                     // that grouping could return.
-                    if rest.is_empty() && trailing.is_none() && !matches!(first, Expr::Spread { .. }) {
-                        first
+                    if rest.is_empty() && !trailing && !matches!(first, Expr::Spread { .. }) {
+                        Ok(first)
                     } else {
                         let mut items = vec![first];
                         items.extend(rest);
-                        if has_spread(&items) {
-                            spread_literal(TUPLE_BUILTIN, items)
-                        } else {
-                            Expr::Tuple(items)
-                        }
+                        Ok(if has_spread(&items) { spread_literal(TUPLE_BUILTIN, items) } else { Expr::Tuple(items) })
                     }
                 }
             });
@@ -710,7 +740,6 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             .or(list_expr)
             .or(fstring)
             .or(value)
-            .or(paren_genexp)
             .or(paren_expr);
 
         enum Postfix {
@@ -722,15 +751,23 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             OptionalProperty(String),
         }
 
-        // `[a:b]` and `[a:b:c]`. Every bound is optional, so this must be tried
-        // before the plain-index rule: `xs[1]` fails here at the missing colon
-        // and backtracks, but `xs[:1]` would never parse as an index at all.
+        // `[i]`, `[a:b]`, and `[a:b:c]`, every slice bound optional. The first
+        // expression is parsed once and a `:` after it makes a slice; trying
+        // "slice, else index" parsed it twice, doubling at every nested index.
         let bound = expr.clone().or_not();
-        let slice_body = bound.clone()
-            .then_ignore(just(Token::Colon))
-            .then(bound.clone())
-            .then(just(Token::Colon).ignore_then(bound.clone()).or_not())
-            .map(|((start, end), step)| Postfix::Slice(start, end, step.flatten()));
+        let subscript = bound
+            .clone()
+            .then(
+                just(Token::Colon)
+                    .ignore_then(bound.clone())
+                    .then(just(Token::Colon).ignore_then(bound.clone()).or_not())
+                    .or_not(),
+            )
+            .try_map(|(start, slice), span| match (start, slice) {
+                (start, Some((end, step))) => Ok(Postfix::Slice(start, end, step.flatten())),
+                (Some(index), None) => Ok(Postfix::Index(index)),
+                (None, None) => Err(Simple::custom(span, "expected an index or a slice")),
+            });
 
         // Any keyword is accepted as a property name. After a `.` a name is
         // the only thing that can follow, so there is no ambiguity to resolve
@@ -751,8 +788,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
 
         let postfix = atom.clone().then(
             choice((
-                slice_body.or(expr.clone().map(Postfix::Index))
-                    .delimited_by(just(Token::LeftBracket), just(Token::RightBracket)),
+                subscript.delimited_by(just(Token::LeftBracket), just(Token::RightBracket)),
                 arg_list.clone().map(|(args, kw)| Postfix::Call(args, kw)),
                 just(Token::Dot)
                     .ignore_then(property_name)
@@ -2688,5 +2724,47 @@ mod tests {
         assert_eq!(e.variants.len(), 2);
         assert_eq!(e.variants[0], ("Nothing".to_string(), vec![]));
         assert_eq!(e.variants[1], ("Some".to_string(), vec![BlazeType::I64]));
+    }
+}
+
+#[cfg(test)]
+mod nesting_tests {
+    /// Parse time must grow linearly with nesting. Each bracketed form used to
+    /// parse its first element twice (once as a comprehension head, once as a
+    /// literal), so every level doubled the work: 25 levels took minutes, and a
+    /// hostile script could stall an embedding host before any limit applied.
+    /// 60 levels would be about 2^60 steps at that rate; the deadline turns a
+    /// regression into a failure rather than a hang.
+    #[test]
+    fn deep_nesting_parses_in_linear_time() {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                use chumsky::Parser;
+                use logos::Logos;
+                let d = 60;
+                let cases = [
+                    format!("x = {}1{}", "(".repeat(d), ")".repeat(d)),
+                    format!("x = {}1{}", "[".repeat(d), "]".repeat(d)),
+                    format!("x = {}1{}", "f(".repeat(d), ")".repeat(d)),
+                    format!("x = {}1{}", "{1: ".repeat(d), "}".repeat(d)),
+                    format!("x = {}1{}", "{".repeat(d), "}".repeat(d)),
+                    format!("x = a{}0{}", "[a[".repeat(d), "]]".repeat(d)),
+                    format!("x = {}xs{}", "[y for y in ".repeat(d), "]".repeat(d)),
+                    format!("x = {}1{}", "[{1: (f(".repeat(d), "))}]".repeat(d)),
+                ];
+                for source in cases {
+                    let tokens = crate::lexer::Token::lexer(&source)
+                        .spanned()
+                        .filter_map(|(t, s)| t.ok().map(|t| (t, s)));
+                    let stream = chumsky::Stream::from_iter(source.len()..source.len(), tokens);
+                    assert!(super::program_parser().parse(stream).is_ok(), "{}", &source[..20]);
+                }
+                let _ = done.send(());
+            })
+            .unwrap();
+        wait.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("parsing 60 levels of nesting did not finish: parse time is exponential again");
     }
 }
