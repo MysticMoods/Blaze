@@ -450,8 +450,20 @@ impl VM {
                 io::stdout().flush().map_err(|e| e.to_string())?;
             }
             let mut input = String::new();
-            io::stdin().read_line(&mut input).map_err(|e| e.to_string())?;
-            Ok(Value::Str(crate::text::Text::from(input.trim().to_string())))
+            // Zero bytes read is end of file. Python raises EOFError there;
+            // returning "" (as this did) made every read loop spin for ever.
+            if io::stdin().read_line(&mut input).map_err(|e| e.to_string())? == 0 {
+                return Err("EOFError: EOF when reading a line".to_string());
+            }
+            // Only the line ending goes, as in Python: leading and trailing
+            // spaces are part of what the user typed.
+            if input.ends_with('\n') {
+                input.pop();
+                if input.ends_with('\r') {
+                    input.pop();
+                }
+            }
+            Ok(Value::Str(crate::text::Text::from(input)))
         }));
 
         globals.insert("int".to_string(), Value::NativeFunction(|args| {
@@ -741,6 +753,11 @@ impl VM {
         error_ctor!("OverflowError");
         error_ctor!("StopIteration");
         error_ctor!("GeneratorExit");
+        error_ctor!("EOFError");
+        error_ctor!("NotImplementedError");
+        error_ctor!("UnicodeError");
+        error_ctor!("UnicodeDecodeError");
+        error_ctor!("UnicodeEncodeError");
 
         // `open` returns a file object; see files.rs. The free `read`,
         // `write`, and `close` are its methods, taking the file first.
@@ -7094,6 +7111,13 @@ const ERROR_PARENTS: &[(&str, &str)] = &[
     ("IsADirectoryError", "OSError"),
     ("TimeoutError", "OSError"),
     ("RecursionError", "RuntimeError"),
+    // Raised by `raise NotImplementedError` in an abstract method, as in Python.
+    ("NotImplementedError", "RuntimeError"),
+    // What `input()` raises at end of file, so a read loop can stop.
+    ("EOFError", "Exception"),
+    ("UnicodeError", "ValueError"),
+    ("UnicodeDecodeError", "UnicodeError"),
+    ("UnicodeEncodeError", "UnicodeError"),
     ("MemoryError", "Exception"),
     // What a sandbox raises when a limit is hit, or the host interrupts.
     ("KeyboardInterrupt", "BaseException"),

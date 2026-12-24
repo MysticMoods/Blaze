@@ -1030,3 +1030,36 @@ fn blaze_upgrade_check_and_local_dist_checksum_work() {
     assert!(!bad.status.success());
     assert!(stderr(&bad).contains("SHA-256 checksum mismatch"), "{}", stderr(&bad));
 }
+
+/// `input()` raises `EOFError` at end of input, so a read loop terminates, and
+/// keeps the spaces the user typed (only the line ending is removed). It used to
+/// return "" for ever, and a loop reading piped input never stopped.
+#[test]
+fn input_raises_eof_error_at_end_of_input() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let sandbox = Sandbox::new("input_eof");
+    sandbox.write(
+        "read.bl",
+        "lines = []\n\
+         while true {\n\
+             try { lines.append(input()) } catch e (EOFError) { print(\"eof:\", e.message); break }\n\
+         }\n\
+         print(lines)\n",
+    );
+    let mut child = Command::new(BLAZE)
+        .args(["run", "read.bl"])
+        .current_dir(&sandbox.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to run blaze");
+    child.stdin.take().unwrap().write_all(b"  padded  \r\nlast").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "eof: EOF when reading a line\n[\"  padded  \", \"last\"]\n"
+    );
+}
