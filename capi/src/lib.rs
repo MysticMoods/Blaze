@@ -204,6 +204,9 @@ pub unsafe extern "C" fn blaze_set_limits(
         steps: some(steps),
         depth: some(depth).map(|d| d as usize),
         heap_objects: some(heap_objects).map(|h| h as usize),
+        // The C signature predates these; they keep their safe defaults
+        // (stack, collection-length and string-size caps) rather than none.
+        ..Limits::default()
     });
 }
 
