@@ -4,6 +4,6 @@
 2 {}
 math is not bound
 sqrt is not bound
-(2.0, ["a", "b"], 6)
+(2, ["a", "b"], 6)
 st is local to f
 true true

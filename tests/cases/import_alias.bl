@@ -18,7 +18,7 @@ try { print(sqrt) } catch e (NameError) { print("sqrt is not bound") }
 def f() {
     import statistics as st, itertools
     from functools import reduce as fold
-    return st.mean([1.0, 2.0, 3.0]), list(itertools.islice("abc", 2)), fold(lambda a, b: a + b, [1, 2, 3])
+    return st.mean([1, 2, 3]), list(itertools.islice("abc", 2)), fold(lambda a, b: a + b, [1, 2, 3])
 }
 print(f())
 try { print(st) } catch e (NameError) { print("st is local to f") }
