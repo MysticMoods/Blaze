@@ -1,0 +1,13 @@
+# A spawned thread runs the program's top-level imports -- including an
+# aliased one -- but none of its other top-level statements.
+import thread
+import math as m
+from string import ascii_lowercase as letters
+print("top level runs once")
+def work(n, q) {
+    thread.put(q, [n, m.isqrt(n), letters[n % 26]])
+}
+q = thread.queue()
+handles = [thread.spawn(work, [n, q]) for n in [4, 9, 16, 30]]
+thread.join_all(handles)
+print(sorted([thread.get(q) for _ in range(4)]))

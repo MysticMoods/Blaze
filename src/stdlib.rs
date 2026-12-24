@@ -2481,16 +2481,28 @@ fn load_thread() -> Value {
                     });
                     let stream = chumsky::Stream::from_iter(code.len()..code.len(), iter);
                     match crate::parser::program_parser().parse(stream) {
-                        Ok(ast_tree) => {
+                        Ok(mut ast_tree) => {
+                            // Of the top-level statements only the imports run
+                            // again: re-running the rest would repeat every side
+                            // effect the program has already had, once per
+                            // thread. Without the imports, a function using a
+                            // module imported at the top -- `thread.put(q, x)`
+                            // itself -- died with an unbound name, and whoever
+                            // waited on its queue waited for ever. An imported
+                            // `.bl` module's own top level does run again here.
+                            use crate::ast::StatementNode;
+                            ast_tree.statements.retain(|s| {
+                                matches!(s.node, StatementNode::Import { .. } | StatementNode::ImportFrom { .. })
+                            });
                             let bytecode = crate::compiler::compile_to_bytecode(ast_tree, 0);
                             let mut thread_vm = crate::vm::VM::new(&bytecode);
                             thread_vm.isolate.sandbox.set_granted(&parent_caps);
                             thread_vm.isolate.sandbox.limits.set(parent_limits);
                             thread_vm.isolate.sandbox.begin_run();
-                            // Skip the module's top-level statements: re-running
-                            // them would repeat every side effect the program has
-                            // already had, once per thread.
-                            thread_vm.frames[0].pc = bytecode.instructions.len();
+                            if let Err(e) = thread_vm.run() {
+                                eprintln!("Thread VM import error: {}", e);
+                                return;
+                            }
 
                             let arguments = match serde_json::from_str::<serde_json::Value>(&encoded_args)
                             {
