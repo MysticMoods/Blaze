@@ -1,0 +1,16 @@
+# Parameters are bound by SQLite, never spliced into the SQL text.
+import sqlite
+db = sqlite.connect(":memory:")
+sqlite.execute(db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score REAL, avatar BLOB, admin INTEGER)")
+for name, score in [("alice", 9.5), ("o'brien", 7.0), ("bob", nil)] {
+    sqlite.execute(db, "INSERT INTO users (name, score, avatar, admin) VALUES (?, ?, ?, ?)", [name, score, b"\x00\xff", false])
+}
+# Columns come back in the order the query names them.
+for row in sqlite.query(db, "SELECT name, id, score FROM users ORDER BY id") { print(row) }
+print(sqlite.query(db, "SELECT avatar, admin FROM users WHERE name = ?", ("o'brien",)))
+# A classic injection payload is just a string that matches nothing.
+print(sqlite.query(db, "SELECT name FROM users WHERE name = ?", ["x' OR '1'='1"]))
+print(sqlite.execute(db, "UPDATE users SET admin = ? WHERE score > ?", [true, 7]))
+print(sqlite.query(db, "SELECT name FROM users WHERE admin = 1"))
+try { sqlite.query(db, "SELECT ?", [[1]]) } catch e (TypeError) { print(e.kind, e.message) }
+try { sqlite.query(db, "SELECT ?, ?", [1]) } catch e { print("arity:", e.message) }

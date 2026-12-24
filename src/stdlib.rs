@@ -3043,6 +3043,48 @@ fn load_crypto() -> Value {
     crate::instructions::dict_from_strings(dict)
 }
 
+/// The values a statement's `?` placeholders are bound to: a list or tuple of
+/// nil, bools, numbers, strings and bytes. Anything else is refused rather than
+/// written as its printed form.
+#[cfg(feature = "sqlite")]
+fn sql_params(given: Option<&Value>, what: &str) -> Result<Vec<rusqlite::types::Value>, String> {
+    use rusqlite::types::Value as Sql;
+    let items: Vec<Value> = match given {
+        None | Some(Value::Nil) => return Ok(Vec::new()),
+        Some(Value::List(l)) => l.borrow().clone(),
+        Some(Value::Tuple(t)) => t.to_vec(),
+        Some(other) => {
+            return Err(format!(
+                "TypeError: sqlite.{} parameters must be a list or tuple, not {}",
+                what,
+                crate::vm::type_name(other)
+            ))
+        }
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            Ok(match v {
+                Value::Nil => Sql::Null,
+                Value::Bool(b) => Sql::Integer(i64::from(*b)),
+                Value::Int(n) => Sql::Integer(*n),
+                Value::Float(f) => Sql::Real(*f),
+                Value::Str(s) => Sql::Text(s.as_str().to_string()),
+                Value::Bytes(b) => Sql::Blob(b.to_vec()),
+                other => {
+                    return Err(format!(
+                        "TypeError: sqlite.{} parameter {} has unsupported type {}",
+                        what,
+                        i + 1,
+                        crate::vm::type_name(other)
+                    ))
+                }
+            })
+        })
+        .collect()
+}
+
 #[cfg(feature = "sqlite")]
 fn load_sqlite() -> Value {
     let mut dict = HashMap::new();
@@ -3068,33 +3110,47 @@ fn load_sqlite() -> Value {
         }
     }));
 
+    // `execute(db, sql, [params])` and `query(db, sql, [params])`. Each `?`
+    // in the SQL is bound to the next parameter by SQLite itself, so a value
+    // can never change the statement: this is the only safe way to put user
+    // input into a query. The parameters used to be ignored, which left
+    // string concatenation -- SQL injection -- as the only option.
     dict.insert("execute".to_string(), Value::NativeFunction(|args| {
         if let (Some(Value::Int(id)), Some(Value::Str(sql))) = (args.first(), args.get(1)) {
+            let params = sql_params(args.get(2), "execute")?;
             SQLITE_DBS.with(|dbs| {
                 if let Some(conn) = dbs.borrow().get(id) {
-                    conn.execute(sql.as_str(), []).map_err(|e| e.to_string())?;
-                    Ok(Value::Int(0))
+                    // The number of rows changed, as Python's `rowcount`.
+                    let changed = conn
+                        .execute(sql.as_str(), rusqlite::params_from_iter(params))
+                        .map_err(|e| e.to_string())?;
+                    Ok(Value::Int(changed as i64))
                 } else {
                     Err(format!("sqlite connection {} not found", id))
                 }
             })
         } else {
-            Err("sqlite.execute expects (connection_id, sql_string)".to_string())
+            Err("sqlite.execute expects (connection_id, sql_string, [params])".to_string())
         }
     }));
 
     dict.insert("query".to_string(), Value::NativeFunction(|args| {
         if let (Some(Value::Int(id)), Some(Value::Str(sql))) = (args.first(), args.get(1)) {
+            let params = sql_params(args.get(2), "query")?;
             SQLITE_DBS.with(|dbs| {
                 if let Some(conn) = dbs.borrow().get(id) {
                     let mut stmt = conn.prepare(sql.as_str()).map_err(|e| e.to_string())?;
                     let column_names: Vec<String> = stmt.column_names().into_iter().map(|s| s.to_string()).collect();
                     
                     let mut rows_out = Vec::new();
-                    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
-                    
+                    let mut rows = stmt
+                        .query(rusqlite::params_from_iter(params))
+                        .map_err(|e| e.to_string())?;
+
                     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-                        let mut row_dict = HashMap::new();
+                        // In column order: a dict keeps insertion order, and a
+                        // `HashMap` here gave every row its keys in random order.
+                        let mut row_dict = crate::instructions::FieldMap::default();
                         for (i, name) in column_names.iter().enumerate() {
                             let val: rusqlite::types::Value = row.get(i).map_err(|e| e.to_string())?;
                             let blaze_val = match val {
@@ -3104,11 +3160,11 @@ fn load_sqlite() -> Value {
                                 rusqlite::types::Value::Integer(i) => Value::Int(i),
                                 rusqlite::types::Value::Real(f) => Value::Float(f),
                                 rusqlite::types::Value::Text(t) => Value::Str(crate::text::Text::from(t)),
-                                rusqlite::types::Value::Blob(_) => Value::Str(crate::text::Text::from("<blob>".to_string())),
+                                rusqlite::types::Value::Blob(b) => Value::Bytes(std::rc::Rc::new(b)),
                             };
-                            row_dict.insert(name.clone(), blaze_val);
+                            row_dict.insert(crate::instructions::Key::Str(crate::text::Text::from(name.clone())), blaze_val);
                         }
-                        rows_out.push(crate::instructions::dict_from_strings(row_dict));
+                        rows_out.push(Value::new_dict(row_dict));
                     }
                     Ok(Value::new_list(rows_out))
                 } else {
@@ -3116,7 +3172,7 @@ fn load_sqlite() -> Value {
                 }
             })
         } else {
-            Err("sqlite.query expects (connection_id, sql_string)".to_string())
+            Err("sqlite.query expects (connection_id, sql_string, [params])".to_string())
         }
     }));
 

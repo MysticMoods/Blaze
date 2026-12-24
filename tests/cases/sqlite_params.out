@@ -1,0 +1,9 @@
+{"name": "alice", "id": 1, "score": 9.5}
+{"name": "o'brien", "id": 2, "score": 7.0}
+{"name": "bob", "id": 3, "score": nil}
+[{"avatar": b"\x00\xff", "admin": 0}]
+[]
+1
+[{"name": "alice"}]
+TypeError sqlite.query parameter 1 has unsupported type list
+arity: Wrong number of parameters passed to query. Got 1, needed 2
