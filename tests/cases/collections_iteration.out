@@ -1,0 +1,8 @@
+["a", "b", "c"] 3 ["a", "b", "c"] true false
+{"a": ["apple", "avocado"], "b": ["banana"], "c": ["cherry"]}
+3 3
+{"h": 1, "e": 1, "l": 2, "o": 1} ["h", "e", "l", "o"] 5
+["i", "m", "p", "s"] 4 true i
+["b", "a"] [1, 2] {"b": 1, "a": 2}
+KeyError "missing"
+[0, 1, 2, 3] [0, 2, 4, 6] 6

@@ -1,0 +1,22 @@
+# The collections wrappers iterate as the mappings and sequences they stand for.
+from collections import defaultdict, Counter, OrderedDict, deque
+g = defaultdict(list)
+for w in ["apple", "avocado", "banana", "cherry"] { g[w[0]].append(w) }
+print(list(g), len(g), sorted(g), "a" in g, "z" in g)
+print(dict(g))
+n = 0
+for k in g { n += 1 }
+print(n, len(g))
+counts = defaultdict(int)
+for ch in "hello" { counts[ch] += 1 }
+print(dict(counts), [k for k in counts], sum(counts.values()))
+c = Counter("mississippi")
+print(sorted(c), len(list(c)), dict(c) == {"m": 1, "i": 4, "s": 4, "p": 2}, max(c, key=lambda k: c[k]))
+o = OrderedDict()
+o["b"] = 1
+o["a"] = 2
+print(list(o), [o[k] for k in o], dict(o))
+try { o["missing"] } catch e (KeyError) { print("KeyError", e.message) }
+d = deque([1, 2, 3])
+d.appendleft(0)
+print(list(d), [x * 2 for x in d], sum(d))

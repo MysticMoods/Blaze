@@ -4728,7 +4728,7 @@ impl VM {
 
     /// Walk a class and its `extends` chain looking for a method, returning its
     /// mangled `Class.method` name and bytecode offset.
-    fn find_method(&self, class_name: &str, method: &str) -> Option<(String, usize)> {
+    pub(crate) fn find_method(&self, class_name: &str, method: &str) -> Option<(String, usize)> {
         self.method_entry(class_name, method)
             .map(|entry| (entry.mangled.to_string(), entry.start))
     }

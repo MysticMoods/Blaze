@@ -583,6 +583,22 @@ pub static DICT: NativeVmDef = NativeVmDef {
             Some(Value::Dict(source)) => {
                 out.extend(source.borrow().iter().map(|(k, v)| (k.clone(), v.clone())));
             }
+            // Python's rule: anything with `keys()` is a mapping, copied key by
+            // key through `__getitem__` -- `dict(defaultdict(...))`,
+            // `dict(Counter(...))`. Read as pairs, those failed or never ended.
+            Some(source @ Value::Object(class, _))
+                if vm.find_method(class, "keys").is_some()
+                    && vm.find_method(class, "__getitem__").is_some() =>
+            {
+                let keys = vm.call_dunder_value(source, "keys", Vec::new())?;
+                vm.root(keys.clone());
+                for key in vm.iterable_to_vec(&keys)? {
+                    let value = vm.call_dunder_value(source, "__getitem__", vec![key.clone()])?;
+                    vm.root(value.clone());
+                    let key = vm.key_of(key)?;
+                    out.insert(key, value);
+                }
+            }
             Some(source) => {
                 for (position, item) in items_of(vm, source, "dict")?.into_iter().enumerate() {
                     // A `TypeError` and a `ValueError`, as CPython raises --
