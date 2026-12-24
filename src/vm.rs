@@ -2024,6 +2024,9 @@ impl VM {
                 // Anything a builtin roots during this instruction is released
                 // at its end; see `VM::root`.
                 let roots_mark = self.native_roots.len();
+                // The frame this instruction runs in, and its position, for
+                // the traceback if it fails.
+                let (depth_before, instruction_pc) = (self.frames.len(), pc);
 
                 // Every dispatch arm runs inside a closure, so a `return Ok(())`
                 // inside it means "done with this instruction" — it does *not*
@@ -4002,7 +4005,17 @@ impl VM {
                 }
 
                 if let Err(err_msg) = res {
-                    if let Some(frame) = self.frames.last_mut() {
+                    // Record where this run's own frame failed. A nested run
+                    // that failed -- an import's top level, a callback -- leaves
+                    // its frames above this one, each already holding its own
+                    // position; writing this run's `pc` into the *top* frame
+                    // overwrote them, so a module's frame was reported at the
+                    // importer's line, in the importer's file.
+                    if self.frames.len() > depth_before {
+                        if let Some(frame) = self.frames.get_mut(depth_before - 1) {
+                            frame.pc = instruction_pc;
+                        }
+                    } else if let Some(frame) = self.frames.last_mut() {
                         frame.pc = pc;
                     }
                     // A run past a limit is leaving for the host, and no
@@ -4085,7 +4098,9 @@ impl VM {
     /// before discarding the frames, or the error would lose its location.
     pub(crate) fn traceback(&self, err_msg: &str) -> String {
         let mut trace = "Traceback (most recent call last):\n".to_string();
-        for (_i, frame) in self.frames.iter().enumerate().rev() {
+        // Outermost first and the failing frame last, as the header says and
+        // as Python prints it.
+        for frame in self.frames.iter() {
             let f_name = frame.func_name.as_deref().unwrap_or("<unknown>");
             let mut line_info_str = String::new();
             let current_pc = if frame.pc > 0 { frame.pc - 1 } else { 0 };

@@ -1063,3 +1063,31 @@ fn input_raises_eof_error_at_end_of_input() {
         "eof: EOF when reading a line\n[\"  padded  \", \"last\"]\n"
     );
 }
+
+/// A traceback lists frames outermost first, as its header and Python say, and
+/// each module frame names its own file and line. An enclosing run used to
+/// write its position into the innermost frame, so in a chain of imports every
+/// module frame was reported at the main script's line, in the main file.
+#[test]
+fn a_traceback_names_each_module_frame_in_order() {
+    let sandbox = Sandbox::new("traceback_modules");
+    sandbox
+        .write("cyc_a.bl", "import cyc_b\nA = 1\n")
+        .write("cyc_b.bl", "\nimport cyc_a\nB = 2\n")
+        .write("main.bl", "print(1)\nimport cyc_a\n");
+    let output = sandbox.run(&["run", "main.bl"]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    let frames: Vec<&str> = err.lines().filter(|l| l.trim_start().starts_with("File ")).collect();
+    assert_eq!(
+        frames,
+        [
+            "  File \"main.bl\", line 2, in <main>",
+            "  File \"cyc_a.bl\", line 1, in <module cyc_a>",
+            "  File \"cyc_b.bl\", line 2, in <module cyc_b>",
+        ],
+        "{}",
+        err
+    );
+    assert!(err.contains("RuntimeError: Circular import: cyc_a -> cyc_b -> cyc_a"), "{}", err);
+}
