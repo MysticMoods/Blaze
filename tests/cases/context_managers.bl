@@ -1,0 +1,60 @@
+# The context-manager protocol: __exit__(type, value, traceback), and a truthy
+# return swallows the error, as in Python.
+class Logged {
+    def init(self, name, swallow=false) {
+        self.name = name
+        self.swallow = swallow
+    }
+    def __enter__(self) {
+        print("enter", self.name)
+        return self
+    }
+    def __exit__(self, kind, value, tb) {
+        if kind == nil {
+            print("exit", self.name, "cleanly")
+        } else {
+            print("exit", self.name, "with", kind.__name__, value.message, tb)
+        }
+        return self.swallow
+    }
+}
+with Logged("a") as m { print("body", m.name) }
+try {
+    with Logged("b") { throw ValueError("boom") }
+} catch e (ValueError) { print("propagated:", e.message) }
+with Logged("c", true) { throw KeyError("swallowed") }
+print("after c")
+# An error *not* swallowed leaves the with; one that is lets the code after it run.
+def f() {
+    with Logged("d", true) {
+        throw RuntimeError("inside f")
+    }
+    return "f finished"
+}
+print(f())
+# return and break pass through __exit__ cleanly.
+def g() {
+    with Logged("e") { return "returned" }
+}
+print(g())
+for i in range(3) {
+    with Logged(f"loop{i}") { if i == 1 { break } }
+}
+# A user error class, and a nested pair: the inner one sees the error first.
+class Oops extends ValueError {}
+try {
+    with Logged("outer") {
+        with Logged("inner") { throw Oops("nested") }
+    }
+} catch e (Oops) { print("caught", type(e).__name__) }
+# Files still close.
+import fs
+path = fs.temp_path()
+with open(path, "w") as fh { fh.write("x") }
+print(fh.closed)
+fs.remove(path)
+# continue leaves through __exit__ too, and the loop keeps going.
+for i in range(2) {
+    with Logged(f"cont{i}") { continue }
+}
+print("loops done")

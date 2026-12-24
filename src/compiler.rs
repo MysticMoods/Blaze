@@ -1431,9 +1431,14 @@ pub fn compile_statement_in(
             program.push(Instruction::SetupTry(0, None)); // patched below
             spans.push(span.clone());
 
+            // Counted as a `try`, so a `break` or `continue` out of the body
+            // emits an `ExitTry` that runs `__exit__`. Without it the jump
+            // skipped `__exit__` and left the handler live.
+            loops.enter_try();
             for s in body {
                 compile_statement_in(s, program, spans, loops, scope, pending);
             }
+            loops.leave_try();
             program.push(Instruction::ClearTry);
             spans.push(span.clone());
 
@@ -1442,15 +1447,14 @@ pub fn compile_statement_in(
             let (cleanup_pc, reason) = compile_finally_entry(program, spans, &span, scope);
             program[setup_idx] =
                 Instruction::SetupTry(crate::instructions::NO_CATCH, Some(cleanup_pc));
+            // WithExit takes the context and the reason, calls `__exit__`, and
+            // leaves the reason to act on -- nil if `__exit__` swallowed an
+            // error, which `EndFinally` then treats as a normal exit.
             program.push(ctx.load());
             spans.push(span.clone());
-            program.push(Instruction::WithExit);
-            spans.push(span.clone());
-            // WithExit always leaves exactly one value — `__exit__`'s return or a
-            // Nil stand-in — so this Pop is correct on both paths.
-            program.push(Instruction::Pop);
-            spans.push(span.clone());
             program.push(reason.load());
+            spans.push(span.clone());
+            program.push(Instruction::WithExit);
             spans.push(span.clone());
             program.push(Instruction::EndFinally);
             spans.push(span.clone());

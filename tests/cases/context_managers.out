@@ -1,0 +1,30 @@
+enter a
+body a
+exit a cleanly
+enter b
+exit b with ValueError boom nil
+propagated: boom
+enter c
+exit c with KeyError swallowed nil
+after c
+enter d
+exit d with RuntimeError inside f nil
+f finished
+enter e
+exit e cleanly
+returned
+enter loop0
+exit loop0 cleanly
+enter loop1
+exit loop1 cleanly
+enter outer
+enter inner
+exit inner with Oops nested nil
+exit outer with Oops nested nil
+caught Oops
+true
+enter cont0
+exit cont0 cleanly
+enter cont1
+exit cont1 cleanly
+loops done

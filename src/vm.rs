@@ -3430,20 +3430,56 @@ impl VM {
                             self.stack.push(value);
                         }
                         Instruction::WithExit => {
+                            // Stack: the context value, then why the block was
+                            // left (a `finally` reason). Leaves the reason
+                            // `EndFinally` should act on.
+                            use crate::instructions::finally_reason::RAISE;
+                            let reason = self.stack.pop().ok_or("Stack underflow")?;
                             let value = self.stack.pop().ok_or("Stack underflow")?;
-                            if let Some(start) =
-                                self.dispatch_dunder(&value, "__exit__", Vec::new, pc)?
-                            {
-                                pc = start;
-                                return Ok(());
+                            let error = match &reason {
+                                Value::Tuple(parts)
+                                    if parts.len() == 2 && parts[0] == Value::Int(RAISE) =>
+                                {
+                                    Some(parts[1].clone())
+                                }
+                                _ => None,
+                            };
+                            let exit = match &value {
+                                Value::Object(class, _) => self.find_method(class, "__exit__"),
+                                _ => None,
+                            };
+                            if let Some((mangled, _)) = exit {
+                                // Python's protocol: `__exit__(type, value,
+                                // traceback)`, all nil when the block finished
+                                // normally. Called re-entrantly so its answer
+                                // can be read here: a truthy return while an
+                                // error is in flight swallows the error.
+                                //
+                                // Blaze code predating the protocol writes
+                                // `def __exit__(self)`; that still works, and
+                                // is called with no arguments.
+                                let takes_arguments = self
+                                    .function_params
+                                    .get(&mangled)
+                                    .is_none_or(|sig| sig.params.len() > 1 || sig.vararg.is_some());
+                                let args = match &error {
+                                    _ if !takes_arguments => Vec::new(),
+                                    Some(e) => {
+                                        let kind = (crate::callbacks::TYPE.func)(self, vec![e.clone()])?;
+                                        vec![kind, e.clone(), Value::Nil]
+                                    }
+                                    None => vec![Value::Nil, Value::Nil, Value::Nil],
+                                };
+                                let answer = self.call_dunder_value(&value, "__exit__", args)?;
+                                let suppress = error.is_some() && is_truthy(&answer);
+                                self.stack.push(if suppress { Value::Nil } else { reason });
+                            } else {
+                                // A file object's `__exit__` is its `close`.
+                                if crate::files::is_file(&value) {
+                                    crate::files::close(&value);
+                                }
+                                self.stack.push(reason);
                             }
-                            // A file object's `__exit__` is its `close`.
-                            if crate::files::is_file(&value) {
-                                crate::files::close(&value);
-                            }
-                            // Keep the stack shape identical to the dispatching
-                            // path, which leaves the method's return value.
-                            self.stack.push(Value::Nil);
                         }
                         Instruction::SetSlice | Instruction::DeleteSlice => {
                             let assigning = matches!(instruction, Instruction::SetSlice);
