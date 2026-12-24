@@ -1,0 +1,15 @@
+# Indexing and slicing agree on ASCII text (read by byte) and on any other.
+for s in ["hello world", "héllo wörld", "a😀b😀c", ""] {
+    n = len(s)
+    print(repr(s), n, [s[i] for i in range(n)], [s[-i] for i in range(1, n + 1)])
+    print(s[1:4], s[:-2], s[::2], s[::-1], s[4:1:-1], s[100:], s[-100:2])
+    try { s[n] } catch e (IndexError) { print("IndexError at", n) }
+}
+# Built from pieces, the count follows: concatenation, repetition, methods.
+t = "ab" + "ç" * 3 + str(42)
+print(len(t), t[2], t[-1], t.upper()[2:5], len(t.encode()))
+# A long scan stays linear.
+big = "abcdefghij" * 20000
+count = 0
+for i in range(len(big)) { if big[i] == "e" { count += 1 } }
+print(count, big[123456], big[199990:])

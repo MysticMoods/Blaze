@@ -1,0 +1,14 @@
+"hello world" 11 ["h", "e", "l", "l", "o", " ", "w", "o", "r", "l", "d"] ["d", "l", "r", "o", "w", " ", "o", "l", "l", "e", "h"]
+ell hello wor hlowrd dlrow olleh oll  he
+IndexError at 11
+"héllo wörld" 11 ["h", "é", "l", "l", "o", " ", "w", "ö", "r", "l", "d"] ["d", "l", "r", "ö", "w", " ", "o", "l", "l", "é", "h"]
+éll héllo wör hlowrd dlröw olléh oll  hé
+IndexError at 11
+"a😀b😀c" 5 ["a", "😀", "b", "😀", "c"] ["c", "😀", "b", "😀", "a"]
+😀b😀 a😀b abc c😀b😀a c😀b  a😀
+IndexError at 5
+"" 0 [] []
+      
+IndexError at 0
+7 ç 2 ÇÇÇ 10
+20000 g abcdefghij

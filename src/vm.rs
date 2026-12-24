@@ -429,7 +429,7 @@ impl VM {
         // through a normal call, so the function has to exist as a value too.
         globals.insert("len".to_string(), Value::NativeFunction(|args| {
             match args.first().ok_or("len() requires 1 argument")? {
-                Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+                Value::Str(s) => Ok(Value::Int(s.char_count() as i64)),
                 Value::Bytes(b) => Ok(Value::Int(b.len() as i64)),
                 Value::List(l) => Ok(Value::Int(l.borrow().len() as i64)),
                 Value::Tuple(t) => Ok(Value::Int(t.len() as i64)),
@@ -2862,7 +2862,7 @@ impl VM {
                                 return Ok(());
                             }
                             let len = match val {
-                                Value::Str(s) => s.chars().count() as i64,
+                                Value::Str(s) => s.char_count() as i64,
                                 // Bytes, not characters -- which is the whole
                                 // reason to have the type.
                                 Value::Bytes(ref b) => b.len() as i64,
@@ -3390,13 +3390,10 @@ impl VM {
                                 }
                                 Value::Str(s) => {
                                     if let Value::Int(idx) = index_val {
-                                        let len = s.chars().count();
-                                        let item = resolve_index(idx, len, "String")?;
-                                        let c = s
-                                            .chars()
-                                            .nth(item)
-                                            .ok_or("String index out of range")?;
-                                        self.stack.push(Value::Str(crate::text::Text::from(c.to_string())));
+                                        // O(1) for ASCII text; see `Text::char_at`.
+                                        let item = resolve_index(idx, s.char_count(), "String")?;
+                                        let c = s.char_at(item).ok_or("String index out of range")?;
+                                        self.stack.push(Value::Str(crate::text::Text::from(c)));
                                     } else {
                                         return Err(index_error(&index_val, "String"));
                                     }
@@ -3752,6 +3749,17 @@ impl VM {
                                         .map(|i| b[i])
                                         .collect();
                                     self.stack.push(Value::Bytes(Rc::new(picked)));
+                                }
+                                // ASCII text is sliced by bytes, in time
+                                // proportional to the slice rather than the
+                                // whole string.
+                                Value::Str(s) if s.is_ascii_text() => {
+                                    let bytes = s.as_bytes();
+                                    let picked: String = slice_indices(start, end, step, bytes.len())?
+                                        .into_iter()
+                                        .map(|i| bytes[i] as char)
+                                        .collect();
+                                    self.stack.push(Value::Str(crate::text::Text::from(picked)));
                                 }
                                 Value::Str(s) => {
                                     let chars: Vec<char> = s.chars().collect();
@@ -6119,7 +6127,7 @@ impl VM {
         Ok(match source {
             Value::List(l) => l.borrow().len(),
             Value::Tuple(t) => t.len(),
-            Value::Str(s) => s.chars().count(),
+            Value::Str(s) => s.char_count(),
             Value::Bytes(b) => b.len(),
             Value::Range(r) => crate::instructions::range_len(r.0, r.1, r.2),
             Value::Object(..) => match self.call_dunder_value(source, "__len__", Vec::new())? {
