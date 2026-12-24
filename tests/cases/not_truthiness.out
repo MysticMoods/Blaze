@@ -1,0 +1,25 @@
+[] true true
+[0] false true
+{} true true
+{"a": 1} false true
+"" true true
+"a" false true
+0 true true
+1 false true
+0.0 true true
+2.5 false true
+nil true true
+() true true
+(1,) false true
+set() true true
+{1} false true
+b"" true true
+b"x" false true
+range(0, 0) true true
+range(0, 2) false true
+true false true
+false true true
+empty
+nonempty
+true true [0, "", nil]
+false true true true true true false true

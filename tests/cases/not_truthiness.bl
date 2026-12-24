@@ -1,0 +1,13 @@
+# `not` uses the same truthiness as `if`, for every type.
+for v in [[], [0], {}, {"a": 1}, "", "a", 0, 1, 0.0, 2.5, nil, (), (1,), set(), {1}, b"", b"x", range(0), range(2), true, false] {
+    print(repr(v), not v, (not v) == (v != v or not bool(v)))
+}
+xs = []
+if not xs { print("empty") }
+xs.append(1)
+print("nonempty" if not not xs else "empty")
+print(not 1 == 2, not (1 and 0), [x for x in [0, 1, "", "s", nil] if not x])
+# Ranges are falsy when empty, and compare as the sequences they denote.
+r = range(2)
+print(bool(range(0)), bool(r), r == r, r == range(0, 2), range(0) == range(5, 5), range(0, 3, 2) == range(0, 4, 2), range(1) == range(1, 2, 7), r != range(3))
+if range(0) { print("BUG: empty range is truthy") }

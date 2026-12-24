@@ -1,0 +1,28 @@
+# A class is iterable through a generator `__iter__`, the usual Python idiom.
+class Tree {
+    def init(self, values) { self.values = values }
+    def __iter__(self) {
+        for v in self.values { yield v * 10 }
+    }
+}
+t = Tree([1, 2, 3])
+print(list(t))
+for x in t { print(x) }
+print(sum(t), sorted(t, reverse=true), [x + 1 for x in t], 20 in t)
+a, b, c = t
+print(a, b, c)
+# Each `for` asks for a fresh iterator, so iterating twice works.
+print(list(t), list(t))
+it = iter(t)
+print(next(it), next(it), list(it))
+class Empty { def __iter__(self) { if false { yield 1 } } }
+print(list(Empty()))
+# `in` falls back to iterating when there is no `__contains__`, and stops early.
+def naturals() {
+    n = 0
+    while true {
+        yield n
+        n += 1
+    }
+}
+print(20 in t, 25 in t, 5 in naturals(), 7 in iter([1, 7]))

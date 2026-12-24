@@ -1786,6 +1786,12 @@ impl PartialEq for Value {
                 true
             }
             (Value::Tuple(a), Value::Tuple(b)) => a == b,
+            // Ranges compare as the sequences they denote, as in Python:
+            // `range(0) == range(5, 5)`, and `range(0, 3, 2) == range(0, 4, 2)`.
+            (Value::Range(a), Value::Range(b)) => {
+                let (la, lb) = (range_len(a.0, a.1, a.2), range_len(b.0, b.1, b.2));
+                la == lb && (la == 0 || (a.0 == b.0 && (la == 1 || a.2 == b.2)))
+            }
             (Value::Set(a), Value::Set(b)) => Rc::ptr_eq(a, b) || *a.borrow() == *b.borrow(),
             (Value::Dict(a), Value::Dict(b)) => {
                 if Rc::ptr_eq(a, b) {

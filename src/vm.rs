@@ -2344,11 +2344,10 @@ impl VM {
                             });
                         }
                         Instruction::Not => {
+                            // The same truthiness `if` and `while` use, so `not x`
+                            // and `if x` can never disagree: `not []` is true.
                             let a = self.stack.pop().ok_or("Stack underflow")?;
-                            self.stack.push(match a {
-                                Value::Bool(x) => Value::Bool(!x),
-                                _ => return Err("Type mismatch in Not".to_string()),
-                            });
+                            self.stack.push(Value::Bool(!is_truthy(&a)));
                         }
                         Instruction::Neg => {
                             let a = self.stack.pop().ok_or("Stack underflow")?;
@@ -2403,6 +2402,30 @@ impl VM {
                                 (needle, Value::Dict(d)) => {
                                     let key = self.key_of(needle.clone())?;
                                     d.borrow().contains_key(&key)
+                                }
+                                // No `__contains__`: Python's fallback is to
+                                // iterate, stopping at the first equal element,
+                                // so a generator or an infinite iterator works.
+                                (_, Value::Object(..) | Value::Generator(_) | Value::Iterator(_))
+                                    if !matches!(&haystack, Value::Object(class, _)
+                                        if self.find_method(class, "__iter__").is_none()
+                                            && self.find_method(class, "__next__").is_none()
+                                            && self.find_method(class, "__getitem__").is_none()) =>
+                                {
+                                    let iterator = self.make_iterator(haystack.clone())?;
+                                    self.root(iterator.clone());
+                                    let Value::Iterator(state) = &iterator else {
+                                        return Err("make_iterator returned a non-iterator".to_string());
+                                    };
+                                    let state = state.clone();
+                                    let mut found = false;
+                                    while let Some(item) = self.advance_iterator(&state)? {
+                                        if item == needle {
+                                            found = true;
+                                            break;
+                                        }
+                                    }
+                                    found
                                 }
                                 _ => {
                                     return Err(format!(
@@ -5258,6 +5281,10 @@ impl VM {
                     // re-derive an iterator from it never terminates.
                     return match &produced {
                         Value::Iterator(_) => Ok(produced),
+                        // `def __iter__(self) { yield ... }` -- the usual way to
+                        // make a class iterable. A generator is already an
+                        // iterator, and not an object, so this cannot recurse.
+                        Value::Generator(_) => self.make_iterator(produced),
                         Value::Object(produced_class, _)
                             if self.find_method(produced_class, "__next__").is_some() =>
                         {
@@ -7253,6 +7280,8 @@ pub(crate) fn is_truthy(v: &Value) -> bool {
         Value::Tuple(t) => !t.is_empty(),
         Value::Set(set) => !set.borrow().is_empty(),
         Value::Dict(d) => !d.borrow().is_empty(),
+        // An empty range is falsy, as in Python: `if range(0)` must not run.
+        Value::Range(r) => crate::instructions::range_len(r.0, r.1, r.2) != 0,
         _ => true,
     }
 }
