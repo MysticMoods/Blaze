@@ -1,0 +1,13 @@
+# Several `for` clauses and several `if`s in one comprehension, of every
+# kind; checked against CPython.
+matrix = [[1, 2, 3], [4, 5, 6]]
+print([x for row in matrix for x in row])
+print([(a, b) for a in range(3) for b in range(a)])
+print([x for row in matrix if len(row) > 0 for x in row if x % 2 if x > 1])
+print({x % 3 for row in matrix for x in row}, {a: b for a in "ab" for b in range(2)})
+print(sum(x * y for x in range(4) for y in range(3)), list(x + y for x in "ab" for y in "cd"))
+print([(i, j, k) for i in range(2) for j in range(2) for k in range(i + j)])
+g = (c for w in ["ab", "cd"] for c in w)
+print(next(g), list(g))
+def f(m) { return [x * 10 for r in m for x in r] }
+print(f(matrix), [x for x in range(10) if x > 2 if x < 6])

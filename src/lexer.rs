@@ -232,6 +232,8 @@ pub enum Token {
     #[token("break")] KwBreak,
     #[token("continue")] KwContinue,
     #[token("global")] KwGlobal,
+    // Python's empty statement, for a body that must say something.
+    #[token("pass")] KwPass,
     #[token("nonlocal")] KwNonlocal,
     // `raise` is Python's spelling of `throw`, and lexes to the same token.
     #[token("throw")]
@@ -460,6 +462,7 @@ impl Token {
             Token::KwBreak => Some("break"),
             Token::KwContinue => Some("continue"),
             Token::KwGlobal => Some("global"),
+            Token::KwPass => Some("pass"),
             Token::KwNonlocal => Some("nonlocal"),
             Token::KwThrow => Some("throw"),
             Token::KwFinally => Some("finally"),

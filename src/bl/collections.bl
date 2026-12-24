@@ -107,7 +107,6 @@ class Deque {
 }
 
 # Sort helpers. Blaze has no lambda, so a key function is a real def.
-def _pair_key(pair) { return pair[0] }
 def _pair_count_desc(pair) { return 0 - pair[1] }
 
 # A multiset: how many times each hashable value was seen.
@@ -157,24 +156,24 @@ class Counter {
     # Every value repeated as many times as it was counted.
     def elements(self) {
         out = []
-        for key in sorted(self.counts.keys()) {
+        # In the order each key was first counted, as in Python.
+        for key in self.counts.keys() {
             for i in range(self.get(key)) { out.append(key) }
         }
         return out
     }
 
-    # Highest count first. Ties go to the smaller key, since a Blaze dict has no
-    # insertion order to fall back on the way CPython's does.
+    # Highest count first; ties keep the order the keys were first counted,
+    # as in Python (a dict keeps insertion order, and the sort is stable).
     def most_common(self, n=nil) {
         pairs = []
         for key in self.counts { pairs.append((key, self.counts[key])) }
-        pairs = sorted(pairs, key=_pair_key)
         pairs = sorted(pairs, key=_pair_count_desc)
         if n == nil { return pairs }
         return pairs[0:n]
     }
 
-    def keys(self) { return sorted(self.counts.keys()) }
+    def keys(self) { return list(self.counts.keys()) }
     def values(self) { return [self.counts[k] for k in self.keys()] }
     def items(self) { return [(k, self.counts[k]) for k in self.keys()] }
     def to_dict(self) { return self.counts.copy() }

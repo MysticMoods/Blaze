@@ -694,6 +694,9 @@ impl VM {
         // Likewise what `(*a, b)`, `{*a}`, and `{**d}` build with.
         globals.insert(crate::parser::TUPLE_BUILTIN.to_string(), Value::NativeVm(&crate::callbacks::TUPLE, None));
         globals.insert(crate::parser::SET_BUILTIN.to_string(), Value::NativeVm(&crate::callbacks::SET, None));
+        globals.insert(crate::parser::CHAIN_BUILTIN.to_string(), Value::NativeVm(&crate::callbacks::CHAIN, None));
+        globals.insert(crate::parser::LIST_BUILTIN.to_string(), Value::NativeVm(&crate::callbacks::LIST, None));
+        globals.insert(crate::parser::DICT_BUILTIN.to_string(), Value::NativeVm(&crate::callbacks::DICT, None));
         globals.insert(crate::parser::DICT_MERGE.to_string(), Value::NativeVm(&crate::callbacks::DICT_MERGE, None));
 
         // A constructor per built-in error type, so `throw ValueError("bad")`
@@ -5056,6 +5059,12 @@ impl VM {
                             mark(source, seen);
                         }
                     }
+                    IterState::Chained { outer, inner } => {
+                        mark(outer, seen);
+                        if let Some(inner) = inner {
+                            mark(inner, seen);
+                        }
+                    }
                 },
                 // A suspended generator's locals are live even though its frame is
                 // not on the frame stack — which is exactly what the collector
@@ -5954,6 +5963,7 @@ impl VM {
             Filter(Value, Value),
             Enumerate(Value, i64),
             Zip(Vec<Value>),
+            Chain(Value, Option<Value>),
             Done,
         }
 
@@ -6003,6 +6013,7 @@ impl VM {
                     Step::Enumerate(source.clone(), at)
                 }
                 IterState::Zipped { sources } => Step::Zip(sources.clone()),
+                IterState::Chained { outer, inner } => Step::Chain(outer.clone(), inner.clone()),
             }
         };
 
@@ -6042,6 +6053,27 @@ impl VM {
             Step::Zip(sources) => match self.next_row(&sources)? {
                 Some(row) => Ok(Some(Value::Tuple((row).into()))),
                 None => Ok(None),
+            },
+            Step::Chain(outer, mut inner) => loop {
+                if let Some(current) = &inner {
+                    if let Some(v) = self.next_of(current)? {
+                        return Ok(Some(v));
+                    }
+                }
+                // The current iterable is spent (or there was none yet): take
+                // the next. The borrow is not held while either runs, since
+                // both may be arbitrary Blaze code.
+                let next = match self.next_of(&outer)? {
+                    Some(iterable) => Some(self.make_iterator(iterable)?),
+                    None => None,
+                };
+                if let IterState::Chained { inner: slot, .. } = &mut *state.borrow_mut() {
+                    slot.clone_from(&next);
+                }
+                match next {
+                    Some(it) => inner = Some(it),
+                    None => return Ok(None),
+                }
             },
             Step::Ask(obj) => match self.call_dunder_value(&obj, "__next__", Vec::new()) {
                 Ok(v) => Ok(Some(v)),

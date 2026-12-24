@@ -388,13 +388,50 @@ pub const RANGE_BUILTIN: &str = "range#builtin";
 /// `{**a, "k": v}` calls on its parts -- under names no program can rebind.
 pub const TUPLE_BUILTIN: &str = "tuple#builtin";
 pub const SET_BUILTIN: &str = "set#builtin";
+pub const LIST_BUILTIN: &str = "list#builtin";
+pub const DICT_BUILTIN: &str = "dict#builtin";
+/// Lazily flattens an iterable of iterables; see `comprehension`.
+pub const CHAIN_BUILTIN: &str = "chain#builtin";
 pub const DICT_MERGE: &str = "dict#merge";
 
 /// What follows `for` in a comprehension: the targets, the iterable, and
 /// the optional `if`.
 type CompClause = ((Vec<crate::ast::Target>, Expr), Option<Expr>);
 
-fn comprehension(kind: crate::ast::CompKind, element: Expr, value: Option<Expr>, clause: CompClause) -> Expr {
+/// A comprehension from its clauses. One `for` is one `Expr::Comprehension`.
+/// Several -- `[x for row in m for x in row]` -- become generators flattened by
+/// `chain#builtin`, each inner one built inside the outer's loop, so a later
+/// clause sees the earlier clauses' variables and is evaluated per element, as
+/// in Python: `list(chain((x for x in row) for row in m))`. A dict's entries
+/// travel as `(key, value)` pairs.
+fn comprehension(kind: crate::ast::CompKind, element: Expr, value: Option<Expr>, mut clauses: Vec<CompClause>) -> Expr {
+    use crate::ast::CompKind;
+    let last = clauses.pop().expect("a comprehension has at least one clause");
+    if clauses.is_empty() {
+        return single_comprehension(kind, element, value, last);
+    }
+    let hidden_call = |name: &str, argument: Expr| Expr::Call {
+        callee: Box::new(Expr::Variable(name.to_string())),
+        arguments: vec![argument],
+        keywords: vec![],
+    };
+    let element = match value {
+        Some(value) => Expr::Tuple(vec![element, value]),
+        None => element,
+    };
+    let mut flat = single_comprehension(CompKind::Generator, element, None, last);
+    while let Some(clause) = clauses.pop() {
+        flat = hidden_call(CHAIN_BUILTIN, single_comprehension(CompKind::Generator, flat, None, clause));
+    }
+    match kind {
+        CompKind::Generator => flat,
+        CompKind::List => hidden_call(LIST_BUILTIN, flat),
+        CompKind::Set => hidden_call(SET_BUILTIN, flat),
+        CompKind::Dict => hidden_call(DICT_BUILTIN, flat),
+    }
+}
+
+fn single_comprehension(kind: crate::ast::CompKind, element: Expr, value: Option<Expr>, clause: CompClause) -> Expr {
     let ((targets, iterable), condition) = clause;
     let (variable, unpack) = comprehension_targets(targets);
     Expr::Comprehension {
@@ -467,13 +504,25 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             Token::KwFalse => Expr::Bool(false),
         };
         
-        // The `for x in it [if cond]` tail shared by all three comprehension
-        // forms. Parsed as a unit so each literal only has to try it once.
+        // The `for x in it [if cond]...` tail shared by every comprehension
+        // form, one or more times, each `for` with any number of `if`s (joined
+        // with `and`, which is what Python's several `if`s mean). Parsed as a
+        // unit so each literal only has to try it once.
         let comp_clause = just(Token::KwFor)
             .ignore_then(loop_targets())
             .then_ignore(just(Token::KwIn))
             .then(expr.clone())
-            .then(just(Token::KwIf).ignore_then(expr.clone()).or_not())
+            .then(just(Token::KwIf).ignore_then(expr.clone()).repeated())
+            .map(|(head, conditions)| {
+                let condition = conditions.into_iter().reduce(|a, b| Expr::BinaryOp {
+                    left: Box::new(a),
+                    operator: crate::ast::Operator::And,
+                    right: Box::new(b),
+                });
+                (head, condition)
+            })
+            .repeated()
+            .at_least(1)
             .boxed();
 
         // An element of a list, tuple, or set literal: an expression, or `*xs`
@@ -492,7 +541,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
         // each bracket, and 25 nested parentheses took minutes.
         #[derive(Clone)]
         enum Tail<T> {
-            Comp(CompClause),
+            Comp(Vec<CompClause>),
             // The remaining elements, and whether a trailing comma followed.
             More(Vec<T>, bool),
         }
@@ -1321,6 +1370,11 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             )
             .map(StatementNode::Nonlocal);
 
+        // `pass` does nothing: an empty group of statements. Blaze blocks may
+        // be empty already (`{ }`), but code pasted from Python says `pass`,
+        // and as a name it failed at run time as undefined.
+        let pass_stmt = just(Token::KwPass).to(group(Vec::new()));
+
         let global_stmt = just(Token::KwGlobal)
             .ignore_then(
                 select! { Token::Identifier(s) => s }
@@ -1861,6 +1915,7 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             .or(break_stmt)
             .or(continue_stmt)
             .or(global_stmt)
+            .or(pass_stmt)
             .or(nonlocal_stmt)
             .or(throw_stmt)
             .or(assert_stmt)
@@ -2150,6 +2205,12 @@ pub fn class_parser() -> impl Parser<Token, ClassDef, Error = Simple<Token>> {
             for m in members {
                 match m {
                     ClassMember::Annotation(name, ty) => annotated.push((name, ty, None)),
+                    // `class E: pass` -- an empty class, the usual way to
+                    // declare an error type -- has nothing to keep.
+                    ClassMember::Field(Statement {
+                        node: StatementNode::IfBlock { condition: Expr::Bool(true), body, else_body: None },
+                        ..
+                    }) if body.is_empty() => {}
                     ClassMember::Field(f) => {
                         if let StatementNode::Assignment { names, types, values, .. } = &f.node {
                             if let ([name], [Some(ty)], [value]) =

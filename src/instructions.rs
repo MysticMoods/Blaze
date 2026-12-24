@@ -951,6 +951,11 @@ pub enum IterState {
     /// arguments is empty, so an all-sources-agreed step over zero sources must
     /// *not* yield an endless run of empty tuples — the state records that.
     Zipped { sources: Vec<Value> },
+    /// Every element of every iterable `outer` yields, in turn -- what a
+    /// comprehension with several `for` clauses is built from. `inner` is the
+    /// iterator being drained, taken from `outer` only once the last one is
+    /// spent, so it is created exactly when Python would create it.
+    Chained { outer: Value, inner: Option<Value> },
 }
 
 /// A builtin with re-entrant access to the VM, and named parameters.
@@ -1248,10 +1253,24 @@ pub fn format_float(f: f64) -> String {
     // switches to exponent notation once the decimal exponent leaves
     // `-4 <= e < 16`. Rust's `Display` never switches, so `1e30` printed as
     // `1000000000000000000000000000000` and `1e-7` as `0.0000001`.
+    //
+    // The exponent is that of the shortest round-tripping digits, which is
+    // what Python reads. `log10` alone rounds near a power of ten --
+    // `log10(9999999999999998.0)` is exactly 16.0 -- so there it is read off
+    // the digits themselves.
     let exponent = if f == 0.0 {
         0
     } else {
-        f.abs().log10().floor() as i32
+        let log = f.abs().log10();
+        if (log - log.round()).abs() < 1e-9 {
+            let digits = format!("{:e}", f);
+            digits
+                .rsplit_once('e')
+                .and_then(|(_, e)| e.parse().ok())
+                .unwrap_or(log.floor() as i32)
+        } else {
+            log.floor() as i32
+        }
     };
     if !(-4..16).contains(&exponent) {
         return format_exponential(f);
