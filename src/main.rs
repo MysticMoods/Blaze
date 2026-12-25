@@ -44,8 +44,8 @@ fn print_usage() {
     println!("  blaze new <name> [--template app|freestanding|wasm|pico]");
     println!("                            Create a new Blaze project with a capability manifest");
     println!("  blaze run <file>          Compile and execute a Blaze script");
-    println!("  blaze check [--strict|--freestanding] <file>");
-    println!("                            Typecheck a Blaze file without executing it");
+    println!("  blaze check [--advisory|--strict|--freestanding] <file>");
+    println!("                            Typecheck a Blaze file without executing it (default: advisory)");
     println!("  blaze build [--target <target>] [--debug|-O0] [--linker <linker.ld>] [-o <out>] <file>");
     println!("  blaze compile [target] <file>");
     println!("                            Build a script. Targets: {}", targets::Target::ALL);
@@ -315,7 +315,7 @@ fn run_new(args: &[String]) -> bool {
 }
 
 fn run_check(args: &[String]) -> bool {
-    let mut mode = typechecker::CheckMode::Strict;
+    let mut mode = typechecker::CheckMode::Advisory;
     let mut file: Option<&str> = None;
     for arg in args {
         match arg.as_str() {
@@ -330,7 +330,7 @@ fn run_check(args: &[String]) -> bool {
         }
     }
     let Some(path_arg) = file else {
-        eprintln!("Usage: blaze check [--strict|--freestanding] <file>");
+        eprintln!("Usage: blaze check [--advisory|--strict|--freestanding] <file>");
         return false;
     };
     let path = match targets::resolve_blaze_file(path_arg) {
@@ -360,9 +360,27 @@ fn run_check(args: &[String]) -> bool {
             }
         };
     }
+    let warnings = typechecker::collect_warnings(&program);
+    for warning in &warnings {
+        diagnostics::emit(&diagnostics::Diagnostic {
+            severity: diagnostics::Severity::Warning,
+            code: Some("W0001"),
+            title: "warning",
+            file: &name,
+            source: &code,
+            span: warning.span.clone(),
+            message: warning.message.clone(),
+            help: None,
+        });
+    }
     match typechecker::check_program_with_mode(&program, mode) {
         Ok(()) => {
-            println!("✅ {} passed {:?} check", name, mode);
+            if warnings.is_empty() {
+                println!("✅ {} passed {:?} check", name, mode);
+            } else {
+                let noun = if warnings.len() == 1 { "warning" } else { "warnings" };
+                println!("✅ {} passed {:?} check ({} {})", name, mode, warnings.len(), noun);
+            }
             true
         }
         Err(errors) => {

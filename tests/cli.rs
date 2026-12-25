@@ -1091,3 +1091,22 @@ fn a_traceback_names_each_module_frame_in_order() {
     );
     assert!(err.contains("RuntimeError: Circular import: cyc_a -> cyc_b -> cyc_a"), "{}", err);
 }
+
+#[test]
+fn blaze_check_defaults_to_advisory_and_emits_warnings() {
+    let sandbox = Sandbox::new("check_advisory");
+    sandbox.write(
+        "untyped.bl",
+        "def add(a, b) {\n    return a + b\n}\nn: int = \"oops\"\nprint(add(1, 2))\n",
+    );
+
+    let default_run = sandbox.run(&["check", "untyped.bl"]);
+    assert!(default_run.status.success(), "{}", stderr(&default_run));
+    assert!(stdout(&default_run).contains("Advisory"), "{}", stdout(&default_run));
+    assert!(stdout(&default_run).contains("warning"), "{}", stdout(&default_run));
+    assert!(stderr(&default_run).contains("warning[W0001]"), "{}", stderr(&default_run));
+
+    let strict_run = sandbox.run(&["check", "--strict", "untyped.bl"]);
+    assert!(!strict_run.status.success());
+    assert!(stderr(&strict_run).contains("error[E0003]"), "{}", stderr(&strict_run));
+}
