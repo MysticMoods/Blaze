@@ -2480,6 +2480,9 @@ fn load_thread() -> Value {
                         Err(_) => None,
                     });
                     let stream = chumsky::Stream::from_iter(code.len()..code.len(), iter);
+                    if crate::lexer::check_syntax_limits(code).is_err() {
+                        return;
+                    }
                     match crate::parser::program_parser().parse(stream) {
                         Ok(mut ast_tree) => {
                             // Of the top-level statements only the imports run

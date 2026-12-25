@@ -165,6 +165,9 @@ fn build_interpolation(raw: &str, span: std::ops::Range<usize>) -> Result<Expr, 
                         format!("invalid input in interpolated string: {{{}}}", source.trim()),
                     ));
                 }
+                if let Err((_, msg)) = crate::lexer::check_syntax_limits(expression) {
+                    return Err(Simple::custom(span, msg));
+                }
                 let tokens = Token::lexer(expression)
                     .spanned()
                     .filter_map(|(t, s)| t.ok().map(|tok| (tok, s)));

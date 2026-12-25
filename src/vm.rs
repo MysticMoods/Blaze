@@ -4256,6 +4256,14 @@ impl VM {
                 crate::lexer::describe_invalid(&code[bad.clone()])
             ));
         }
+        if let Err((span, msg)) = crate::lexer::check_syntax_limits(code) {
+            let line = code[..span.start].matches('\n').count() + 1;
+            let column = span.start - code[..span.start].rfind('\n').map(|i| i + 1).unwrap_or(0) + 1;
+            return Err(format!(
+                "Syntax error in module {} at line {}, column {}: {}",
+                name, line, column, msg
+            ));
+        }
         let lex = crate::lexer::Token::lexer(code);
         let iter = lex.spanned().filter_map(|(t, s)| match t {
             Ok(token) => Some((token, s)),

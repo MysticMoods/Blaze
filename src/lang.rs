@@ -652,7 +652,9 @@ fn first_binding(
 /// The program, or `None` if it does not lex and parse — the same conditions
 /// under which `blaze run` would refuse it.
 fn parse(source: &str) -> Option<crate::ast::Program> {
-    if !crate::lexer::invalid_spans(source).is_empty() {
+    if !crate::lexer::invalid_spans(source).is_empty()
+        || crate::lexer::check_syntax_limits(source).is_err()
+    {
         return None;
     }
     let tokens = crate::lexer::Token::lexer(source)
@@ -848,6 +850,14 @@ fn check_for_target(source: &str, target: Option<&str>) -> Vec<Diagnostic> {
                 severity: "error",
             })
             .collect();
+    }
+
+    if let Err((span, message)) = crate::lexer::check_syntax_limits(source) {
+        return vec![Diagnostic {
+            message,
+            span,
+            severity: "error",
+        }];
     }
 
     let tokens = crate::lexer::Token::lexer(source)

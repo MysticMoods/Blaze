@@ -429,6 +429,151 @@ pub fn invalid_spans(code: &str) -> Vec<std::ops::Range<usize>> {
     spans
 }
 
+/// Maximum bracket/brace/paren nesting depth accepted by the parser.
+/// Keeps hostile deeply nested input from aborting the process via stack
+/// overflow or panicking inside chumsky's `stacker`.
+pub const MAX_NESTING_DEPTH: usize = 512;
+
+/// Maximum chained operators in a single expression. Flat left-deep chains
+/// like `1 + 1 + ...` (100k terms) build ASTs deep enough to overflow the
+/// native stack during drop, typechecking, or compilation.
+pub const MAX_EXPR_CHAIN: usize = 1024;
+
+/// Reject input whose bracket nesting or operator chain depth would overflow
+/// the native stack during parsing or AST traversal.
+pub fn check_syntax_limits(code: &str) -> Result<(), (std::ops::Range<usize>, String)> {
+    let mut chain_stack: Vec<usize> = vec![0];
+    let mut prev_was_value = false;
+
+    for (token, span) in Token::lexer(code).spanned() {
+        let Ok(tok) = token else {
+            continue;
+        };
+        match tok {
+            Token::LeftParen | Token::LeftBracket | Token::LeftBrace => {
+                if chain_stack.len() >= MAX_NESTING_DEPTH {
+                    return Err((
+                        span,
+                        format!("nesting depth exceeds limit of {MAX_NESTING_DEPTH}"),
+                    ));
+                }
+                chain_stack.push(0);
+                prev_was_value = false;
+            }
+            Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                if chain_stack.len() > 1 {
+                    chain_stack.pop();
+                }
+                if let Some(top) = chain_stack.last_mut() {
+                    *top = 0;
+                }
+                prev_was_value = true;
+            }
+            Token::Plus
+            | Token::Minus
+            | Token::Multiply
+            | Token::Divide
+            | Token::FloorDivide
+            | Token::Modulo
+            | Token::Power
+            | Token::Shl
+            | Token::Shr
+            | Token::Ampersand
+            | Token::Pipe
+            | Token::PipeArrow
+            | Token::Caret
+            | Token::Tilde
+            | Token::Equals
+            | Token::NotEquals
+            | Token::LessThan
+            | Token::LessThanEq
+            | Token::GreaterThan
+            | Token::GreaterThanEq
+            | Token::Coalesce
+            | Token::KwAnd
+            | Token::KwOr
+            | Token::KwNot
+            | Token::KwIs
+            | Token::KwIn => {
+                if let Some(top) = chain_stack.last_mut() {
+                    *top += 1;
+                    if *top > MAX_EXPR_CHAIN {
+                        return Err((
+                            span,
+                            format!(
+                                "expression too deeply chained (exceeds limit of {MAX_EXPR_CHAIN} operators)"
+                            ),
+                        ));
+                    }
+                }
+                prev_was_value = false;
+            }
+            Token::Comma
+            | Token::Semicolon
+            | Token::Colon
+            | Token::Assign
+            | Token::PlusAssign
+            | Token::MinusAssign
+            | Token::MulAssign
+            | Token::DivAssign
+            | Token::FloorDivAssign
+            | Token::ModAssign
+            | Token::PowAssign
+            | Token::KwDef
+            | Token::KwClass
+            | Token::KwIf
+            | Token::KwElif
+            | Token::KwElse
+            | Token::KwWhile
+            | Token::KwFor
+            | Token::KwReturn
+            | Token::KwYield
+            | Token::KwImport
+            | Token::KwFrom
+            | Token::KwTry
+            | Token::KwCatch
+            | Token::KwExcept
+            | Token::KwFinally
+            | Token::KwWith
+            | Token::KwMatch
+            | Token::KwCase
+            | Token::KwBreak
+            | Token::KwContinue
+            | Token::KwPass
+            | Token::KwThrow
+            | Token::KwAssert
+            | Token::KwDel
+            | Token::KwGlobal
+            | Token::KwNonlocal => {
+                if let Some(top) = chain_stack.last_mut() {
+                    *top = 0;
+                }
+                prev_was_value = false;
+            }
+            Token::Identifier(_)
+            | Token::IntVal(_)
+            | Token::FloatVal(_)
+            | Token::StringVal(_)
+            | Token::FStringVal(_)
+            | Token::BytesVal(_)
+            | Token::KwTrue
+            | Token::KwFalse
+            | Token::KwNil
+            | Token::KwSuper => {
+                // Two adjacent values without an operator indicate a new statement.
+                if prev_was_value {
+                    if let Some(top) = chain_stack.last_mut() {
+                        *top = 0;
+                    }
+                }
+                prev_was_value = true;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Token {
     /// If this token is a keyword, its spelling.
     ///
@@ -684,5 +829,19 @@ mod tests {
             lex("1 # trailing\n2"),
             vec![Token::IntVal("1".into()), Token::IntVal("2".into())]
         );
+    }
+
+    #[test]
+    fn syntax_limits_reject_deep_nesting_and_long_chains() {
+        assert!(check_syntax_limits(&format!("x = {}1{}", "[".repeat(50), "]".repeat(50))).is_ok());
+        assert!(check_syntax_limits(&format!("x = {}1{}", "[".repeat(5000), "]".repeat(5000))).is_err());
+        assert!(check_syntax_limits(&format!("x = {}1{}", "(".repeat(20000), ")".repeat(20000))).is_err());
+        let long_chain = format!("print({})", std::iter::repeat_n("1", 2000).collect::<Vec<_>>().join(" + "));
+        assert!(check_syntax_limits(&long_chain).is_err());
+        // Many separate statements and list elements must not trip the chain limit.
+        let many_stmts = "a + b\n".repeat(2000);
+        assert!(check_syntax_limits(&many_stmts).is_ok());
+        let big_list = format!("xs = [{}]", std::iter::repeat_n("1", 2000).collect::<Vec<_>>().join(", "));
+        assert!(check_syntax_limits(&big_list).is_ok());
     }
 }

@@ -411,6 +411,9 @@ impl Engine {
             let message = crate::lexer::describe_invalid(&source[bad.clone()]);
             return Err(Error::at(Stage::Syntax, "SyntaxError", message, source, bad.start));
         }
+        if let Err((span, message)) = crate::lexer::check_syntax_limits(source) {
+            return Err(Error::at(Stage::Syntax, "SyntaxError", message, source, span.start));
+        }
         let tokens = crate::lexer::Token::lexer(source)
             .spanned()
             .filter_map(|(t, span)| t.ok().map(|t| (t, span)));

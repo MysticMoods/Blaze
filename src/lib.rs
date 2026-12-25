@@ -189,7 +189,23 @@ pub fn report_invalid_input(code: &str, file: &str) -> bool {
             help: None,
         });
     }
-    !bad.is_empty()
+    if !bad.is_empty() {
+        return true;
+    }
+    if let Err((span, msg)) = lexer::check_syntax_limits(code) {
+        diagnostics::emit(&diagnostics::Diagnostic {
+            severity: diagnostics::Severity::Error,
+            code: Some("E0002"),
+            title: "syntax limit exceeded",
+            file,
+            source: code,
+            span: Some(span),
+            message: msg,
+            help: None,
+        });
+        return true;
+    }
+    false
 }
 
 /// Parse-check a program and return the first error's line, column, and byte
