@@ -496,7 +496,34 @@ fn dict_literal_of(entries: Vec<(Expr, Expr)>) -> Expr {
 /// the contents of `{...}` holes without going through `statement_parser`.
 pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + Clone {
     recursive(|expr| {
-        let value = select! {
+        let trailing_dot_float = filter_map(|span, tok: Token| match tok {
+            Token::IntVal(text)
+                if !text.starts_with("0x")
+                    && !text.starts_with("0X")
+                    && !text.starts_with("0b")
+                    && !text.starts_with("0B")
+                    && !text.starts_with("0o")
+                    && !text.starts_with("0O") =>
+            {
+                Ok(text)
+            }
+            other => Err(Simple::expected_input_found(span, Vec::new(), Some(other))),
+        })
+            .then_ignore(just(Token::Dot))
+            .then_ignore(
+                filter(|t: &Token| matches!(t, Token::Identifier(_)) || t.keyword_name().is_some())
+                    .not()
+                    .rewind()
+                    .ignored()
+                    .or(end()),
+            )
+            .try_map(|text, span| {
+                format!("{text}.")
+                    .parse::<f64>()
+                    .map(Expr::Float)
+                    .map_err(|_| Simple::custom(span, format!("invalid float literal '{text}.'")))
+            });
+        let value = trailing_dot_float.or(select! {
             Token::IntVal(text) => int_literal(&text),
             Token::FloatVal(s) => Expr::Float(s.parse::<f64>().unwrap()),
             Token::StringVal(s) => Expr::String(s),
@@ -505,7 +532,7 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             Token::KwNil => Expr::Nil,
             Token::KwTrue => Expr::Bool(true),
             Token::KwFalse => Expr::Bool(false),
-        };
+        });
         
         // The `for x in it [if cond]...` tail shared by every comprehension
         // form, one or more times, each `for` with any number of `if`s (joined
@@ -1135,11 +1162,39 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
                 right: Box::new(r),
             })
             .boxed();
+        let lambda_param = select! { Token::Identifier(s) => s }
+            .then(just(Token::Assign).ignore_then(const_expr_parser()).or_not())
+            .map(|(name, default)| Param {
+                name,
+                ty: BlazeType::Any,
+                default,
+            });
         let lambda = just(Token::KwLambda)
             .ignore_then(
-                select! { Token::Identifier(s) => s }
+                lambda_param
                     .separated_by(just(Token::Comma))
-                    .allow_trailing(),
+                    .allow_trailing()
+                    .try_map(|params: Vec<Param>, span| {
+                        let mut seen = std::collections::HashSet::new();
+                        let mut saw_default = false;
+                        for p in &params {
+                            if !seen.insert(p.name.as_str()) {
+                                return Err(Simple::custom(
+                                    span.clone(),
+                                    format!("duplicate parameter '{}' in lambda", p.name),
+                                ));
+                            }
+                            if p.default.is_some() {
+                                saw_default = true;
+                            } else if saw_default {
+                                return Err(Simple::custom(
+                                    span,
+                                    "non-default parameter follows default parameter",
+                                ));
+                            }
+                        }
+                        Ok(params)
+                    }),
             )
             .then_ignore(just(Token::Colon))
             .then(expr.clone())
@@ -2880,5 +2935,24 @@ mod nesting_tests {
         assert_eq!((line, col), (2, 13), "got {msg}");
         assert!(msg.contains("')'"), "got {msg}");
         assert!(!msg.contains("RightParen"), "got {msg}");
+    }
+
+    #[test]
+    fn parses_lambda_defaults_short_floats_and_unicode_idents() {
+        use chumsky::Parser;
+        use logos::Logos;
+        let parse_ok = |src: &str| {
+            let tokens = crate::lexer::Token::lexer(src)
+                .spanned()
+                .filter_map(|(t, s)| t.ok().map(|t| (t, s)));
+            let stream = chumsky::Stream::from_iter(src.len()..src.len(), tokens);
+            super::program_parser().parse(stream)
+        };
+        assert!(parse_ok("f = lambda a, b=2: a + b").is_ok());
+        assert!(parse_ok("f = lambda a=1, b: a + b").is_err());
+        assert!(parse_ok("f = lambda a, a: a").is_err());
+        assert!(parse_ok("x = .5 + 5.").is_ok());
+        assert!(parse_ok("r = 1..4").is_ok());
+        assert!(parse_ok("café = 1\nα = café + 2").is_ok());
     }
 }

@@ -258,7 +258,7 @@ pub enum Token {
 
 
     // --- Identifiers ---
-    #[regex("[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
+    #[regex(r"[\p{XID_Start}_][\p{XID_Continue}]*", |lex| lex.slice().to_string())]
     Identifier(String),
 
     // --- Syntax Symbols ---
@@ -347,6 +347,7 @@ pub enum Token {
 
     // Stored as a String so Token can derive Hash, which chumsky requires.
     #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9]+)?", |lex| lex.slice().replace('_', ""))]
+    #[regex(r"\.[0-9][0-9_]*([eE][+-]?[0-9]+)?", |lex| lex.slice().replace('_', ""))]
     #[regex(r"[0-9][0-9_]*[eE][+-]?[0-9]+", |lex| lex.slice().replace('_', ""))]
     FloatVal(String),
 

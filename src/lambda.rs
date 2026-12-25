@@ -88,10 +88,7 @@ fn lift(
             node: StatementNode::NestedFunction(Box::new(FunctionDef {
                 name: name.clone(),
                 decorators: Vec::new(),
-                params: params
-                    .iter()
-                    .map(|p| Param { name: p.clone(), ty: BlazeType::Any, default: None })
-                    .collect(),
+                params: params.clone(),
                 kwonly: 0,
                 vararg: None,
                 kwarg: None,

@@ -360,7 +360,7 @@ pub enum Expr {
     /// just before the statement that holds it, and leaves the name in its
     /// place. No pass after parsing ever sees one.
     Lambda {
-        params: Vec<String>,
+        params: Vec<Param>,
         body: Box<Expr>,
     },
     /// `*xs` — or `**d` when `map` is set — in a call's argument list, and
