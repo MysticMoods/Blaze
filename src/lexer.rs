@@ -481,6 +481,78 @@ impl Token {
             _ => None,
         }
     }
+
+    /// A short, human-readable name for error messages (e.g. `'='`, `')'`,
+    /// `identifier 'x'`, `'as'`), instead of Rust's `Debug` variant names.
+    pub fn display_name(&self) -> String {
+        if let Some(kw) = self.keyword_name() {
+            return format!("'{kw}'");
+        }
+        match self {
+            Token::Identifier(s) => format!("identifier '{s}'"),
+            Token::IntVal(s) => format!("integer {s}"),
+            Token::FloatVal(s) => format!("float {s}"),
+            Token::StringVal(s) => {
+                if s.len() <= 24 {
+                    format!("string {s:?}")
+                } else {
+                    "string".to_string()
+                }
+            }
+            Token::FStringVal(_) => "f-string".to_string(),
+            Token::BytesVal(_) => "bytes literal".to_string(),
+            Token::LeftParen => "'('".to_string(),
+            Token::RightParen => "')'".to_string(),
+            Token::LeftBrace => "'{'".to_string(),
+            Token::RightBrace => "'}'".to_string(),
+            Token::LeftBracket => "'['".to_string(),
+            Token::RightBracket => "']'".to_string(),
+            Token::Dot => "'.'".to_string(),
+            Token::Colon => "':'".to_string(),
+            Token::Walrus => "':='".to_string(),
+            Token::Comma => "','".to_string(),
+            Token::Semicolon => "';'".to_string(),
+            Token::At => "'@'".to_string(),
+            Token::PowAssign => "'**='".to_string(),
+            Token::FloorDivAssign => "'//='".to_string(),
+            Token::PlusAssign => "'+='".to_string(),
+            Token::MinusAssign => "'-='".to_string(),
+            Token::MulAssign => "'*='".to_string(),
+            Token::DivAssign => "'/='".to_string(),
+            Token::ModAssign => "'%='".to_string(),
+            Token::Arrow => "'->'".to_string(),
+            Token::Assign => "'='".to_string(),
+            Token::Equals => "'=='".to_string(),
+            Token::NotEquals => "'!='".to_string(),
+            Token::GreaterThanEq => "'>='".to_string(),
+            Token::LessThanEq => "'<='".to_string(),
+            Token::GreaterThan => "'>'".to_string(),
+            Token::LessThan => "'<'".to_string(),
+            Token::Plus => "'+'".to_string(),
+            Token::Minus => "'-'".to_string(),
+            Token::Power => "'**'".to_string(),
+            Token::Multiply => "'*'".to_string(),
+            Token::FloorDivide => "'//'".to_string(),
+            Token::Divide => "'/'".to_string(),
+            Token::Modulo => "'%'".to_string(),
+            Token::Shl => "'<<'".to_string(),
+            Token::Shr => "'>>'".to_string(),
+            Token::Ampersand => "'&'".to_string(),
+            Token::Pipe => "'|'".to_string(),
+            Token::PipeArrow => "'|>'".to_string(),
+            Token::Ellipsis => "'...'".to_string(),
+            Token::DotDot => "'..'".to_string(),
+            Token::DotDotEq => "'..='".to_string(),
+            Token::Caret => "'^'".to_string(),
+            Token::Tilde => "'~'".to_string(),
+            Token::Question => "'?'".to_string(),
+            Token::Coalesce => "'??'".to_string(),
+            Token::QuestionDot => "'?.'".to_string(),
+            Token::Error => "invalid token".to_string(),
+            // Keywords are handled above by `keyword_name()`.
+            _ => format!("{self:?}"),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -198,7 +198,7 @@ pub fn parse_hint(source: &str, span: &Range<usize>, found: Option<&str>) -> Opt
     if trimmed.ends_with(':') && (trimmed.starts_with("def ") || trimmed.starts_with("if ") || trimmed.starts_with("for ") || trimmed.starts_with("while ") || trimmed.starts_with("class ")) {
         return Some("Blaze uses `{ ... }` braces for blocks instead of Python-style `:`".to_string());
     }
-    if found == Some("=") {
+    if matches!(found, Some("=" | "'='")) {
         return Some("Use `==` for comparison, or check assignment syntax".to_string());
     }
     if trimmed.contains("->") && !trimmed.contains('{') && trimmed.starts_with("def ") {

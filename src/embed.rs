@@ -417,13 +417,7 @@ impl Engine {
         let stream = chumsky::Stream::from_iter(source.len()..source.len(), tokens);
         crate::parser::program_parser().parse(stream).map_err(|errors| {
             let first = &errors[0];
-            let message = match first.reason() {
-                chumsky::error::SimpleReason::Custom(reason) => reason.clone(),
-                _ => match first.found() {
-                    Some(token) => format!("unexpected {:?}", token),
-                    None => "unexpected end of input".to_string(),
-                },
-            };
+            let message = crate::format_parse_error(first);
             Error::at(Stage::Syntax, "SyntaxError", message, source, first.span().start)
         })
     }

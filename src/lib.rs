@@ -111,20 +111,49 @@ pub fn line_col(code: &str, offset: usize) -> (usize, usize, &str) {
     (line_num, clamped - line_start + 1, &code[line_start..line_end])
 }
 
-/// Print parser errors with a line, column, and source snippet rather than a
-/// raw Debug dump. Full diagnostics (carets, error codes) come later.
+/// Format a chumsky parse error with human token names and expected items.
+#[doc(hidden)]
+pub fn format_parse_error(e: &chumsky::error::Simple<Token>) -> String {
+    match e.reason() {
+        chumsky::error::SimpleReason::Custom(reason) => reason.clone(),
+        _ => {
+            let mut msg = match e.found() {
+                Some(tok) => format!("unexpected {}", tok.display_name()),
+                None => "unexpected end of input".to_string(),
+            };
+            let mut expected: Vec<String> = Vec::new();
+            for item in e.expected() {
+                let name = match item {
+                    Some(tok) => tok.display_name(),
+                    None => "end of input".to_string(),
+                };
+                if !expected.contains(&name) {
+                    expected.push(name);
+                }
+            }
+            if !expected.is_empty() && expected.len() <= 5 {
+                let list = match expected.len() {
+                    1 => expected[0].clone(),
+                    2 => format!("{} or {}", expected[0], expected[1]),
+                    _ => {
+                        let last = expected.pop().unwrap();
+                        format!("{}, or {}", expected.join(", "), last)
+                    }
+                };
+                msg.push_str(&format!(", expected {list}"));
+            }
+            msg
+        }
+    }
+}
+
+/// Print parser errors with a line, column, source snippet, and human token names.
 #[doc(hidden)]
 pub fn report_parse_errors(code: &str, file: &str, errors: &[chumsky::error::Simple<Token>]) {
     for e in errors {
         let span = e.span();
-        let message = match e.reason() {
-            chumsky::error::SimpleReason::Custom(reason) => reason.clone(),
-            _ => match e.found() {
-                Some(tok) => format!("unexpected {:?}", tok),
-                None => "unexpected end of input".to_string(),
-            },
-        };
-        let found_str = e.found().map(|t| format!("{t:?}"));
+        let message = format_parse_error(e);
+        let found_str = e.found().map(Token::display_name);
         let help = diagnostics::parse_hint(code, &span, found_str.as_deref());
         diagnostics::emit(&diagnostics::Diagnostic {
             severity: diagnostics::Severity::Error,

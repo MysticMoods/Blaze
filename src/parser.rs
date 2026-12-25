@@ -1683,7 +1683,28 @@ pub fn statement_parser() -> impl Parser<Token, Statement, Error = Simple<Token>
             )
             .map(StatementNode::Return);
 
-        let expr_stmt = expr.clone().map(StatementNode::ExprStatement);
+        // A bare expression statement may never be followed by an assignment
+        // operator or comma; refusing to succeed there keeps a malformed
+        // assignment's error at the RHS mistake instead of backtracking to `=`.
+        let not_assign_or_comma = choice((
+            just(Token::Assign),
+            just(Token::PlusAssign),
+            just(Token::MinusAssign),
+            just(Token::MulAssign),
+            just(Token::DivAssign),
+            just(Token::FloorDivAssign),
+            just(Token::ModAssign),
+            just(Token::PowAssign),
+            just(Token::Comma),
+        ))
+        .not()
+        .rewind()
+        .ignored()
+        .or(end());
+        let expr_stmt = expr
+            .clone()
+            .then_ignore(not_assign_or_comma)
+            .map(StatementNode::ExprStatement);
 
         // --- patterns ---------------------------------------------------------
         //
@@ -2827,5 +2848,34 @@ mod nesting_tests {
             .unwrap();
         wait.recv_timeout(std::time::Duration::from_secs(60))
             .expect("parsing 60 levels of nesting did not finish: parse time is exponential again");
+    }
+
+    #[test]
+    fn parse_errors_point_to_the_real_mistake_with_readable_tokens() {
+        use chumsky::Parser;
+        use logos::Logos;
+        let first_err = |src: &str| {
+            let tokens = crate::lexer::Token::lexer(src)
+                .spanned()
+                .filter_map(|(t, s)| t.ok().map(|t| (t, s)));
+            let stream = chumsky::Stream::from_iter(src.len()..src.len(), tokens);
+            let errs = super::program_parser().parse(stream).unwrap_err();
+            let e = &errs[0];
+            let (line, col, _) = crate::line_col(src, e.span().start);
+            (line, col, crate::format_parse_error(e))
+        };
+
+        let (line, col, msg) = first_err("x = [1, 2, 3\nprint(x)");
+        assert_eq!((line, col), (2, 1), "got {msg}");
+        assert!(msg.contains("identifier 'print'"), "got {msg}");
+
+        let (line, col, msg) = first_err("xs = [1, 2 3]");
+        assert_eq!((line, col), (1, 12), "got {msg}");
+        assert!(msg.contains("integer 3"), "got {msg}");
+
+        let (line, col, msg) = first_err("for i in range(3) {\n    print(i))\n}");
+        assert_eq!((line, col), (2, 13), "got {msg}");
+        assert!(msg.contains("')'"), "got {msg}");
+        assert!(!msg.contains("RightParen"), "got {msg}");
     }
 }
