@@ -2064,6 +2064,7 @@ fn order_params(
     items: Vec<ParamItem>,
 ) -> Result<(Vec<Param>, usize, Option<(String, BlazeType)>, Option<String>), String> {
     let mut params = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut star: Option<Option<(String, BlazeType)>> = None;
     let mut kwonly = 0;
     let mut kwarg = None;
@@ -2073,6 +2074,9 @@ fn order_params(
         }
         match item {
             ParamItem::Param(p) => {
+                if !seen.insert(p.name.clone()) {
+                    return Err(format!("duplicate argument '{}' in function definition", p.name));
+                }
                 if star.is_some() {
                     kwonly += 1;
                 }
@@ -2082,9 +2086,19 @@ fn order_params(
                 if star.is_some() {
                     return Err("only one * is allowed in a parameter list".into());
                 }
+                if let Some((ref name, _)) = v {
+                    if !seen.insert(name.clone()) {
+                        return Err(format!("duplicate argument '{}' in function definition", name));
+                    }
+                }
                 star = Some(v);
             }
-            ParamItem::Kwargs(k) => kwarg = Some(k),
+            ParamItem::Kwargs(k) => {
+                if !seen.insert(k.clone()) {
+                    return Err(format!("duplicate argument '{}' in function definition", k));
+                }
+                kwarg = Some(k);
+            }
         }
     }
     if let Some(None) = star {
@@ -2951,6 +2965,9 @@ mod nesting_tests {
         assert!(parse_ok("f = lambda a, b=2: a + b").is_ok());
         assert!(parse_ok("f = lambda a=1, b: a + b").is_err());
         assert!(parse_ok("f = lambda a, a: a").is_err());
+        assert!(parse_ok("def f(a, a) { return a }").is_err());
+        assert!(parse_ok("def f(a, *a) { return a }").is_err());
+        assert!(parse_ok("def f(a, **a) { return a }").is_err());
         assert!(parse_ok("x = .5 + 5.").is_ok());
         assert!(parse_ok("r = 1..4").is_ok());
         assert!(parse_ok("café = 1\nα = café + 2").is_ok());

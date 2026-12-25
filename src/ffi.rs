@@ -324,7 +324,7 @@ pub fn call_ffi(
                         )
                     };
                     if ptr.is_null() {
-                        Ok(Value::Str(crate::text::Text::from(String::new())))
+                        Ok(Value::Nil)
                     } else {
                         let c_str = CStr::from_ptr(ptr);
                         Ok(Value::Str(crate::text::Text::from(

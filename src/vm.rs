@@ -421,6 +421,9 @@ impl VM {
         }));
 
         globals.insert("bool".to_string(), Value::NativeFunction(|args| {
+            if args.len() > 1 {
+                return Err(format!("TypeError: bool expected at most 1 argument, got {}", args.len()));
+            }
             // `bool()` is false, as in Python.
             Ok(Value::Bool(args.first().is_some_and(is_truthy)))
         }));
@@ -428,7 +431,10 @@ impl VM {
         // `len(x)` compiles straight to Instruction::Len, but `x.len()` goes
         // through a normal call, so the function has to exist as a value too.
         globals.insert("len".to_string(), Value::NativeFunction(|args| {
-            match args.first().ok_or("len() requires 1 argument")? {
+            if args.len() != 1 {
+                return Err(format!("TypeError: len() takes exactly 1 argument ({} given)", args.len()));
+            }
+            match &args[0] {
                 Value::Str(s) => Ok(Value::Int(s.char_count() as i64)),
                 Value::Bytes(b) => Ok(Value::Int(b.len() as i64)),
                 Value::List(l) => Ok(Value::Int(l.borrow().len() as i64)),
@@ -438,7 +444,7 @@ impl VM {
                     Ok(Value::Int(crate::instructions::range_len(r.0, r.1, r.2) as i64))
                 }
                 Value::Dict(d) => Ok(Value::Int(d.borrow().len() as i64)),
-                other => Err(format!("len() called on invalid type: {:?}", other)),
+                other => Err(format!("TypeError: object of type '{}' has no len()", type_name(other))),
             }
         }));
 
@@ -525,6 +531,9 @@ impl VM {
         // string handling be written in Blaze at all -- `urllib`'s percent
         // encoding has to see the UTF-8 of a character to encode it.
         globals.insert("ord".to_string(), Value::NativeFunction(|args| {
+            if args.len() != 1 {
+                return Err(format!("TypeError: ord() takes exactly 1 argument ({} given)", args.len()));
+            }
             let Some(Value::Str(text)) = args.first() else {
                 return Err("ord() expects a string".to_string());
             };
@@ -539,6 +548,9 @@ impl VM {
         }));
 
         globals.insert("chr".to_string(), Value::NativeFunction(|args| {
+            if args.len() != 1 {
+                return Err(format!("TypeError: chr() takes exactly 1 argument ({} given)", args.len()));
+            }
             let code = match args.first() {
                 Some(Value::Int(n)) => *n,
                 Some(Value::Bool(b)) => i64::from(*b),
@@ -2879,7 +2891,7 @@ impl VM {
                                     crate::instructions::range_len(r.0, r.1, r.2) as i64
                                 }
                                 Value::Dict(d) => d.borrow().len() as i64,
-                                _ => return Err(format!("Len called on invalid type: {:?}", val)),
+                                _ => return Err(format!("TypeError: object of type '{}' has no len()", type_name(&val))),
                             };
                             self.stack.push(Value::Int(len));
                         }
@@ -3812,7 +3824,8 @@ impl VM {
                                     l.borrow_mut()[item] = value;
                                 }
                                 other => return Err(format!(
-                                    "Cannot assign by index into {:?}", other
+                                    "TypeError: '{}' object does not support item assignment",
+                                    type_name(&other)
                                 )),
                             }
                         }
