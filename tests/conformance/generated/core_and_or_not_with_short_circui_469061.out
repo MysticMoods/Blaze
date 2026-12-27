@@ -1,0 +1,4 @@
+begin
+v1 || v2
+not v1
+end

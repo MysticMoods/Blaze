@@ -1,0 +1,6 @@
+Before and: nil
+After and: false
+Before or: false
+After or: true
+Before not: true
+After not: false

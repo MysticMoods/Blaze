@@ -1,0 +1,12 @@
+Outer loop: 1
+  Inner loop (step=2): 0
+  Inner loop (start=1, step=3): 1
+  Inner loop (start=1, step=3): 4
+Outer loop: 2
+  Inner loop (step=2): 0
+  Inner loop (step=2): 2
+  Inner loop (start=4, step=3): 4
+  Inner loop (start=4, step=3): 7
+Outer loop: 3
+  Inner loop (step=2): 0
+  Inner loop (step=2): 2

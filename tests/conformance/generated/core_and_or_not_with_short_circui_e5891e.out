@@ -1,0 +1,9 @@
+x and y
+(nil, false)
+true
+false
+x or y
+(nil, true)
+false
+x or y
+(nil, false)
