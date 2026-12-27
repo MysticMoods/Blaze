@@ -23,6 +23,12 @@
   "vm": "PASS",
   "wasm": "PASS"
  },
+ "compound_index": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
  "float_arith": {
   "c": "PASS",
   "rp2040": "REFUSED",
@@ -1896,7 +1902,7 @@
   "wasm": "REFUSED"
  },
  "generated/wide_a_dict_counting_things_c92e71": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
@@ -2316,7 +2322,7 @@
   "wasm": "REFUSED"
  },
  "generated/wide_string_concatenation_and_len_2b9f51": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
@@ -2364,7 +2370,7 @@
   "wasm": "REFUSED"
  },
  "generated/wide_string_concatenation_and_len_50c9c5": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
@@ -2508,19 +2514,19 @@
   "wasm": "REFUSED"
  },
  "generated/wide_try_catch_around_a_division_038957": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
  },
  "generated/wide_try_catch_around_a_division_3849eb": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
  },
  "generated/wide_try_catch_around_a_division_3cc308": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
@@ -2532,13 +2538,13 @@
   "wasm": "REFUSED"
  },
  "generated/wide_try_catch_around_a_division_b91e95": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
  },
  "generated/wide_try_catch_around_a_division_c07df9": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
@@ -2550,7 +2556,7 @@
   "wasm": "REFUSED"
  },
  "generated/wide_try_catch_around_a_division_ee8455": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
@@ -2572,6 +2578,12 @@
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "PASS"
+ },
+ "print_nested": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
  },
  "print_types": {
   "c": "PASS",

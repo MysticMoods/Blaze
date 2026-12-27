@@ -1,0 +1,19 @@
+# `+=` and friends on a dict entry and a list element.
+def main() -> i64 {
+    counts: dict[str, i64] = {}
+    for w in ["hi", "there", "hi"] {
+        if w not in counts {
+            counts[w] = 0
+        }
+        counts[w] += 1
+    }
+    print(counts)
+    xs = [1, 2, 3]
+    xs[0] += 10
+    xs[-1] *= 5
+    xs[1] -= 7
+    print(xs)
+    return 0
+}
+
+main()

@@ -394,6 +394,9 @@ impl Scan {
                 if !SUPPORTED_OPS.contains(operator) {
                     self.reject(format!("operator `{}`", render_op(operator)));
                 }
+                if !matches!(target, Expr::Variable(_) | Expr::PropertyAccess { .. } | Expr::Index { .. }) {
+                    self.reject("compound assignment to this target".to_string());
+                }
                 self.expr(target);
                 self.expr(value);
             }
@@ -1121,6 +1124,8 @@ Value blaze_print_arg(Value v) {
 }
 
 int val_print(Value v);
+int val_print_nested(Value v);
+int blaze_print_escaped(unsigned char b, int is_bytes);
 
 Value blaze_print_end(void) {
     int mark = blaze_print_marks[--blaze_print_depth];
@@ -1191,19 +1196,18 @@ int val_print(Value v) {
     }
     else if (v.type == VAL_STR) return printf("%s", v.str_ptr->data);
     else if (v.type == VAL_BYTES) {
-        int c = printf("b'");
+        /* The interpreter's `format_bytes`: double quotes, Python's escapes. */
+        int c = printf("b\"");
         for (int i = 0; i < v.bytes_ptr->length; i++) {
-            unsigned char b = v.bytes_ptr->data[i];
-            if (b >= 32 && b < 127 && b != '\'' && b != '\\') c += printf("%c", b);
-            else c += printf("\\x%02x", b);
+            c += blaze_print_escaped(v.bytes_ptr->data[i], 1);
         }
-        return c + printf("'");
+        return c + printf("\"");
     }
     else if (v.type == VAL_NIL) return printf("nil");
     else if (v.type == VAL_LIST) {
         int char_count = printf("[");
         for (int i = 0; i < v.list_ptr->length; i++) {
-            char_count += val_print(v.list_ptr->items[i]);
+            char_count += val_print_nested(v.list_ptr->items[i]);
             if (i < v.list_ptr->length - 1) char_count += printf(", ");
         }
         char_count += printf("]");
@@ -1211,18 +1215,55 @@ int val_print(Value v) {
     } else if (v.type == VAL_DICT) {
         int char_count = printf("{");
         for (int i = 0; i < v.dict_ptr->length; i++) {
-            char_count += val_print(v.dict_ptr->entries[i].key);
+            char_count += val_print_nested(v.dict_ptr->entries[i].key);
             char_count += printf(": ");
-            char_count += val_print(v.dict_ptr->entries[i].val);
+            char_count += val_print_nested(v.dict_ptr->entries[i].val);
             if (i < v.dict_ptr->length - 1) char_count += printf(", ");
         }
         char_count += printf("}");
         return char_count;
     } else if (v.type == VAL_OBJECT) {
-        return printf("<%s object>", v.obj_ptr->class_name);
+        /* As the interpreter prints them: an error as its message, any
+           other object as <object Name>. */
+        if (strcmp(v.obj_ptr->class_name, "Error") == 0) {
+            for (int i = 0; i < v.obj_ptr->length; i++) {
+                if (strcmp(v.obj_ptr->fields[i].name, "message") == 0 && v.obj_ptr->fields[i].val.type == VAL_STR) {
+                    return printf("%s", v.obj_ptr->fields[i].val.str_ptr->data);
+                }
+            }
+        }
+        return printf("<object %s>", v.obj_ptr->class_name);
     } else {
         return printf("<object>");
     }
+}
+
+/* One byte of a quoted string or bytes: the interpreter's `quote_str` and
+   `format_bytes` escapes. A non-ASCII UTF-8 byte of a string passes through. */
+int blaze_print_escaped(unsigned char b, int is_bytes) {
+    switch (b) {
+        case '\\': return printf("\\\\");
+        case '"': return printf("\\\"");
+        case '\n': return printf("\\n");
+        case '\r': return printf("\\r");
+        case '\t': return printf("\\t");
+        default:
+            if (b < 0x20 || b == 0x7f || (is_bytes && b > 0x7f)) return printf("\\x%02x", b);
+            return printf("%c", b);
+    }
+}
+
+/* A value inside a list or dict: a string is quoted, as `repr` shows it,
+   so ["a b"] does not read as two items. */
+int val_print_nested(Value v) {
+    if (v.type == VAL_STR) {
+        int c = printf("\"");
+        for (const unsigned char *p = (const unsigned char *)v.str_ptr->data; *p; p++) {
+            c += blaze_print_escaped(*p, 0);
+        }
+        return c + printf("\"");
+    }
+    return val_print(v);
 }
 
 /* The interpreter raises a catchable error on these; the C backend has no
@@ -4572,7 +4613,50 @@ impl Codegen {
                             this.output.push_str(&format!("{}blaze_release({});\n", this.indent(), next_tmp));
                         });
                     }
-                    _ => {}
+                    // `d[k] += 1`: container, index, current value, then the
+                    // right-hand side, as Python evaluates them. This arm was
+                    // missing and the statement compiled to nothing.
+                    Expr::Index { array, index } => {
+                        self.emit_with_temp_scope(|this| {
+                            let seq = this.temp_counter;
+                            this.temp_counter += 1;
+                            let obj_tmp = format!("obj_{}", seq);
+                            let idx_tmp = format!("idx_{}", seq);
+                            let cur_tmp = format!("cur_{}", seq);
+                            let next_tmp = format!("next_{}", seq);
+                            let o = this.transpile_subexpr_temp(array);
+                            this.output.push_str(&format!("{}Value {} = {};\n", this.indent(), obj_tmp, o));
+                            let i = this.transpile_subexpr_temp(index);
+                            this.output.push_str(&format!("{}Value {} = {};\n", this.indent(), idx_tmp, i));
+                            this.output.push_str(&format!(
+                                "{}Value {} = val_index({}, {});\n",
+                                this.indent(),
+                                cur_tmp,
+                                obj_tmp,
+                                idx_tmp
+                            ));
+                            let rhs = this.transpile_subexpr_temp(&lrhs);
+                            this.output.push_str(&format!(
+                                "{}Value {} = {}({}, {});\n",
+                                this.indent(),
+                                next_tmp,
+                                op_fn,
+                                cur_tmp,
+                                rhs
+                            ));
+                            this.output.push_str(&format!(
+                                "{}val_setindex({}, {}, {});\n",
+                                this.indent(),
+                                obj_tmp,
+                                idx_tmp,
+                                next_tmp
+                            ));
+                            this.output.push_str(&format!("{}blaze_release({});\n", this.indent(), cur_tmp));
+                            this.output.push_str(&format!("{}blaze_release({});\n", this.indent(), next_tmp));
+                        });
+                    }
+                    // `unsupported_constructs` refuses every other target.
+                    _ => unreachable!("compound assignment target not refused up front"),
                 }
             }
             StatementNode::IfBlock { condition, body, else_body } => {

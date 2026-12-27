@@ -605,7 +605,7 @@ print("strlen", strlen("blaze"))
             "thrown boom",
             "slice Blaze Hello World!",
             "find 7 -1",
-            "split [Hello, Blaze World!]",
+            "split [\"Hello\", \"Blaze World!\"]",
             "join a-b-c",
             "rep hello, c11 world!",
             "bytes 8 112 pico true",

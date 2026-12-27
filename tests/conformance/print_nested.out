@@ -1,0 +1,5 @@
+["a b", "say \"hi\"", "tab\there"]
+{"x": 1, "y z": 2}
+[1, 2.5, true, nil]
+b"ab\x00\xff\""
+caught: Division by zero
