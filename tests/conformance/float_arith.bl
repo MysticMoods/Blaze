@@ -1,0 +1,13 @@
+# Float arithmetic and how floats print.
+def main() -> i64 {
+    x: f64 = 1.5
+    y: f64 = 0.25
+    print(x + y)
+    print(x * y)
+    print(x / y)
+    print(x - 2.0)
+    print(7 / 2)
+    return 0
+}
+
+main()

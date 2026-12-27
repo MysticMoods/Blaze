@@ -1,0 +1,12 @@
+# for over range with a start, stop and step.
+def main() -> i64 {
+    total: i64 = 0
+    for i in range(3, 20, 4) {
+        print(i)
+        total = total + i
+    }
+    print(total)
+    return 0
+}
+
+main()

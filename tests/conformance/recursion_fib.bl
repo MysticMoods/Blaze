@@ -1,0 +1,16 @@
+# Recursion through a helper function.
+def fib(n: i64) -> i64 {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+def main() -> i64 {
+    print(fib(0))
+    print(fib(1))
+    print(fib(20))
+    return 0
+}
+
+main()

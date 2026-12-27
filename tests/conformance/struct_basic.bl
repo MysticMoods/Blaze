@@ -1,0 +1,17 @@
+# A struct with a method.
+struct Point {
+    x: i64
+    y: i64
+    def norm2(self) -> i64 {
+        return self.x * self.x + self.y * self.y
+    }
+}
+
+def main() -> i64 {
+    p = Point(3, 4)
+    print(p.x)
+    print(p.norm2())
+    return 0
+}
+
+main()

@@ -1,0 +1,23 @@
+# The six comparisons, printed as their numeric results via branches.
+def show(c: bool) -> i64 {
+    if c {
+        print(1)
+    } else {
+        print(0)
+    }
+    return 0
+}
+
+def main() -> i64 {
+    a: i64 = 3
+    b: i64 = 4
+    show(a < b)
+    show(a <= b)
+    show(a > b)
+    show(a >= b)
+    show(a == b)
+    show(a != b)
+    return 0
+}
+
+main()

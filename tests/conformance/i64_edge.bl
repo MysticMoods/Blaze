@@ -1,0 +1,11 @@
+# Values near the edge of a 64-bit integer.
+def main() -> i64 {
+    big: i64 = 9223372036854775807
+    print(big)
+    print(big - 1)
+    small: i64 = -9223372036854775807 - 1
+    print(small)
+    return 0
+}
+
+main()

@@ -1,0 +1,8 @@
+# Printing string literals.
+def main() -> i64 {
+    print("hello")
+    print("two words")
+    return 0
+}
+
+main()

@@ -1,0 +1,24 @@
+# break and continue inside nested loops.
+def main() -> i64 {
+    count: i64 = 0
+    for i in range(10) {
+        if i % 2 == 0 {
+            continue
+        }
+        if i > 7 {
+            break
+        }
+        j: i64 = 0
+        while true {
+            j = j + 1
+            if j >= i {
+                break
+            }
+        }
+        count = count + j
+    }
+    print(count)
+    return 0
+}
+
+main()

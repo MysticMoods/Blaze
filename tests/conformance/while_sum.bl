@@ -1,0 +1,13 @@
+# A while loop with an accumulator.
+def main() -> i64 {
+    i: i64 = 0
+    total: i64 = 0
+    while i < 10 {
+        total = total + i * i
+        i = i + 1
+    }
+    print(total)
+    return 0
+}
+
+main()

@@ -1,0 +1,20 @@
+# and / or / not short-circuit and combine.
+def side(x: i64) -> bool {
+    print(x)
+    return x > 0
+}
+
+def main() -> i64 {
+    if side(0) and side(1) {
+        print(100)
+    }
+    if side(2) or side(3) {
+        print(200)
+    }
+    if not side(-1) {
+        print(300)
+    }
+    return 0
+}
+
+main()
