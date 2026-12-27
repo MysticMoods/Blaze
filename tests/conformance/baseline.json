@@ -29,6 +29,12 @@
   "vm": "PASS",
   "wasm": "PASS"
  },
+ "float_special": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
  "floor_div_mod": {
   "c": "PASS",
   "rp2040": "REFUSED",
@@ -324,7 +330,7 @@
   "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_e0ddcb": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
@@ -624,7 +630,7 @@
   "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_af3bc0": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "REFUSED"
@@ -2568,7 +2574,7 @@
   "wasm": "PASS"
  },
  "print_types": {
-  "c": "DIFF",
+  "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "PASS"

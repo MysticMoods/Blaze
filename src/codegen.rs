@@ -1091,24 +1091,102 @@ Value val_list_of(int count, ...) {
     return list;
 }
 
+/* print(a, b, ...) evaluates every argument before printing any, as Python
+   does. C leaves the order of function arguments unspecified, so the call is
+   a comma sequence: begin, one blaze_print_arg per argument in order, end.
+   Each argument is retained, since a later one may reassign and free it. A
+   print inside an argument nests: its end prints only what it pushed. (An
+   exception raised mid-sequence leaves its entries here unreleased.) */
+Value *blaze_print_vals = NULL;
+int blaze_print_len = 0, blaze_print_cap = 0;
+int *blaze_print_marks = NULL;
+int blaze_print_depth = 0, blaze_print_marks_cap = 0;
+
+Value blaze_print_begin(void) {
+    if (blaze_print_depth == blaze_print_marks_cap) {
+        blaze_print_marks_cap = blaze_print_marks_cap ? blaze_print_marks_cap * 2 : 8;
+        blaze_print_marks = realloc(blaze_print_marks, sizeof(int) * (size_t)blaze_print_marks_cap);
+    }
+    blaze_print_marks[blaze_print_depth++] = blaze_print_len;
+    return val_nil();
+}
+
+Value blaze_print_arg(Value v) {
+    if (blaze_print_len == blaze_print_cap) {
+        blaze_print_cap = blaze_print_cap ? blaze_print_cap * 2 : 16;
+        blaze_print_vals = realloc(blaze_print_vals, sizeof(Value) * (size_t)blaze_print_cap);
+    }
+    blaze_print_vals[blaze_print_len++] = blaze_retain(v);
+    return val_nil();
+}
+
+int val_print(Value v);
+
+Value blaze_print_end(void) {
+    int mark = blaze_print_marks[--blaze_print_depth];
+    for (int i = mark; i < blaze_print_len; i++) {
+        if (i > mark) printf(" ");
+        val_print(blaze_print_vals[i]);
+        blaze_release(blaze_print_vals[i]);
+    }
+    printf("\n");
+    blaze_print_len = mark;
+    return val_nil();
+}
+
+/* Python's repr of a float, which is the interpreter's `format_float`: the
+   shortest digits that read back as the same double (the correctly rounded
+   "%.*e" at the first precision that round-trips is also the nearest), laid
+   out as CPython does -- exponent form outside 1e-4 <= |x| < 1e16, otherwise
+   positional with at least one digit after the point -- and nan/inf spelled
+   as Python spells them. "%g" was used before; its exponent cutoff moves
+   with the precision, so 1e15 printed as "1e+15". */
+static void blaze_format_float(double f, char *out, size_t cap) {
+    if (isnan(f)) { snprintf(out, cap, "nan"); return; }
+    if (isinf(f)) { snprintf(out, cap, f < 0 ? "-inf" : "inf"); return; }
+    if (f == 0.0) { snprintf(out, cap, signbit(f) ? "-0.0" : "0.0"); return; }
+    char e[40];
+    for (int p = 0; p <= 16; p++) {
+        snprintf(e, sizeof(e), "%.*e", p, f);
+        if (strtod(e, NULL) == f) break;
+    }
+    const char *s = e;
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; }
+    char d[24];
+    int nd = 0;
+    for (; *s && *s != 'e'; s++) if (*s != '.') d[nd++] = *s;
+    int n = atoi(s + 1);
+    char body[64];
+    int k = 0;
+    if (n < -4 || n >= 16) {
+        body[k++] = d[0];
+        if (nd > 1) { body[k++] = '.'; for (int i = 1; i < nd; i++) body[k++] = d[i]; }
+        snprintf(body + k, sizeof(body) - k, "e%c%02d", n < 0 ? '-' : '+', n < 0 ? -n : n);
+    } else if (n < 0) {
+        body[k++] = '0'; body[k++] = '.';
+        for (int i = 0; i < -n - 1; i++) body[k++] = '0';
+        for (int i = 0; i < nd; i++) body[k++] = d[i];
+        body[k] = 0;
+    } else if (nd <= n + 1) {
+        for (int i = 0; i < nd; i++) body[k++] = d[i];
+        for (int i = nd; i < n + 1; i++) body[k++] = '0';
+        body[k++] = '.'; body[k++] = '0'; body[k] = 0;
+    } else {
+        for (int i = 0; i <= n; i++) body[k++] = d[i];
+        body[k++] = '.';
+        for (int i = n + 1; i < nd; i++) body[k++] = d[i];
+        body[k] = 0;
+    }
+    snprintf(out, cap, "%s%s", neg ? "-" : "", body);
+}
+
 int val_print(Value v) {
     if (v.type == VAL_INT) return printf("%" PRId64, (int64_t)v.int_val);
     else if (v.type == VAL_BOOL) return printf(v.int_val ? "true" : "false");
-    /* Mirrors `format_float`: a whole number keeps its decimal point, so 2.0
-       prints as "2.0" and not "2". Otherwise the shortest representation that
-       reads back as the same double is used, matching Rust's `to_string` --
-       plain "%g" would round 0.1 to six digits. Numbers large or small enough
-       to need exponent form still print differently from the interpreter. */
     else if (v.type == VAL_FLOAT) {
-        double f = v.float_val;
-        if (isfinite(f) && f == (double)(long long)f && fabs(f) < 1e15) {
-            return printf("%.1f", f);
-        }
-        char buf[40];
-        for (int prec = 1; prec <= 17; prec++) {
-            snprintf(buf, sizeof(buf), "%.*g", prec, f);
-            if (strtod(buf, NULL) == f) break;
-        }
+        char buf[64];
+        blaze_format_float(v.float_val, buf, sizeof(buf));
         return printf("%s", buf);
     }
     else if (v.type == VAL_STR) return printf("%s", v.str_ptr->data);
@@ -1432,17 +1510,8 @@ Value val_str_from(Value v) {
     if (v.type == VAL_BOOL) return val_str(v.int_val ? "true" : "false");
     if (v.type == VAL_NIL) return val_str("nil");
     if (v.type == VAL_FLOAT) {
-        double f = v.float_val;
-        if (isfinite(f) && f == (double)(long long)f && fabs(f) < 1e15) {
-            char buf[40];
-            snprintf(buf, sizeof(buf), "%.1f", f);
-            return val_str(buf);
-        }
-        char buf[40];
-        for (int prec = 1; prec <= 17; prec++) {
-            snprintf(buf, sizeof(buf), "%.*g", prec, f);
-            if (strtod(buf, NULL) == f) break;
-        }
+        char buf[64];
+        blaze_format_float(v.float_val, buf, sizeof(buf));
         return val_str(buf);
     }
     if (v.type == VAL_OBJECT) {
@@ -5499,7 +5568,7 @@ impl Codegen {
             Expr::Int(x) => format!("val_int({})", x),
             Expr::Bool(b) => format!("val_bool({})", i32::from(*b)),
             Expr::Nil => "val_nil()".to_string(),
-            Expr::Float(x) => format!("val_float({})", x),
+            Expr::Float(x) => format!("val_float({})", c_float_literal(*x)),
             Expr::String(s) => format!("val_str({})", c_string_literal(s)),
             Expr::Bytes(b) => format!(
                 "val_bytes((const unsigned char*){}, {})",
@@ -5606,15 +5675,13 @@ impl Codegen {
             Expr::Call { callee, arguments, keywords } if keywords.is_empty() => {
                 if let Expr::Variable(ref name) = **callee {
                     if name == "print" {
-                        let mut print_code = String::new();
-                        for (i, arg) in arguments.iter().enumerate() {
+                        // Every argument before any output (see blaze_print_begin).
+                        let mut print_code = String::from("blaze_print_begin(), ");
+                        for arg in arguments {
                             let arg_code = self.transpile_subexpr_temp(arg);
-                            if i > 0 {
-                                print_code.push_str("printf(\" \"), ");
-                            }
-                            print_code.push_str(&format!("val_print({}), ", arg_code));
+                            print_code.push_str(&format!("blaze_print_arg({}), ", arg_code));
                         }
-                        print_code.push_str("printf(\"\\n\"), val_nil()");
+                        print_code.push_str("blaze_print_end()");
                         return format!("({})", print_code);
                     } else if name == "len" {
                         let arg_code = self.transpile_subexpr_temp(&arguments[0]);
@@ -6212,14 +6279,7 @@ impl Codegen {
                 let value = format!("{{ .ptr = (uint8_t*){}, .len = {} }}", c_bytes_literal(b), b.len());
                 if self.in_static_init { value } else { format!("(blaze_slice_u8){value}") }
             }
-            Expr::Float(x) => {
-                let s = format!("{}", x);
-                if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-                    format!("{}.0", s)
-                } else {
-                    s
-                }
-            }
+            Expr::Float(x) => c_float_literal(*x),
             Expr::Variable(name) => match self.symbols.get(name) {
                 Some(symbol) if !self.local_types.contains_key(name) => symbol.clone(),
                 _ => name.clone(),
@@ -7228,6 +7288,13 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
     };
     linker.process_program(entry_dir, program, None, true)?;
     Ok(linker.out)
+}
+
+/// A float literal C reads back as exactly `x`. Rust's `Debug` gives the
+/// shortest round-tripping digits and always a `.` or an exponent; `Display`
+/// wrote `1e308` as a 309-digit *integer* constant, which C cannot hold.
+fn c_float_literal(x: f64) -> String {
+    format!("{x:?}")
 }
 
 #[cfg(test)]

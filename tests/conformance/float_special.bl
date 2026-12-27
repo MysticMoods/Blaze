@@ -1,0 +1,12 @@
+# Infinities and NaN print as Python prints them.
+def main() -> i64 {
+    big: f64 = 1e308
+    inf: f64 = big * 10.0
+    print(inf)
+    print(-inf)
+    print(inf - inf)
+    print(0.0 * -1.0)
+    return 0
+}
+
+main()

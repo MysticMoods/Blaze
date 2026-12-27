@@ -1246,8 +1246,11 @@ fn quote_str(s: &str) -> String {
 /// Render a float so it stays visibly a float: `3.0`, not `3`. Without this an
 /// integral float is indistinguishable from an int in output.
 pub fn format_float(f: f64) -> String {
-    if !f.is_finite() {
-        return f.to_string();
+    if f.is_nan() {
+        return "nan".to_string(); // Python's spelling; Rust's is `NaN`
+    }
+    if f.is_infinite() {
+        return f.to_string(); // `inf` / `-inf`, as in Python
     }
     // Python's rule, and the reason this is not just `f.to_string()`: repr
     // switches to exponent notation once the decimal exponent leaves
