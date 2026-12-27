@@ -413,9 +413,13 @@ impl ScalarType {
     fn from_blaze(ty: &BlazeType) -> Result<Self, String> {
         match ty {
             BlazeType::U32 | BlazeType::Usize | BlazeType::Nil => Ok(ScalarType::U32),
-            BlazeType::I32 | BlazeType::Isize | BlazeType::Int | BlazeType::I64 | BlazeType::U64 => {
-                Ok(ScalarType::I32)
-            }
+            BlazeType::I32 | BlazeType::Isize => Ok(ScalarType::I32),
+            // These were cut to 32 bits, a silent wrong answer past 2**31.
+            // Refused until rp2040 has 64-bit (and checked) arithmetic.
+            BlazeType::Int | BlazeType::I64 | BlazeType::U64 => Err(format!(
+                "`{}` is not supported on rp2040 yet (it would be cut to 32 bits); use i32 or u32",
+                ty.render()
+            )),
             BlazeType::U16 => Ok(ScalarType::U16),
             BlazeType::I16 => Ok(ScalarType::I16),
             BlazeType::U8 => Ok(ScalarType::U8),
@@ -951,7 +955,7 @@ impl<'a> Compiler<'a> {
                     let rhs_ty = self.compile_expr(value, ctx)?;
                     self.asm.mov_lo(1, 0);
                     self.asm.pop(1, false);
-                    self.emit_binop(operator.clone(), ty, rhs_ty)?;
+                    self.emit_binop(operator.clone(), (ty, None), (rhs_ty, int_literal(value)))?;
                     self.emit_truncate(0, ty);
                     self.asm.str_imm(0, 7, slot * 4);
                 } else if let Some(GlobalValue::Static { addr, ty }) = self.globals.get(name).copied() {
@@ -961,7 +965,7 @@ impl<'a> Compiler<'a> {
                     let rhs_ty = self.compile_expr(value, ctx)?;
                     self.asm.mov_lo(1, 0);
                     self.asm.pop(1, false);
-                    self.emit_binop(operator.clone(), ty, rhs_ty)?;
+                    self.emit_binop(operator.clone(), (ty, None), (rhs_ty, int_literal(value)))?;
                     self.emit_truncate(0, ty);
                     self.asm.mov_lo(1, 0);
                     self.asm.load_u32(0, addr);
@@ -1091,6 +1095,7 @@ impl<'a> Compiler<'a> {
     fn compile_expr(&mut self, expr: &Expr, ctx: &mut FnContext) -> Result<ScalarType, String> {
         match expr {
             Expr::Int(n) => {
+                check_literal_range(*n)?;
                 self.asm.load_u32(0, *n as i32 as u32);
                 Ok(if *n >= 0 {
                     ScalarType::U32
@@ -1170,9 +1175,10 @@ impl<'a> Compiler<'a> {
                     let rty = self.compile_expr(rhs, ctx)?;
                     self.asm.mov_lo(1, 0);
                     self.asm.pop(1, false);
-                    return self.emit_binop(op.clone(), lty, rty);
+                    return self.emit_binop(op.clone(), (lty, int_literal(first)), (rty, int_literal(rhs)));
                 }
                 let mut cur_ty = self.compile_expr(first, ctx)?;
+                let mut cur_lit = int_literal(first);
                 let end_lbl = self.asm.new_label();
                 for (op, rhs) in rest {
                     self.asm.push(1, false); // stack: [lhs]
@@ -1181,7 +1187,7 @@ impl<'a> Compiler<'a> {
                     self.asm.pop(1, false); // r0 = lhs
                     self.asm.mov_lo(1, 2); // r1 = rhs
                     self.asm.push(1 << 2, false); // stack: [rhs]
-                    self.emit_binop(op.clone(), cur_ty, rty)?;
+                    self.emit_binop(op.clone(), (cur_ty, cur_lit), (rty, int_literal(rhs)))?;
                     self.asm.cmp_imm8(0, 0);
                     let cont_lbl = self.asm.new_label();
                     self.asm.b_cond(Cond::Ne, cont_lbl);
@@ -1191,6 +1197,7 @@ impl<'a> Compiler<'a> {
                     self.asm.bind(cont_lbl);
                     self.asm.pop(1, false); // r0 = rhs for next comparison
                     cur_ty = rty;
+                    cur_lit = int_literal(rhs);
                 }
                 self.asm.movs_imm8(0, 1);
                 self.asm.bind(end_lbl);
@@ -1241,7 +1248,7 @@ impl<'a> Compiler<'a> {
                 let rty = self.compile_expr(right, ctx)?;
                 self.asm.mov_lo(1, 0); // r1 = right
                 self.asm.pop(1, false); // r0 = left
-                self.emit_binop(operator.clone(), lty, rty)
+                self.emit_binop(operator.clone(), (lty, int_literal(left)), (rty, int_literal(right)))
             }
             Expr::Index { array, index } => {
                 let ptr_ty = self.compile_expr(array, ctx)?;
@@ -1431,13 +1438,34 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Each operand comes with its value when it is an integer literal.
     fn emit_binop(
         &mut self,
         op: Operator,
-        lty: ScalarType,
-        rty: ScalarType,
+        (lty, l_lit): (ScalarType, Option<i64>),
+        (rty, r_lit): (ScalarType, Option<i64>),
     ) -> Result<ScalarType, String> {
-        let signed = lty.is_signed() && rty.is_signed();
+        // Signed if either side is. A side whose every value is also a
+        // non-negative i32 -- a small literal, a u8/u16, a bool -- takes the
+        // other's signedness; a real mix of signed and u32 has no 32-bit
+        // answer and is refused. This used to be signed only when *both*
+        // sides were, so `x < 5` on an i32 compared unsigned: -1 < 5 false.
+        let fits_signed = |ty: ScalarType, lit: Option<i64>| {
+            lit.is_some_and(|v| (0..=i64::from(i32::MAX)).contains(&v))
+                || matches!(ty, ScalarType::U8 | ScalarType::U16 | ScalarType::Bool)
+        };
+        let signed = match (lty.is_signed(), rty.is_signed()) {
+            (true, true) => true,
+            (false, false) => false,
+            (true, false) if fits_signed(rty, r_lit) => true,
+            (false, true) if fits_signed(lty, l_lit) => true,
+            _ => {
+                return Err(
+                    "mixing a signed and an unsigned 32-bit operand is not supported on rp2040; cast one with `as`"
+                        .to_string(),
+                )
+            }
+        };
         let res_ty = if signed { ScalarType::I32 } else { ScalarType::U32 };
         match op {
             Operator::Add => {
@@ -1452,6 +1480,11 @@ impl<'a> Compiler<'a> {
                 self.asm.muls(0, 1);
                 Ok(res_ty)
             }
+            Operator::FloorDiv | Operator::Mod if signed => Err(
+                // The division below is unsigned, so -7 // 2 came out as a
+                // huge positive number. Refused until a signed one is tested.
+                "signed `//` and `%` are not supported on rp2040 yet; use unsigned operands".to_string(),
+            ),
             Operator::FloorDiv | Operator::Mod => {
                 let div_zero = self.asm.new_label();
                 let loop_lbl = self.asm.new_label();
@@ -1489,8 +1522,11 @@ impl<'a> Compiler<'a> {
                 self.asm.pop(1 << 4, false); // restore r4
                 self.asm.b(done);
 
+                // Division by zero raises everywhere else; here it gave 0.
+                // With no runtime to raise into, stop: UDF faults, and the
+                // fault handler halts the core.
                 self.asm.bind(div_zero);
-                self.asm.movs_imm8(0, 0);
+                self.asm.emit_u16(0xDE01); // UDF #1
                 self.asm.bind(done);
                 Ok(ScalarType::U32)
             }
@@ -1747,7 +1783,10 @@ fn collect_locals(
 
 fn eval_const_expr(expr: &Expr, globals: &HashMap<String, GlobalValue>) -> Result<u32, String> {
     match expr {
-        Expr::Int(n) => Ok(*n as i32 as u32),
+        Expr::Int(n) => {
+            check_literal_range(*n)?;
+            Ok(*n as i32 as u32)
+        }
         Expr::Bool(b) => Ok(u32::from(*b)),
         Expr::Nil => Ok(0),
         Expr::Cast { value, .. } => eval_const_expr(value, globals),
@@ -1832,6 +1871,26 @@ pub fn bin_to_uf2(image: &[u8], base_addr: u32, family_id: u32) -> Vec<u8> {
 /// Compile a pure freestanding Blaze `Program` directly into a complete RP2040 `.uf2` image.
 pub fn compile_program_to_uf2(program: &Program) -> Result<Vec<u8>, String> {
     Compiler::compile(program)
+}
+
+/// An integer literal, possibly negated.
+fn int_literal(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Int(v) => Some(*v),
+        Expr::UnaryOp { operator: Operator::Neg, operand } => match &**operand {
+            Expr::Int(v) => v.checked_neg(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A literal must fit in 32 bits, as an i32 or a u32; it used to be cut.
+fn check_literal_range(n: i64) -> Result<(), String> {
+    if n < i64::from(i32::MIN) || n > i64::from(u32::MAX) {
+        return Err(format!("integer literal {n} does not fit in 32 bits on rp2040"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
