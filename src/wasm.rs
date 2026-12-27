@@ -73,6 +73,76 @@ pub const WEB_BINDINGS: &[WebBinding] = &[
         return_tag: None,
     },
     WebBinding {
+        name: "print_str",
+        params: &[ValType::I32],
+        result: None,
+        param_types: &[BlazeTypeTag::Str],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_i32",
+        params: &[ValType::I32],
+        result: None,
+        param_types: &[BlazeTypeTag::I32],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_u32",
+        params: &[ValType::I32],
+        result: None,
+        param_types: &[BlazeTypeTag::I32],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_i64",
+        params: &[ValType::I64],
+        result: None,
+        param_types: &[],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_u64",
+        params: &[ValType::I64],
+        result: None,
+        param_types: &[],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_f64",
+        params: &[ValType::F64],
+        result: None,
+        param_types: &[],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_bool",
+        params: &[ValType::I32],
+        result: None,
+        param_types: &[BlazeTypeTag::I32],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_nil",
+        params: &[],
+        result: None,
+        param_types: &[],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_sep",
+        params: &[],
+        result: None,
+        param_types: &[],
+        return_tag: None,
+    },
+    WebBinding {
+        name: "print_end",
+        params: &[],
+        result: None,
+        param_types: &[],
+        return_tag: None,
+    },
+    WebBinding {
         name: "dom_set_text",
         params: &[ValType::I32, ValType::I32],
         result: None,
@@ -267,6 +337,33 @@ pub const WEB_BINDINGS: &[WebBinding] = &[
         return_tag: None,
     },
 ];
+
+/// The host imports a `print` call may use; all are imported once any
+/// `print` appears, since which ones are needed depends on argument types.
+const PRINT_IMPORTS: &[&str] = &[
+    "print_str", "print_i32", "print_u32", "print_i64", "print_u64", "print_f64", "print_bool",
+    "print_nil", "print_sep", "print_end",
+];
+
+/// Which import prints a value of this type, or `None` if wasm32 cannot
+/// print it the way the VM would.
+fn print_import_for(ty: &BlazeType) -> Option<&'static str> {
+    Some(match ty {
+        BlazeType::Str => "print_str",
+        BlazeType::Bool => "print_bool",
+        BlazeType::F64 | BlazeType::Float => "print_f64",
+        BlazeType::U8 | BlazeType::U16 | BlazeType::U32 | BlazeType::Usize => "print_u32",
+        BlazeType::U64 => "print_u64",
+        BlazeType::I64 => "print_i64",
+        BlazeType::Int | BlazeType::I8 | BlazeType::I16 | BlazeType::I32 | BlazeType::Isize => {
+            match ValType::from_blaze(ty) {
+                ValType::I64 => "print_i64",
+                _ => "print_i32",
+            }
+        }
+        _ => return None,
+    })
+}
 
 pub fn lookup_web_binding(name: &str) -> Option<&'static WebBinding> {
     WEB_BINDINGS.iter().find(|b| b.name == name)
@@ -988,6 +1085,7 @@ impl<'a> FuncCompiler<'a> {
 
     fn infer_expr_type(&self, expr: &Expr) -> BlazeType {
         match expr {
+            Expr::Int(v) if i32::try_from(*v).is_err() => BlazeType::I64,
             Expr::Int(_) => BlazeType::I32,
             Expr::BigInt(_) => BlazeType::I64,
             Expr::Float(_) => BlazeType::F64,
@@ -1405,12 +1503,20 @@ impl<'a> FuncCompiler<'a> {
     fn emit_expr(&mut self, expr: &Expr) -> Result<(), String> {
         match expr {
             Expr::Int(v) => {
-                self.code.push(0x41); // i32.const
-                write_sleb(&mut self.code, *v as i32 as i64);
+                // A literal past i32 is an i64 (see `infer_expr_type`); it
+                // used to be cut to its low 32 bits.
+                if i32::try_from(*v).is_ok() {
+                    self.code.push(0x41); // i32.const
+                } else {
+                    self.code.push(0x42); // i64.const
+                }
+                write_sleb(&mut self.code, *v);
                 Ok(())
             }
             Expr::BigInt(s) => {
-                let val: i64 = s.parse().unwrap_or(0);
+                let val: i64 = s.parse().map_err(|_| {
+                    format!("integer literal {s} does not fit in 64 bits on wasm32")
+                })?;
                 self.code.push(0x42); // i64.const
                 write_sleb(&mut self.code, val);
                 Ok(())
@@ -1594,7 +1700,14 @@ impl<'a> FuncCompiler<'a> {
             Expr::Instantiate { class_name, arguments, .. } => {
                 self.emit_struct_init(class_name, arguments)
             }
-            Expr::Call { callee, arguments, .. } => self.emit_call(callee, arguments),
+            Expr::Call { callee, arguments, keywords } => {
+                if !keywords.is_empty() {
+                    // Dropping them would call with the wrong arguments (or
+                    // print with the wrong `end`) and look like it worked.
+                    return Err("keyword arguments are not supported on wasm32".to_string());
+                }
+                self.emit_call(callee, arguments)
+            }
             other => Err(format!(
                 "expression {:?} is not supported in direct wasm32 emitter",
                 std::mem::discriminant(other)
@@ -1634,6 +1747,50 @@ impl<'a> FuncCompiler<'a> {
         Ok(())
     }
 
+    /// `print(a, b, ...)`. Every argument is evaluated into a temporary
+    /// first, then the pieces are written, so a call among the arguments
+    /// that prints does so before this line, as in Python. Each piece goes
+    /// to a host import chosen by its type; `print_end` emits the line.
+    fn emit_print(&mut self, args: &[Expr]) -> Result<(), String> {
+        let mut pieces: Vec<(Option<u32>, &'static str)> = Vec::new();
+        for arg in args {
+            if matches!(arg, Expr::Nil) {
+                pieces.push((None, "print_nil"));
+                continue;
+            }
+            let ty = self.infer_expr_type(arg);
+            let import = print_import_for(&ty).ok_or_else(|| {
+                format!("print of a {} value is not supported on wasm32", ty.render())
+            })?;
+            let vt = ValType::from_blaze(&ty);
+            self.emit_expr_as(arg, vt)?;
+            let (tmp, _) = self.alloc_local(None, ty);
+            self.code.push(0x21); // local.set
+            write_uleb(&mut self.code, tmp);
+            pieces.push((Some(tmp), import));
+        }
+        for (i, (tmp, import)) in pieces.iter().enumerate() {
+            if i > 0 {
+                self.call_web("print_sep");
+            }
+            if let Some(t) = tmp {
+                self.code.push(0x20); // local.get
+                write_uleb(&mut self.code, *t);
+            }
+            self.call_web(import);
+        }
+        self.call_web("print_end");
+        self.code.push(0x41); // print's value
+        write_sleb(&mut self.code, 0);
+        Ok(())
+    }
+
+    fn call_web(&mut self, name: &str) {
+        let idx = self.module.web_imports_used[name];
+        self.code.push(0x10);
+        write_uleb(&mut self.code, idx);
+    }
+
     fn emit_call(&mut self, callee: &Expr, args: &[Expr]) -> Result<(), String> {
         match callee {
             Expr::Variable(name) => {
@@ -1656,19 +1813,8 @@ impl<'a> FuncCompiler<'a> {
                     write_uleb(&mut self.code, self.module.strcontains_idx);
                     return Ok(());
                 }
-                if name == "print" && args.len() == 1 {
-                    if let Some(&idx) = self.module.web_imports_used.get("log") {
-                        self.emit_expr_as(&args[0], ValType::I32)?;
-                        self.code.push(0x10);
-                        write_uleb(&mut self.code, idx);
-                        self.code.push(0x41);
-                        write_sleb(&mut self.code, 0);
-                        return Ok(());
-                    }
-                    // No web.log imported; drop cleanly if no web import
-                    self.code.push(0x41);
-                    write_sleb(&mut self.code, 0);
-                    return Ok(());
+                if name == "print" {
+                    return self.emit_print(args);
                 }
                 if self.module.structs.contains_key(name) {
                     return self.emit_struct_init(name, args);
@@ -1734,6 +1880,72 @@ impl<'a> FuncCompiler<'a> {
         }
     }
 
+    /// Signed `//` and `%` with both operands on the stack. WebAssembly's
+    /// `div_s`/`rem_s` truncate toward zero; Python floors, so the remainder
+    /// takes the divisor's sign. Where the truncated remainder is non-zero
+    /// and its sign differs from the divisor's, the quotient is one less and
+    /// the remainder is one divisor more. Branch-free: the condition is an
+    /// i32 0/1 used as a number. A zero divisor traps, as `div_s` does.
+    fn emit_floor_div_mod(&mut self, op: &Operator, vt: ValType, ty: &BlazeType) -> Result<(), String> {
+        let wide = matches!(vt, ValType::I64);
+        let (div_s, rem_s, ne, xor, lt_s, sub, add, mul, konst) = if wide {
+            (0x7F, 0x81, 0x52, 0x85, 0x53, 0x7D, 0x7C, 0x7E, 0x42)
+        } else {
+            (0x6D, 0x6F, 0x47, 0x73, 0x48, 0x6B, 0x6A, 0x6C, 0x41)
+        };
+        let (a, _) = self.alloc_local(None, ty.clone());
+        let (b, _) = self.alloc_local(None, ty.clone());
+        let (r, _) = self.alloc_local(None, ty.clone());
+        let get = |code: &mut Vec<u8>, l: u32| {
+            code.push(0x20);
+            write_uleb(code, l);
+        };
+        self.code.push(0x21); // local.set b
+        write_uleb(&mut self.code, b);
+        self.code.push(0x21); // local.set a
+        write_uleb(&mut self.code, a);
+        let floor = matches!(op, Operator::FloorDiv);
+        if floor {
+            get(&mut self.code, a);
+            get(&mut self.code, b);
+            self.code.push(div_s);
+        }
+        // r = a rem b
+        get(&mut self.code, a);
+        get(&mut self.code, b);
+        self.code.push(rem_s);
+        self.code.push(0x22); // local.tee r
+        write_uleb(&mut self.code, r);
+        // r != 0
+        self.code.push(konst);
+        write_sleb(&mut self.code, 0);
+        self.code.push(ne);
+        // (r ^ b) < 0
+        get(&mut self.code, r);
+        get(&mut self.code, b);
+        self.code.push(xor);
+        self.code.push(konst);
+        write_sleb(&mut self.code, 0);
+        self.code.push(lt_s);
+        self.code.push(0x71); // i32.and -> fix-up needed (0 or 1)
+        if wide {
+            self.code.push(0xAD); // i64.extend_i32_u
+        }
+        if floor {
+            self.code.push(sub); // q - fix
+        } else {
+            get(&mut self.code, b);
+            self.code.push(mul); // fix * b
+            let (fix, _) = self.alloc_local(None, ty.clone());
+            self.code.push(0x21);
+            write_uleb(&mut self.code, fix);
+            get(&mut self.code, r);
+            get(&mut self.code, fix);
+            self.code.push(add); // r + fix * b
+        }
+        Ok(())
+    }
+
     fn emit_binary(&mut self, left: &Expr, op: &Operator, right: &Expr) -> Result<(), String> {
         let lt = self.infer_expr_type(left);
         let rt = self.infer_expr_type(right);
@@ -1797,6 +2009,13 @@ impl<'a> FuncCompiler<'a> {
 
         self.emit_expr_as(left, vt)?;
         self.emit_expr_as(right, vt)?;
+
+        if matches!(op, Operator::FloorDiv | Operator::Mod)
+            && !unsigned
+            && matches!(vt, ValType::I32 | ValType::I64)
+        {
+            return self.emit_floor_div_mod(op, vt, &common_blaze);
+        }
 
         let opcode: u8 = match (vt, op, unsigned) {
             // I32 arithmetic & bitwise
@@ -1987,7 +2206,7 @@ fn scan_web_calls_expr(expr: &Expr, out: &mut HashSet<String>) {
             }
             if let Expr::Variable(n) = &**callee {
                 if n == "print" {
-                    out.insert("log".to_string());
+                    out.extend(PRINT_IMPORTS.iter().map(|p| p.to_string()));
                 }
             }
             scan_web_calls_expr(callee, out);

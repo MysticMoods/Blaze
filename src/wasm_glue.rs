@@ -95,9 +95,49 @@ export async function loadBlazeWasm(wasmInput, hostOverrides = {{}}) {{
     return el && typeof el.getContext === "function" ? el.getContext("2d") : null;
   }}
 
+  // Python's repr of a float: the shortest digits that read back as the same
+  // double (JS and CPython agree on those), laid out by CPython's rules --
+  // exponent form outside 1e-4 <= |x| < 1e16, and always a decimal point.
+  function pyFloat(x) {{
+    if (Number.isNaN(x)) return "nan";
+    if (x === Infinity) return "inf";
+    if (x === -Infinity) return "-inf";
+    if (x === 0) return Object.is(x, -0) ? "-0.0" : "0.0";
+    let [mant, exp] = x.toExponential().split("e");
+    const n = parseInt(exp, 10);
+    const neg = mant[0] === "-";
+    if (neg) mant = mant.slice(1);
+    const d = mant.replace(".", "");
+    let s;
+    if (n < -4 || n >= 16) {{
+      s = d[0] + (d.length > 1 ? "." + d.slice(1) : "") + "e" + (n < 0 ? "-" : "+") +
+        String(Math.abs(n)).padStart(2, "0");
+    }} else if (n < 0) {{
+      s = "0." + "0".repeat(-n - 1) + d;
+    }} else if (d.length <= n + 1) {{
+      s = d + "0".repeat(n + 1 - d.length) + ".0";
+    }} else {{
+      s = d.slice(0, n + 1) + "." + d.slice(n + 1);
+    }}
+    return neg ? "-" + s : s;
+  }}
+
+  // `print` writes its pieces here and `print_end` emits the line.
+  let line = "";
+
   const web = {{
     log(msgPtr) {{ logger(readStr(msgPtr)); }},
     log_int(val) {{ logger(val); }},
+    print_str(p) {{ line += readStr(p); }},
+    print_i32(v) {{ line += String(v); }},
+    print_u32(v) {{ line += String(v >>> 0); }},
+    print_i64(v) {{ line += String(v); }},
+    print_u64(v) {{ line += String(BigInt.asUintN(64, v)); }},
+    print_f64(v) {{ line += pyFloat(v); }},
+    print_bool(v) {{ line += v ? "true" : "false"; }},
+    print_nil() {{ line += "nil"; }},
+    print_sep() {{ line += " "; }},
+    print_end() {{ const s = line; line = ""; logger(s); }},
     dom_set_text(selPtr, txtPtr) {{
       const el = qs(selPtr);
       if (el) el.textContent = readStr(txtPtr);

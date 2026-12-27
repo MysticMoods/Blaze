@@ -1,0 +1,22 @@
+# `//` and `%` on i64 variables: floor, divisor's sign, and exact division
+# (where no fix-up may apply).
+def main() -> i64 {
+    a: i64 = -7000000000
+    b: i64 = 3
+    c: i64 = -3
+    print(a // b)
+    print(a % b)
+    print(a // c)
+    print(a % c)
+    print(-a // c)
+    print(-a % c)
+    e: i64 = -9000000000
+    print(e // b)
+    print(e % b)
+    x: i64 = 7
+    y: i64 = -2
+    print(x // y, x % y)
+    return 0
+}
+
+main()

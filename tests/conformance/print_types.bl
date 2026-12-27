@@ -1,0 +1,37 @@
+# print renders each argument by its type, joins them with a space, and
+# evaluates every argument before printing any (Python's rules).
+def noisy(n: i64) -> i64 {
+    print("eval", n)
+    return n
+}
+
+def main() -> i64 {
+    a: i64 = 42
+    b: i64 = -7
+    big: i64 = 9007199254740993
+    t: bool = true
+    f: bool = 3 < 2
+    s: str = "text"
+    print(a)
+    print(b)
+    print(big)
+    print(t)
+    print(f)
+    print(s)
+    print(nil)
+    print(1.0)
+    print(100.0)
+    print(0.1 + 0.2)
+    print(1e15)
+    print(1e16)
+    print(0.0001)
+    print(0.00001)
+    print(-2.5e-7)
+    print(-0.0)
+    print(a, t, s, 1.5)
+    print()
+    print("x", noisy(1), noisy(2))
+    return 0
+}
+
+main()

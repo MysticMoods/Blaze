@@ -3,37 +3,43 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "break_continue": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "compare_ops": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "float_arith": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "floor_div_mod": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
+ },
+ "floor_div_mod_i64": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
  },
  "for_range": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_a_struct_with_i64_fields_and_a11eb8": {
   "c": "REFUSED",
@@ -57,31 +63,31 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_a_while_loop_that_uses_break_65b3a8": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_a_while_loop_that_uses_break_ba09b0": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_a_while_loop_that_uses_break_f6b146": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_a_while_loop_that_uses_break_f8a911": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_and_or_not_with_short_circui_07da5f": {
   "c": "PASS",
@@ -111,13 +117,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_and_or_not_with_short_circui_2f59c2": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_and_or_not_with_short_circui_469061": {
   "c": "PASS",
@@ -129,7 +135,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_and_or_not_with_short_circui_611ac5": {
   "c": "REFUSED",
@@ -147,7 +153,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_and_or_not_with_short_circui_93af74": {
   "c": "PASS",
@@ -159,7 +165,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_and_or_not_with_short_circui_9eb289": {
   "c": "REFUSED",
@@ -195,7 +201,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_and_or_not_with_short_circui_cd7b0b": {
   "c": "PASS",
@@ -237,25 +243,25 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_0634e8": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_0e74f7": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_19c84b": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_1f5cb4": {
   "c": "PASS",
@@ -267,37 +273,37 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_5698bd": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_7bba93": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_8bfdf3": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_a1ba16": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_b45ed3": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_b86d74": {
   "c": "PASS",
@@ -315,19 +321,19 @@
   "c": "DIFF",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "DIFF"
  },
  "generated/core_collatz_sequence_lengths_e10199": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_collatz_sequence_lengths_f5a908": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_comparisons_inside_if_elif_e_373aa1": {
   "c": "PASS",
@@ -417,19 +423,19 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_1665e5": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_4fd30d": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_537b55": {
   "c": "PASS",
@@ -447,31 +453,31 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_6225a7": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_6737fb": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_6bbab1": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_76ae68": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_926c80": {
   "c": "PASS",
@@ -483,19 +489,19 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_96b20c": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_9bd4a9": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_a53c34": {
   "c": "PASS",
@@ -513,61 +519,61 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_be5bf9": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_e593b8": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_digit_sums_reversing_a_numbe_feef34": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_062a94": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_11f3be": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_124a4e": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_1341e9": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_1ed9e7": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_243474": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_36fec9": {
   "c": "REFUSED",
@@ -591,25 +597,25 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_66833b": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_83b938": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_905194": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_af3bc0": {
   "c": "DIFF",
@@ -621,19 +627,19 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_df5f7c": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_float_arithmetic_with_and_pr_e733e3": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_floor_division_and_modulo_wi_191726": {
   "c": "PASS",
@@ -645,7 +651,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_floor_division_and_modulo_wi_353bb4": {
   "c": "PASS",
@@ -711,7 +717,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_2eca97": {
   "c": "PASS",
@@ -723,121 +729,121 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_4b04de": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_4b265d": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_59f03e": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_63290b": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_683d06": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_7b61c1": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_7cf614": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_83345b": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_844f85": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_8744da": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_87ffae": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_9ce555": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_a45481": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_bb2133": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_c18b90": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_cf0db2": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_d59bf3": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_e665f4": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_e9b22a": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_integer_arithmetic_with_and_f16d53": {
   "c": "PASS",
@@ -849,31 +855,31 @@
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_160ce3": {
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_1a0921": {
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_1bb0ed": {
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_22cdc3": {
   "c": "CRASH",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "DIFF"
  },
  "generated/core_integers_near_the_i64_limits_2a1207": {
   "c": "REFUSED",
@@ -897,7 +903,7 @@
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_4c9858": {
   "c": "CRASH",
@@ -921,7 +927,7 @@
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_89c024": {
   "c": "CRASH",
@@ -933,7 +939,7 @@
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_94118e": {
   "c": "REFUSED",
@@ -963,19 +969,19 @@
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_bd3c56": {
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_d63951": {
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_dae383": {
   "c": "REFUSED",
@@ -987,13 +993,13 @@
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_integers_near_the_i64_limits_f1ffdc": {
   "c": "REFUSED",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_nested_for_loops_over_range_072a7e": {
   "c": "PASS",
@@ -1005,7 +1011,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_151ac3": {
   "c": "PASS",
@@ -1017,19 +1023,19 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_195caa": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_1e2497": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_216fa7": {
   "c": "REFUSED",
@@ -1053,7 +1059,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_395993": {
   "c": "PASS",
@@ -1083,13 +1089,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_41c8e5": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_4c024e": {
   "c": "PASS",
@@ -1107,13 +1113,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_672362": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_6d0204": {
   "c": "PASS",
@@ -1131,25 +1137,25 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_7c0e3c": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_7da78c": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_83499b": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_8bd132": {
   "c": "PASS",
@@ -1173,7 +1179,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_a0e811": {
   "c": "PASS",
@@ -1197,13 +1203,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_bab57b": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_bea7f7": {
   "c": "REFUSED",
@@ -1215,7 +1221,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_c9bba1": {
   "c": "REFUSED",
@@ -1227,7 +1233,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_cfa561": {
   "c": "PASS",
@@ -1245,13 +1251,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_d43bf2": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_d655d2": {
   "c": "PASS",
@@ -1263,7 +1269,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_e4e525": {
   "c": "PASS",
@@ -1275,7 +1281,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_eaaae5": {
   "c": "PASS",
@@ -1287,7 +1293,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_f4497b": {
   "c": "PASS",
@@ -1305,13 +1311,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_nested_for_loops_over_range_fd50ae": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_0ccd86": {
   "c": "PASS",
@@ -1323,7 +1329,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_1036d7": {
   "c": "REFUSED",
@@ -1335,7 +1341,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_2be1e3": {
   "c": "REFUSED",
@@ -1347,19 +1353,19 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_37a6ac": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_4ba242": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_4cc8d8": {
   "c": "REFUSED",
@@ -1383,19 +1389,19 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_6c417e": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_90c64c": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_91e0c7": {
   "c": "REFUSED",
@@ -1407,19 +1413,19 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_946c76": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_955ae3": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_95cdae": {
   "c": "REFUSED",
@@ -1431,13 +1437,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_9ea2c9": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_9fe58b": {
   "c": "REFUSED",
@@ -1449,7 +1455,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_a7c949": {
   "c": "REFUSED",
@@ -1461,7 +1467,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_aea404": {
   "c": "REFUSED",
@@ -1473,25 +1479,25 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_d0333a": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_d2b946": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_e83014": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_recursive_functions_factoria_f6ceef": {
   "c": "PASS",
@@ -1503,13 +1509,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_1f888f": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_2869a7": {
   "c": "PASS",
@@ -1521,7 +1527,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_314cc6": {
   "c": "REFUSED",
@@ -1545,19 +1551,19 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_5b6012": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_5e55ec": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_6044a5": {
   "c": "PASS",
@@ -1575,7 +1581,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_d0ecd7": {
   "c": "PASS",
@@ -1593,7 +1599,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_df66c5": {
   "c": "PASS",
@@ -1605,7 +1611,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_several_small_functions_call_f722ca": {
   "c": "PASS",
@@ -1623,37 +1629,37 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_0be714": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_0e07c1": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_1a756d": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_26e22b": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_4329cf": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_553678": {
   "c": "PASS",
@@ -1665,67 +1671,67 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_6166db": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_695977": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_7046ff": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_774824": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_9e3919": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_a3e05f": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_b085cf": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_b53110": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_cc2337": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/core_the_integer_square_root_foun_cfeb78": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/wide_a_class_with_init_and_a_meth_02424c": {
   "c": "PASS",
@@ -1887,7 +1893,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/wide_a_list_built_with_append_and_0409c7": {
   "c": "PASS",
@@ -1935,7 +1941,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "REFUSED"
+  "wasm": "PASS"
  },
  "generated/wide_a_list_built_with_append_and_cf3c2a": {
   "c": "PASS",
@@ -1947,7 +1953,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/wide_a_list_built_with_append_and_e592fb": {
   "c": "PASS",
@@ -1965,7 +1971,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "generated/wide_a_match_statement_over_integ_0bc08b": {
   "c": "REFUSED",
@@ -2541,19 +2547,25 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "int_arith": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
+ },
+ "print_types": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
  },
  "recursion_fib": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "string_print": {
   "c": "PASS",
@@ -2565,12 +2577,12 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  },
  "while_sum": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "PASS"
  }
 }
