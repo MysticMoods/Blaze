@@ -45,6 +45,12 @@ jobs:
           BLAZE_PATH: ${{ github.workspace }}/stdlib
         run: python3 tools/verify_book_examples.py --blaze target/debug/blaze
 
+      # Every backend (VM, C, WASM in node, RP2040 compile) on tests/conformance;
+      # fails if a case that passed in baseline.json no longer does.
+      - name: Backend conformance ratchet
+        if: runner.os == 'Linux'
+        run: python3 tools/conformance/run.py --blaze target/debug/blaze --check
+
       - name: Build with no optional features
         run: cargo build --no-default-features
 

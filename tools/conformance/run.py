@@ -18,6 +18,12 @@ compile this), CRASH (panic, non-zero exit, or broken output), TIMEOUT,
 BUILT (rp2040: compiled, not run), SKIP (tool missing / no main).
 
 Writes target/conformance/report.md; prints only a short summary.
+
+The ratchet (what CI runs):
+    run.py --baseline   record every case's status in tests/conformance/baseline.json
+    run.py --check      fail if any case that passed in the baseline no longer does
+A SKIP (tool not installed) is never counted as a regression; an improvement is
+reported, and recorded by re-running with --baseline in the same commit.
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures as cf
+import json
 import os
 import re
 import shutil
@@ -37,6 +44,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "tests" / "conformance"
 OUT_DIR = ROOT / "target" / "conformance"
+BASELINE = CASES / "baseline.json"
+GOOD = ("PASS", "BUILT")
 BACKENDS = ["vm", "c", "wasm", "rp2040"]
 TIMEOUT = 15
 
@@ -220,6 +229,8 @@ def main() -> int:
     ap.add_argument("-k", default="", help="only cases whose name contains this")
     ap.add_argument("--blaze", help="path to the blaze binary (default: target/{release,debug}/blaze)")
     ap.add_argument("--show", action="store_true", help="print every failure's details")
+    ap.add_argument("--baseline", action="store_true", help="record statuses in baseline.json")
+    ap.add_argument("--check", action="store_true", help="fail on any regression from baseline.json")
     ap.add_argument("-j", type=int, default=os.cpu_count() or 4, help="parallel jobs")
     args = ap.parse_args()
 
@@ -260,7 +271,44 @@ def main() -> int:
                     print(f"  {c.name}/{b}: {r.status} {r.detail}")
     print(f"report: {report.relative_to(ROOT)}")
     vm_bad = sum(c.results["vm"].status != "PASS" for c in cases)
+    if args.baseline:
+        if args.k:
+            print("--baseline needs the whole corpus; drop -k", file=sys.stderr)
+            return 2
+        data = {c.name: {b: c.results[b].status for b in BACKENDS} for c in cases}
+        BASELINE.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"baseline written: {BASELINE.relative_to(ROOT)}")
+    if args.check:
+        return check_baseline(cases) or (1 if vm_bad else 0)
     return 1 if vm_bad else 0
+
+
+def check_baseline(cases: list[Case]) -> int:
+    """1 if any case got worse than baseline.json says it was, else 0."""
+    if not BASELINE.exists():
+        print("no baseline.json: run with --baseline first", file=sys.stderr)
+        return 1
+    base = json.loads(BASELINE.read_text(encoding="utf-8"))
+    worse, better, skipped = [], 0, 0
+    for c in cases:
+        old = base.get(c.name)
+        for b in BACKENDS:
+            now = c.results[b].status
+            was = old.get(b) if old else None
+            if now == "SKIP" and was != "SKIP":
+                skipped += 1
+            elif was in GOOD and now not in GOOD:
+                worse.append(f"  REGRESSION {c.name}/{b}: was {was}, now {now} {c.results[b].detail}")
+            elif now in GOOD and was not in GOOD and old is not None:
+                better += 1
+    for line in worse:
+        print(line)
+    if skipped:
+        print(f"  note: {skipped} results skipped (tool missing), not checked")
+    if better:
+        print(f"  {better} results improved: re-run with --baseline and commit it")
+    print("ratchet: " + (f"FAILED, {len(worse)} regressions" if worse else "ok"))
+    return 1 if worse else 0
 
 
 if __name__ == "__main__":

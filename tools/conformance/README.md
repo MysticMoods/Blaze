@@ -20,4 +20,9 @@ uv run --no-project tools/conformance/generate.py --count 100 --model qwen2.5-co
   enshrined. Skim new ones before committing them.
 - Case shape: put the work in `def main() -> i64 { ... return 0 }` and end the
   file with a bare `main()` line. The runner exports `main` for WASM itself.
+- **The ratchet:** `run.py --check` fails if any case that passed in
+  `tests/conformance/baseline.json` no longer does; CI runs it on Linux. After a
+  fix that makes cases pass, run `run.py --baseline` and commit the new file.
+- **Spec cases** are the hand-written ones in `tests/conformance/` itself: their
+  `.out` follows Python's rules. Never regenerate them from the VM.
 - RP2040 firmware cannot run on a PC, so that column only says whether it compiles.

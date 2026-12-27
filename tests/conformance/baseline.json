@@ -1,0 +1,2576 @@
+{
+ "bool_logic": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "break_continue": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "compare_ops": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "float_arith": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "floor_div_mod": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "for_range": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_a_struct_with_i64_fields_and_a11eb8": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_a_struct_with_i64_fields_and_a2c054": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_a_struct_with_i64_fields_and_cf6823": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_a_while_loop_that_uses_break_0273a3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_a_while_loop_that_uses_break_65b3a8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_a_while_loop_that_uses_break_ba09b0": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_a_while_loop_that_uses_break_f6b146": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_a_while_loop_that_uses_break_f8a911": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_and_or_not_with_short_circui_07da5f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_0a8f12": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_1dce49": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_27c404": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_297f6f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_2f59c2": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_469061": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_56fd30": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_611ac5": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_64aee3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_7e788f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_and_or_not_with_short_circui_93af74": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_9b6b6c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_and_or_not_with_short_circui_9eb289": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_a52409": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_b14a7e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_c0e26e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_and_or_not_with_short_circui_c1b842": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_cb312e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_and_or_not_with_short_circui_cd7b0b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_d08562": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_dc3b2f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_and_or_not_with_short_circui_e5891e": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_and_or_not_with_short_circui_fb4c9c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_and_or_not_with_short_circui_feac2a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_collatz_sequence_lengths_01ee96": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_0634e8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_0e74f7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_19c84b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_1f5cb4": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_collatz_sequence_lengths_49d48d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_5698bd": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_7bba93": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_8bfdf3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_a1ba16": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_collatz_sequence_lengths_b45ed3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_b86d74": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_collatz_sequence_lengths_cf40d9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_collatz_sequence_lengths_e0ddcb": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_collatz_sequence_lengths_e10199": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_collatz_sequence_lengths_f5a908": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_comparisons_inside_if_elif_e_373aa1": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_581fec": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_59912a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_5b9f26": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_66cfce": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_87c641": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_8a9e60": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_9bd23d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_a7baf1": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_adebb6": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_c2701c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_ca326b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_ca6a43": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_comparisons_inside_if_elif_e_fe68a3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_024d4c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_1665e5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_4fd30d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_537b55": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_54e940": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_618ea6": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_6225a7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_6737fb": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_6bbab1": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_76ae68": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_926c80": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_95507f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_96b20c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_9bd4a9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_a53c34": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_b18621": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_b47c77": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_be5bf9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_e593b8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_digit_sums_reversing_a_numbe_feef34": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_062a94": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_11f3be": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_124a4e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_1341e9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_1ed9e7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_243474": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_36fec9": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_float_arithmetic_with_and_pr_3a13c2": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_float_arithmetic_with_and_pr_4c86ed": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_float_arithmetic_with_and_pr_62abf8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_66833b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_83b938": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_905194": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_af3bc0": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_float_arithmetic_with_and_pr_d2d176": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_df5f7c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_float_arithmetic_with_and_pr_e733e3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_floor_division_and_modulo_wi_191726": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_2be11c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_floor_division_and_modulo_wi_353bb4": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_8de43f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_9fda8a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_a251cb": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_a87fa1": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_ad436f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_c0435a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_cd3ae3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_cfa2c1": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_floor_division_and_modulo_wi_d7e021": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integer_arithmetic_with_and_0feec7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_2eca97": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integer_arithmetic_with_and_364cb6": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_4b04de": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_4b265d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_59f03e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_63290b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_683d06": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_7b61c1": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_7cf614": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_83345b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_844f85": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_8744da": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integer_arithmetic_with_and_87ffae": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_9ce555": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_a45481": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_bb2133": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_c18b90": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_cf0db2": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_d59bf3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_e665f4": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_e9b22a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integer_arithmetic_with_and_f16d53": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_0d073d": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_160ce3": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_1a0921": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_1bb0ed": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_22cdc3": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_2a1207": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_2f8fd8": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_3f40d8": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_4b20dc": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_4c9858": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_4fa665": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_849316": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_88a2bd": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_89c024": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_8db775": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_94118e": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_9a9caa": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_a5ceac": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_b7f25a": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_bc7508": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_bd3c56": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_d63951": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_dae383": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_integers_near_the_i64_limits_e1c113": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_integers_near_the_i64_limits_f1ffdc": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_072a7e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_125d8a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_151ac3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_168be9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_195caa": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_1e2497": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_216fa7": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_27994d": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_349911": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_38efb9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_395993": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_3a6b27": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_3f547c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_3f55e8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_403441": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_41c8e5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_4c024e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_50bfe9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_5ff332": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_672362": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_6d0204": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_6d7694": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_6e1c09": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_7c0e3c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_7da78c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_83499b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_8bd132": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_97b06e": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_a04abd": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_a07a1b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_a0e811": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_b0d870": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_b4601e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_b6c6c0": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_bab57b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_bea7f7": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_c63a89": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_c9bba1": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_cb72a2": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_cfa561": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_d11814": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_d16abe": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_d43bf2": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_d655d2": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_d92245": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_e4e525": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_e6c123": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_eaaae5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_ee3033": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_nested_for_loops_over_range_f4497b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_f6cdde": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_f97683": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_nested_for_loops_over_range_fd50ae": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_0ccd86": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_0d15c0": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_1036d7": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_1e1d83": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_2be1e3": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_360777": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_37a6ac": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_4ba242": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_4cc8d8": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_51aa5f": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_5b3ed5": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_61aeec": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_6c417e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_90c64c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_91e0c7": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_9314e9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_946c76": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_955ae3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_95cdae": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_9bd10b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_9ea2c9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_9fe58b": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_a3e711": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_a7c949": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_a87869": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_aea404": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_ca4734": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_d0333a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_d2b946": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_e83014": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_recursive_functions_factoria_f6ceef": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_recursive_functions_factoria_f81c51": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_several_small_functions_call_1f888f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_several_small_functions_call_2869a7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_2959a0": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_several_small_functions_call_314cc6": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_3fe15d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_441263": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_4a027a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_several_small_functions_call_5b6012": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_several_small_functions_call_5e55ec": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_several_small_functions_call_6044a5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_several_small_functions_call_af47d9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "generated/core_several_small_functions_call_b0a3a5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_d0ecd7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_d1734f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_dcad01": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_several_small_functions_call_df66c5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_df8bfc": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_several_small_functions_call_f722ca": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_several_small_functions_call_fa124a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_the_integer_square_root_foun_017752": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_0be714": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_0e07c1": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_1a756d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_26e22b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_4329cf": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_553678": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/core_the_integer_square_root_foun_58f91d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_6166db": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_695977": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_7046ff": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_774824": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_9e3919": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_a3e05f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_b085cf": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_b53110": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_cc2337": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/core_the_integer_square_root_foun_cfeb78": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_02424c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_04ce69": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_16ed31": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_1a5b35": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_23785a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_4d35f3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_6d5876": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_791277": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_8790fa": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_898415": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_913ef6": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_9ae904": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_ad05c3": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_ba0f7e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_c7271e": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_d05470": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_d21017": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_e0652b": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_class_with_init_and_a_meth_e249f9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_closure_that_keeps_a_count_0d9c37": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_closure_that_keeps_a_count_48ad0f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_closure_that_keeps_a_count_af8ab4": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_closure_that_keeps_a_count_f4e7a5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_dict_counting_things_64bd7b": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_dict_counting_things_96ded4": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_dict_counting_things_c92e71": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_0399df": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_0409c7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_1b8afb": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_36dbbc": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_72d0bd": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_8ae36c": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_a12ff3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_a2c92f": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_bbee43": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_cf3c2a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_d6da13": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_a_list_built_with_append_and_e592fb": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_e81a01": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_list_built_with_append_and_f544a8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_a_match_statement_over_integ_0bc08b": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_0cb237": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_1fa819": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_2576a4": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_2718a9": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_4041fd": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_468aff": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_48fa7c": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_588fde": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_5ca3f4": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_66e5d5": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_75c52f": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_8af706": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_a8080b": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_aac40a": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_c07ab7": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_c95b35": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_dd8f4a": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_deae02": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_fab98a": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_a_match_statement_over_integ_fe6aa7": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_08bfcc": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_097c02": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_0af5e8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_1031bb": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_35110c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_351750": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_386e76": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_40e7ee": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_461ede": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_489f01": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_4942a3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_572da9": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_5af132": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_605795": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_647e28": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_69d174": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_6f89c5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_7570f5": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_7626be": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_843a79": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_96bece": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_9a16c9": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_a3369a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_a5e1fc": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_af68f8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_bd2f01": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_c530e3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_e01cb2": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_f0b29b": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_f21ce6": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_an_f_string_printing_several_fdcfeb": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_002b11": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_0f30b7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_string_concatenation_and_len_178071": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_string_concatenation_and_len_2b9f51": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_312705": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_string_concatenation_and_len_3c9af6": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_3ce043": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_3e4508": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_458d4c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_48f67a": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_4c122f": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_50c9c5": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_535a42": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_5dfac7": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_5e8e9c": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_651a19": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_6b0ebc": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_6e4343": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_78ffb3": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_88cdf1": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_8b9305": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_8e4045": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_string_concatenation_and_len_95ff18": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_a61b3d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_a97d3d": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_b0a943": {
+  "c": "CRASH",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_bbe9b7": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_bc84d0": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_bf20a6": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_c4a3a6": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_string_concatenation_and_len_c88fd8": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_d6ed50": {
+  "c": "REFUSED",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_dd5161": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_string_concatenation_and_len_e87624": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_string_concatenation_and_len_ef95d2": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "generated/wide_try_catch_around_a_division_038957": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_try_catch_around_a_division_3849eb": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_try_catch_around_a_division_3cc308": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_try_catch_around_a_division_6cb14f": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_try_catch_around_a_division_b91e95": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_try_catch_around_a_division_c07df9": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_try_catch_around_a_division_ce0f66": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "generated/wide_try_catch_around_a_division_ee8455": {
+  "c": "DIFF",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "REFUSED"
+ },
+ "i64_edge": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "int_arith": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "recursion_fib": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "string_print": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "struct_basic": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ },
+ "while_sum": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "DIFF"
+ }
+}
