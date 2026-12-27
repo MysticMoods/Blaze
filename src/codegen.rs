@@ -106,6 +106,7 @@ pub fn unsupported_constructs_for_mode(program: &Program, mode: CodegenMode) -> 
         known_structs: program.structs.iter().map(|s| s.name.clone()).collect(),
         known_enums: program.enums.iter().map(|e| e.name.clone()).collect(),
         known_struct_methods,
+        known_globals: program.globals.iter().map(|g| g.name.clone()).collect(),
         span: None,
         mode,
     };
@@ -163,13 +164,42 @@ struct Scan {
     known_structs: HashSet<String>,
     known_enums: HashSet<String>,
     known_struct_methods: HashSet<String>,
+    known_globals: HashSet<String>,
     span: Option<Range<usize>>,
     mode: CodegenMode,
 }
 
+/// The name given by `@export("name")`.
+fn export_name(func: &FunctionDef) -> Option<String> {
+    func.decorators.iter().find_map(|d| match d {
+        Expr::Call { callee, arguments, .. } if matches!(&**callee, Expr::Variable(n) if n == "export") => {
+            match arguments.first() {
+                Some(Expr::String(s)) => Some(s.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// `@naked`: the compiler adds no code of its own, so the body is all `asm`.
+fn is_naked(func: &FunctionDef) -> bool {
+    func.decorators.iter().any(|d| matches!(d, Expr::Variable(n) if n == "naked"))
+}
+
+fn only_asm(body: &[Statement]) -> bool {
+    body.iter().all(|s| match &s.node {
+        StatementNode::Unsafe { body } => only_asm(body),
+        StatementNode::ExprStatement(Expr::Call { callee, .. }) => {
+            matches!(&**callee, Expr::Variable(n) if n == "asm")
+        }
+        _ => false,
+    })
+}
+
 fn is_allowed_freestanding_decorator(dec: &Expr) -> bool {
     match dec {
-        Expr::Variable(name) => matches!(name.as_str(), "freestanding" | "strict" | "interrupt"),
+        Expr::Variable(name) => matches!(name.as_str(), "freestanding" | "strict" | "interrupt" | "naked"),
         Expr::Call {
             callee,
             arguments,
@@ -235,6 +265,9 @@ impl Scan {
                 self.reject(format!("decorator on `{}`", func.name));
             }
         }
+        if is_naked(func) && !only_asm(&func.body) {
+            self.reject(format!("anything but `asm(...)` in `@naked` function `{}`", func.name));
+        }
         if func.kwarg.is_some() {
             self.reject(format!("keyword arguments collector (`**`) in `{}`", func.name));
         }
@@ -243,6 +276,17 @@ impl Scan {
         }
         if func.params.iter().any(|p| p.default.is_some()) {
             self.reject(format!("default argument in `{}`", func.name));
+        }
+        let mut hidden: Vec<String> = crate::kernel_rules::own_names(&func.body)
+            .into_iter()
+            .filter(|n| self.known_globals.contains(n) && !func.params.iter().any(|p| &p.name == n))
+            .collect();
+        hidden.sort();
+        for name in hidden {
+            if let Some(span) = crate::kernel_rules::used_before_local(&func.body, &name) {
+                self.span = Some(span);
+                self.reject(crate::kernel_rules::used_before_local_message(&name));
+            }
         }
         self.block(&func.body);
     }
@@ -390,6 +434,8 @@ impl Scan {
                     && names == members
                     && matches!(module.as_str(), "json" | "sqlite" | "aio" | "sys") => {}
             StatementNode::Global(_) if self.mode == CodegenMode::Hosted => {}
+            // Plain assignment already writes a kernel global, so this only says so.
+            StatementNode::Global(names) if names.iter().all(|n| self.known_globals.contains(n)) => {}
             StatementNode::Throw(opt) if self.mode == CodegenMode::Hosted => {
                 if let Some(e) = opt {
                     self.expr(e);
@@ -443,7 +489,7 @@ impl Scan {
             Expr::Cast { value, .. } if self.mode == CodegenMode::Hosted => {
                 self.expr(value);
             }
-            Expr::Bytes(_) if self.mode == CodegenMode::Hosted => {}
+            Expr::Bytes(_) => {}
             Expr::Comprehension {
                 kind: CompKind::List,
                 element,
@@ -607,14 +653,14 @@ impl Scan {
                                 self.reject(format!("`volatile_write` with {} arguments", arguments.len()));
                             }
                         }
-                        "outb" if self.mode == CodegenMode::Freestanding => {
+                        "outb" | "outw" | "outl" if self.mode == CodegenMode::Freestanding => {
                             if arguments.len() != 2 {
-                                self.reject(format!("`outb` with {} arguments", arguments.len()));
+                                self.reject(format!("`{}` with {} arguments", name, arguments.len()));
                             }
                         }
-                        "inb" if self.mode == CodegenMode::Freestanding => {
+                        "inb" | "inw" | "inl" if self.mode == CodegenMode::Freestanding => {
                             if arguments.len() != 1 {
-                                self.reject(format!("`inb` with {} arguments", arguments.len()));
+                                self.reject(format!("`{}` with {} arguments", name, arguments.len()));
                             }
                         }
                         _ if SUPPORTED_BUILTINS.contains(&name.as_str()) => {}
@@ -677,8 +723,6 @@ impl Scan {
             other => {
                 let what = match other {
                     Expr::Bool(_) => "boolean literal",
-                    // The C runtime's `Value` has no byte-string member.
-                    Expr::Bytes(_) => "a bytes literal",
                     Expr::List(_) => "list literal",
                     Expr::Tuple(_) => "tuple literal",
                     Expr::Set(_) => "set literal",
@@ -1003,6 +1047,17 @@ static inline size_t blaze_check_idx(long long idx, size_t len) {
         exit(1);
     }
     return (size_t)idx;
+}
+
+static inline double blaze_floor(double x) { return floor(x); }
+
+static inline long long blaze_i64_mod(long long a, long long b) {
+    if (b == 0) {
+        fprintf(stderr, "ZeroDivisionError: integer division or modulo by zero\n");
+        exit(1);
+    }
+    long long r = a % b;
+    return (r != 0 && ((r < 0) != (b < 0))) ? (r + b) : r;
 }
 
 static inline long long blaze_i64_floordiv(long long a, long long b) {
@@ -2294,6 +2349,8 @@ fn c_bytes_literal(bytes: &[u8]) -> String {
         match b {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),
+            // `??(` and friends mean something else in standard C.
+            b'?' => out.push_str("\\?"),
             b'\n' => out.push_str("\\n"),
             b'\r' => out.push_str("\\r"),
             b'\t' => out.push_str("\\t"),
@@ -2394,6 +2451,18 @@ const FREESTANDING_HEADER: &str = "\
 #include <stddef.h>
 ";
 
+/// `//` rounds down and `%` takes the divisor's sign, as in the VM. C rounds
+/// toward zero, so only operands that cannot be negative use its operators.
+const ROUNDING_HELPERS: &str = "\
+static inline int32_t blaze_floordiv32(int32_t a, int32_t b) { int32_t q = a / b; return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q; }
+static inline int64_t blaze_floordiv64(int64_t a, int64_t b) { int64_t q = a / b; return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q; }
+static inline int32_t blaze_mod32(int32_t a, int32_t b) { int32_t r = a % b; return (r != 0 && (r < 0) != (b < 0)) ? r + b : r; }
+static inline int64_t blaze_mod64(int64_t a, int64_t b) { int64_t r = a % b; return (r != 0 && (r < 0) != (b < 0)) ? r + b : r; }
+";
+const FLOOR_HELPER: &str = "\
+static inline double blaze_floor(double x) { if (!(x > -4503599627370496.0 && x < 4503599627370496.0)) return x; double t = (double)(int64_t)x; return t > x ? t - 1.0 : t; }
+";
+
 /// Map a [`BlazeType`] to its freestanding C11 type name.
 fn freestanding_c_type(ty: &BlazeType) -> String {
     match ty {
@@ -2458,6 +2527,10 @@ fn slice_mangle(ty: &BlazeType) -> String {
 
 fn slice_typedef_name(inner: &BlazeType) -> String {
     format!("blaze_slice_{}", slice_mangle(inner))
+}
+
+fn slice_typedef(elem: &BlazeType) -> String {
+    format!("typedef struct {{ {}* ptr; size_t len; }} {};\n", freestanding_c_type(elem), slice_typedef_name(elem))
 }
 
 /// Format a C11 variable declaration `type name` (handling `[T; N]` array syntax).
@@ -2537,6 +2610,7 @@ fn infer_fs_type(expr: &Expr, known: &HashMap<String, BlazeType>, env: &FsTypeEn
         Expr::Bool(_) => BlazeType::Bool,
         Expr::Float(_) => BlazeType::F64,
         Expr::Int(_) => BlazeType::I64,
+        Expr::Bytes(_) => BlazeType::Slice(Box::new(BlazeType::U8)),
         Expr::Nil => BlazeType::Ptr {
             mutable: false,
             inner: Box::new(BlazeType::Nil),
@@ -2562,7 +2636,16 @@ fn infer_fs_type(expr: &Expr, known: &HashMap<String, BlazeType>, env: &FsTypeEn
             BlazeType::Slice(Box::new(elem_ty))
         }
         Expr::BinaryOp { operator: Operator::And | Operator::Or, .. } => BlazeType::Bool,
-        Expr::BinaryOp { left, .. } => infer_fs_type(left, known, env),
+        Expr::BinaryOp { left, operator, right } => {
+            let (l, r) = (infer_fs_type(left, known, env), infer_fs_type(right, known, env));
+            match (l.is_float(), r.is_float()) {
+                (true, true) if matches!(**left, Expr::Float(_)) => r,
+                (true, _) => l,
+                (false, true) => r,
+                (false, false) if matches!(operator, Operator::Div) && l.is_int() && r.is_int() => BlazeType::F64,
+                _ => l,
+            }
+        }
         Expr::Conditional { then_val, .. } => infer_fs_type(then_val, known, env),
         Expr::Index { array, .. } => match infer_fs_type(array, known, env) {
             BlazeType::Ptr { inner, .. }
@@ -2571,13 +2654,22 @@ fn infer_fs_type(expr: &Expr, known: &HashMap<String, BlazeType>, env: &FsTypeEn
             _ => BlazeType::I64,
         },
         Expr::Slice { array, .. } => match infer_fs_type(array, known, env) {
-            BlazeType::Array(inner, _) | BlazeType::Slice(inner) => BlazeType::Slice(inner),
+            BlazeType::Array(inner, _) | BlazeType::Slice(inner) | BlazeType::Ptr { inner, .. } => {
+                BlazeType::Slice(inner)
+            }
             other => other,
         },
         Expr::Instantiate { class_name, .. } => BlazeType::Custom(class_name.clone()),
         Expr::AddressOf { mutable, target } => BlazeType::Ptr {
             mutable: *mutable,
-            inner: Box::new(infer_fs_type(target, known, env)),
+            inner: match (&**target, infer_fs_type(target, known, env)) {
+                // An array's address is that of its first element.
+                (_, BlazeType::Array(elem, _)) => elem,
+                (Expr::Variable(f), _) if !known.contains_key(f) && env.func_returns.contains_key(f) => {
+                    Box::new(BlazeType::Nil)
+                }
+                (_, other) => Box::new(other),
+            },
         },
         Expr::Cast { ty, .. } => ty.clone(),
         Expr::PropertyAccess { obj, property } => {
@@ -2617,6 +2709,12 @@ fn infer_fs_type(expr: &Expr, known: &HashMap<String, BlazeType>, env: &FsTypeEn
             Expr::Variable(name) => {
                 if name == "len" || name == "int" {
                     BlazeType::I64
+                } else if name == "inb" {
+                    BlazeType::U8
+                } else if name == "inw" {
+                    BlazeType::U16
+                } else if name == "inl" {
+                    BlazeType::U32
                 } else if name == "float" {
                     BlazeType::F64
                 } else if name == "bool" {
@@ -2996,6 +3094,12 @@ pub struct Codegen {
     in_unboxed_hosted: bool,
     in_unsafe: bool,
     owned_slices: Vec<String>,
+    /// Slice types that only expressions mention, so no declaration names them.
+    extra_slices: Vec<BlazeType>,
+    /// Inside a global's initial value, where C allows no typed literals.
+    in_static_init: bool,
+    /// Assembly names of functions renamed by `@export("...")`.
+    symbols: HashMap<String, String>,
     mode: CodegenMode,
 }
 
@@ -3049,6 +3153,9 @@ impl Codegen {
             in_unboxed_hosted: false,
             in_unsafe: false,
             owned_slices: Vec::new(),
+            extra_slices: Vec::new(),
+            in_static_init: false,
+            symbols: HashMap::new(),
             mode,
         }
     }
@@ -3189,7 +3296,8 @@ impl Codegen {
         for m in &self.hosted_modules {
             self.declared_vars.insert(m.clone());
         }
-        for gv in &self.global_vars {
+        let own = crate::kernel_rules::own_names(&func.body);
+        for gv in self.global_vars.iter().filter(|gv| !own.contains(*gv)) {
             self.declared_vars.insert(gv.clone());
         }
         for p in &func.params {
@@ -3268,6 +3376,9 @@ impl Codegen {
         for m in &self.hosted_modules {
             self.declared_vars.insert(m.clone());
         }
+        let all_globals = self.global_vars.clone();
+        let own = crate::kernel_rules::own_names(&func.body);
+        self.global_vars.retain(|gv| !own.contains(gv));
         for gv in &self.global_vars {
             self.declared_vars.insert(gv.clone());
         }
@@ -3293,6 +3404,7 @@ impl Codegen {
         let body_buf = std::mem::replace(&mut self.output, saved_output);
         self.indent_level = saved_indent;
         self.in_async_fn = false;
+        self.global_vars = all_globals;
 
         let frame_name = format!("CoroFrame_{}", func.name);
         self.output.push_str(&format!("typedef struct {} {{\n    BlazeCoro base;\n", frame_name));
@@ -3843,13 +3955,20 @@ impl Codegen {
             }))
             .collect();
 
+        self.symbols = functions.iter().filter_map(|f| Some((f.name.clone(), export_name(f)?))).collect();
+
         self.output.push_str(FREESTANDING_HEADER);
         self.output.push_str(
             "#if defined(__x86_64__) || defined(__i386__)\n\
              static inline void blaze_outb(uint16_t port, uint8_t val) { __asm__ volatile(\"outb %0, %1\" : : \"a\"(val), \"Nd\"(port)); }\n\
              static inline uint8_t blaze_inb(uint16_t port) { uint8_t ret; __asm__ volatile(\"inb %1, %0\" : \"=a\"(ret) : \"Nd\"(port)); return ret; }\n\
+             static inline void blaze_outw(uint16_t port, uint16_t val) { __asm__ volatile(\"outw %0, %1\" : : \"a\"(val), \"Nd\"(port)); }\n\
+             static inline uint16_t blaze_inw(uint16_t port) { uint16_t ret; __asm__ volatile(\"inw %1, %0\" : \"=a\"(ret) : \"Nd\"(port)); return ret; }\n\
+             static inline void blaze_outl(uint16_t port, uint32_t val) { __asm__ volatile(\"outl %0, %1\" : : \"a\"(val), \"Nd\"(port)); }\n\
+             static inline uint32_t blaze_inl(uint16_t port) { uint32_t ret; __asm__ volatile(\"inl %1, %0\" : \"=a\"(ret) : \"Nd\"(port)); return ret; }\n\
              #endif\n",
         );
+        self.output.push_str(ROUNDING_HELPERS);
         for h in collect_c_imports_all(structs, functions, statements) {
             self.output.push_str(&format_c_include(&h));
         }
@@ -3949,24 +4068,34 @@ impl Codegen {
         collect_slices_in_stmts(statements, &mut seen_slices, &mut slice_elems);
         if !slice_elems.is_empty() {
             for elem in &slice_elems {
-                let name = slice_typedef_name(elem);
-                let elem_c = freestanding_c_type(elem);
-                self.output.push_str(&format!(
-                    "typedef struct {{ {}* ptr; size_t len; }} {};\n",
-                    elem_c, name
-                ));
+                self.output.push_str(&slice_typedef(elem));
             }
             self.output.push('\n');
         }
+
+        let slices_at = self.output.len();
 
         // Emit module-level `const` / `static` globals
         if !globals.is_empty() {
             self.declared_vars.clear();
             self.local_types = self.global_types.clone();
+            let methods = structs.iter().flat_map(|s| &s.methods);
+            let asm_words = crate::kernel_rules::asm_words(functions.iter().chain(methods).map(|f| f.body.as_slice()));
             for g in globals {
+                // Assembly may write it, so its value must never be assumed.
+                let used = if asm_words.contains(&g.name) { "__attribute__((used)) " } else { "" };
                 let qual = if g.is_const || !g.is_mut { "static const " } else { "static " };
+                let qual = format!("{used}{qual}");
                 let decl = freestanding_var_decl(&g.ty, &g.name);
-                let init = self.transpile_freestanding_expr(&g.value);
+                self.in_static_init = true;
+                let init = match (&g.ty, &g.value) {
+                    (BlazeType::Array(_, n), Expr::Bytes(b)) if b.len() == *n => {
+                        let codes: Vec<String> = b.iter().map(|c| c.to_string()).collect();
+                        format!("{{ {} }}", codes.join(", "))
+                    }
+                    _ => self.transpile_freestanding_expr(&g.value),
+                };
+                self.in_static_init = false;
                 self.output.push_str(&format!("{}{} = {};\n", qual, decl, init));
             }
             self.output.push('\n');
@@ -4033,13 +4162,29 @@ impl Codegen {
             self.output.push_str("}\n");
         }
 
+        // Slices made on the spot (`b"..."`, `p[0:n]`) still need their type.
+        let mut missing = Vec::new();
+        for ty in std::mem::take(&mut self.extra_slices) {
+            collect_slices_in_type(&ty, &mut seen_slices, &mut missing);
+        }
+        let typedefs: String = missing.iter().map(slice_typedef).collect();
+        self.output.insert_str(slices_at, &typedefs);
+        // Only when used, so a kernel without fractions has none in its C at all.
+        if self.output.contains("blaze_floor(") {
+            self.output.insert_str(slices_at, FLOOR_HELPER);
+        }
+
         self.output.clone()
     }
 
     fn emit_freestanding_function(&mut self, func: &FunctionDef, owner: Option<&str>) {
+        let own = crate::kernel_rules::own_names(&func.body);
         self.declared_vars.clear();
         self.local_types.clear();
         for (gname, gty) in &self.global_types {
+            if own.contains(gname) {
+                continue;
+            }
             self.declared_vars.insert(gname.clone());
             self.local_types.insert(gname.clone(), gty.clone());
         }
@@ -4056,7 +4201,7 @@ impl Codegen {
         for stmt in &func.body {
             self.transpile_freestanding_statement(stmt);
         }
-        let is_void = matches!(func.return_type, None | Some(BlazeType::Nil));
+        let is_void = matches!(func.return_type, None | Some(BlazeType::Nil)) || is_naked(func);
         if !is_void && !matches!(func.body.last().map(|s| &s.node), Some(StatementNode::Return(_))) {
             let ret_ty = func.return_type.as_ref().unwrap();
             self.output.push_str(&format!(
@@ -4089,6 +4234,9 @@ impl Codegen {
 
         for dec in &func.decorators {
             match dec {
+                Expr::Variable(name) if name == "naked" => {
+                    attrs.push("__attribute__((naked, noinline, used))".to_string());
+                }
                 Expr::Variable(name) if name == "interrupt" => {
                     attrs.push("__attribute__((interrupt))".to_string());
                 }
@@ -4155,6 +4303,7 @@ impl Codegen {
         for name in order {
             if self.declared_vars.insert(name.clone()) {
                 let ty = types.get(&name).cloned().unwrap_or(BlazeType::I64);
+                self.extra_slices.push(ty.clone());
                 self.local_types.insert(name.clone(), ty.clone());
                 let decl = freestanding_var_decl(&ty, &name);
                 let init = freestanding_zero_init(&ty);
@@ -4794,6 +4943,18 @@ impl Codegen {
                                         ic
                                     ));
                                 }
+                            } else if let Some((items, count)) = crate::kernel_rules::repeated_list(&values[0]) {
+                                let seq = self.temp_counter;
+                                self.temp_counter += 1;
+                                for (i, item) in items.iter().enumerate() {
+                                    let ic = self.transpile_freestanding_expr(item);
+                                    self.output.push_str(&format!(
+                                        "{}for (size_t _rk_{seq} = 0; _rk_{seq} < {count}; _rk_{seq}++) {{ {name}[_rk_{seq} * {} + {i}] = {ic}; }}
+",
+                                        self.indent(),
+                                        items.len(),
+                                    ));
+                                }
                             } else {
                                 let rhs = self.transpile_freestanding_expr(&values[0]);
                                 let seq = self.temp_counter;
@@ -5042,27 +5203,16 @@ impl Codegen {
             StatementNode::CompoundAssign { target, operator, value } => {
                 let target_code = self.transpile_freestanding_expr(target);
                 let value_code = self.transpile_freestanding_expr(value);
-                if matches!(operator, Operator::FloorDiv) {
+                if matches!(operator, Operator::FloorDiv | Operator::Mod) {
                     let target_ty = self.infer_fs(target);
-                    if target_ty.is_int() {
-                        self.output.push_str(&format!(
-                            "{}{} = ({})blaze_i64_floordiv((long long)({}), (long long)({}));\n",
-                            self.indent(),
-                            target_code,
-                            freestanding_c_type(&target_ty),
-                            target_code,
-                            value_code
-                        ));
-                    } else {
-                        self.output.push_str(&format!(
-                            "{}{} = ({})(floor((double)({}) / (double)({})));\n",
-                            self.indent(),
-                            target_code,
-                            freestanding_c_type(&target_ty),
-                            target_code,
-                            value_code
-                        ));
-                    }
+                    let rounded = self.division(operator, (target, &target_code), (value, &value_code));
+                    self.output.push_str(&format!(
+                        "{}{} = ({}){};\n",
+                        self.indent(),
+                        target_code,
+                        freestanding_c_type(&target_ty),
+                        rounded
+                    ));
                     return;
                 }
                 let op_str = match operator {
@@ -6004,11 +6154,64 @@ impl Codegen {
         }
     }
 
+    fn struct_literal(&self, name: &str, args: &str) -> String {
+        let args = if args.is_empty() { "0" } else { args };
+        if self.in_static_init { format!("{{ {args} }}") } else { format!("({name}){{ {args} }}") }
+    }
+
+    /// `/`, `//` and `%` with the VM's results: `/` is always a fraction, `//`
+    /// rounds down, and `%` takes the sign of the divisor.
+    fn division(&self, op: &Operator, left: (&Expr, &str), right: (&Expr, &str)) -> String {
+        let (lt, rt) = (self.infer_fs(left.0), self.infer_fs(right.0));
+        let (l, r) = (left.1, right.1);
+        let literal = |e: &Expr| crate::kernel_rules::const_int(e);
+        let whole = lt.is_int() && rt.is_int();
+        if matches!(op, Operator::Div) {
+            return if whole { format!("((double)({l}) / (double)({r}))") } else { format!("({l} / {r})") };
+        }
+        if lt.is_float() || rt.is_float() {
+            if matches!(op, Operator::Mod) {
+                return format!("({l} % {r})");
+            }
+            let call = format!("blaze_floor((double)({l}) / (double)({r}))");
+            let narrow = [(left.0, &lt), (right.0, &rt)]
+                .iter()
+                .all(|(e, t)| matches!(t, BlazeType::F32) || matches!(e, Expr::Float(_) | Expr::Int(_)));
+            return if narrow { format!("((float){call})") } else { call };
+        }
+        let never_negative = |e: &Expr, t: &BlazeType| match literal(e) {
+            Some(v) => v >= 0,
+            None => matches!(t, BlazeType::U8 | BlazeType::U16 | BlazeType::U32 | BlazeType::U64 | BlazeType::Usize),
+        };
+        // Division by a literal zero stays C's, so the compiler reports it.
+        let checked = self.in_unboxed_hosted && literal(right.0).is_none_or(|v| v == 0);
+        if !whole || (!checked && never_negative(left.0, &lt) && never_negative(right.0, &rt)) {
+            return format!("({l} {} {r})", if matches!(op, Operator::Mod) { "%" } else { "/" });
+        }
+        let small = |e: &Expr, t: &BlazeType| match literal(e) {
+            Some(v) => i32::try_from(v).is_ok(),
+            None => matches!(t, BlazeType::I8 | BlazeType::I16 | BlazeType::I32 | BlazeType::U8 | BlazeType::U16),
+        };
+        let bits = if small(left.0, &lt) && small(right.0, &rt) { 32 } else { 64 };
+        let name = match (op, self.in_unboxed_hosted) {
+            (Operator::Mod, true) => "blaze_i64_mod".to_string(),
+            (_, true) => "blaze_i64_floordiv".to_string(),
+            (Operator::Mod, false) => format!("blaze_mod{bits}"),
+            (_, false) => format!("blaze_floordiv{bits}"),
+        };
+        format!("{name}({l}, {r})")
+    }
+
     fn transpile_freestanding_expr(&mut self, expr: &Expr) -> String {
         match expr {
             Expr::Int(x) => format!("{}", x),
             Expr::Bool(b) => if *b { "true".to_string() } else { "false".to_string() },
             Expr::Nil => "NULL".to_string(),
+            Expr::Bytes(b) => {
+                self.extra_slices.push(BlazeType::Slice(Box::new(BlazeType::U8)));
+                let value = format!("{{ .ptr = (uint8_t*){}, .len = {} }}", c_bytes_literal(b), b.len());
+                if self.in_static_init { value } else { format!("(blaze_slice_u8){value}") }
+            }
             Expr::Float(x) => {
                 let s = format!("{}", x);
                 if !s.contains('.') && !s.contains('e') && !s.contains('E') {
@@ -6017,7 +6220,10 @@ impl Codegen {
                     s
                 }
             }
-            Expr::Variable(name) => name.clone(),
+            Expr::Variable(name) => match self.symbols.get(name) {
+                Some(symbol) if !self.local_types.contains_key(name) => symbol.clone(),
+                _ => name.clone(),
+            },
             Expr::Index { array, index } => {
                 let arr_ty = self.infer_fs(array);
                 let arr_code = self.transpile_freestanding_expr(array);
@@ -6047,7 +6253,22 @@ impl Codegen {
                 let start_code = start
                     .as_ref()
                     .map_or_else(|| "0".to_string(), |s| self.transpile_freestanding_expr(s));
+                let slice_ty = self.infer_fs(expr);
+                self.extra_slices.push(slice_ty);
                 match arr_ty {
+                    BlazeType::Ptr { inner, .. } => {
+                        // The type checker insists on an end: a bare address has no length.
+                        let end_code = end.as_ref().map_or_else(String::new, |e| self.transpile_freestanding_expr(e));
+                        format!(
+                            "({}){{ .ptr = ({}*)({}) + ({}), .len = (size_t)(({}) - ({})) }}",
+                            slice_typedef_name(&inner),
+                            freestanding_c_type(&inner),
+                            arr_code,
+                            start_code,
+                            end_code,
+                            start_code
+                        )
+                    }
                     BlazeType::Array(inner, len) => {
                         let sname = slice_typedef_name(&inner);
                         let end_code = end
@@ -6090,18 +6311,24 @@ impl Codegen {
                 }
             }
             Expr::BinaryOp { left, operator, right } => {
-                if matches!(operator, Operator::FloorDiv) {
-                    let left_ty = self.infer_fs(left);
-                    let right_ty = self.infer_fs(right);
-                    let left_code = self.transpile_freestanding_expr(left);
-                    let right_code = self.transpile_freestanding_expr(right);
-                    if left_ty.is_int() && right_ty.is_int() && self.in_unboxed_hosted {
-                        return format!("blaze_i64_floordiv((long long)({}), (long long)({}))", left_code, right_code);
+                if let (true, Some((items, count))) = (self.in_static_init, crate::kernel_rules::repeated_list(expr)) {
+                    let codes: Vec<String> = items.iter().map(|i| self.transpile_freestanding_expr(i)).collect();
+                    return match codes.as_slice() {
+                        [zero] if zero == "0" => "{ 0 }".to_string(),
+                        [one] => format!("{{ [0 ... {}] = {one} }}", count.saturating_sub(1)),
+                        _ => format!("{{ {} }}", vec![codes.join(", "); count].join(", ")),
+                    };
+                }
+                if matches!(operator, Operator::FloorDiv | Operator::Mod) {
+                    if let Some(v) = crate::kernel_rules::const_int(expr) {
+                        return format!("({})", v);
                     }
-                    return format!("({} / {})", left_code, right_code);
                 }
                 let left_code = self.transpile_freestanding_expr(left);
                 let right_code = self.transpile_freestanding_expr(right);
+                if matches!(operator, Operator::FloorDiv | Operator::Mod | Operator::Div) {
+                    return self.division(operator, (left, &left_code), (right, &right_code));
+                }
                 let op_str = match operator {
                     Operator::Add => "+",
                     Operator::Sub => "-",
@@ -6160,11 +6387,7 @@ impl Codegen {
                     .map(|a| self.transpile_freestanding_expr(a))
                     .collect::<Vec<_>>()
                     .join(", ");
-                if args.is_empty() {
-                    format!("({}){{ 0 }}", class_name)
-                } else {
-                    format!("({}){{ {} }}", class_name, args)
-                }
+                self.struct_literal(class_name, &args)
             }
             Expr::Call { callee, arguments, keywords } if keywords.is_empty() => {
                 match &**callee {
@@ -6222,14 +6445,14 @@ impl Codegen {
                                 ptr_code, ptr_code, val_code
                             );
                         }
-                        if name == "outb" && arguments.len() == 2 {
+                        if matches!(name.as_str(), "outb" | "outw" | "outl") && arguments.len() == 2 {
                             let port_code = self.transpile_freestanding_expr(&arguments[0]);
                             let val_code = self.transpile_freestanding_expr(&arguments[1]);
-                            return format!("blaze_outb({}, {})", port_code, val_code);
+                            return format!("blaze_{}({}, {})", name, port_code, val_code);
                         }
-                        if name == "inb" && arguments.len() == 1 {
+                        if matches!(name.as_str(), "inb" | "inw" | "inl") && arguments.len() == 1 {
                             let port_code = self.transpile_freestanding_expr(&arguments[0]);
-                            return format!("blaze_inb({})", port_code);
+                            return format!("blaze_{}({})", name, port_code);
                         }
                         if self.known_structs.contains(name) {
                             let args = arguments
@@ -6237,11 +6460,7 @@ impl Codegen {
                                 .map(|a| self.transpile_freestanding_expr(a))
                                 .collect::<Vec<_>>()
                                 .join(", ");
-                            return if args.is_empty() {
-                                format!("({}){{ 0 }}", name)
-                            } else {
-                                format!("({}){{ {} }}", name, args)
-                            };
+                            return self.struct_literal(name, &args);
                         }
                         let args = arguments
                             .iter()
@@ -6255,7 +6474,7 @@ impl Codegen {
                             })
                             .collect::<Vec<_>>()
                             .join(", ");
-                        return format!("{}({})", name, args);
+                        return format!("{}({})", self.symbols.get(name).unwrap_or(name), args);
                     }
                     Expr::PropertyAccess { obj, property } => {
                         if let Expr::Variable(ename) = &**obj {
@@ -6311,6 +6530,9 @@ impl Codegen {
             }
             Expr::AddressOf { target, .. } => {
                 let code = self.transpile_freestanding_expr(target);
+                if let BlazeType::Array(elem, _) = self.infer_fs(target) {
+                    return format!("(({}*)({}))", freestanding_c_type(&elem), code);
+                }
                 format!("(&({}))", code)
             }
             Expr::Cast { value, ty } => {
@@ -6365,7 +6587,29 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
         loaded: HashMap<std::path::PathBuf, (String, HashSet<String>)>,
         counter: usize,
         keep_stdlib: bool,
+        /// Final names of every linked global, so a write to one is recognised.
+        globals: HashSet<String>,
         out: Program,
+    }
+
+    /// The names a function owns, after refusing any it uses before declaring.
+    fn function_locals(f: &FunctionDef, renamed: &HashMap<String, String>) -> Result<HashSet<String>, String> {
+        let mut locals = crate::kernel_rules::own_names(&f.body);
+        let params: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        let mut hidden: Vec<&String> =
+            locals.iter().filter(|n| renamed.contains_key(*n) && !params.contains(*n)).collect();
+        hidden.sort();
+        for name in hidden {
+            if crate::kernel_rules::used_before_local(&f.body, name).is_some() {
+                return Err(format!(
+                    "function '{}' uses {}",
+                    f.name,
+                    crate::kernel_rules::used_before_local_message(name)
+                ));
+            }
+        }
+        locals.extend(params);
+        Ok(locals)
     }
 
     impl Linker {
@@ -6691,11 +6935,17 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                 }
             }
 
+            for g in &prog.globals {
+                self.globals.insert(map_name(&g.name, &HashSet::new()));
+            }
+            let globals = &self.globals;
+
             fn rewrite_stmt(
                 stmt: &mut Statement,
                 locals: &mut HashSet<String>,
                 mod_aliases: &HashMap<String, (String, HashSet<String>)>,
                 direct: &HashMap<String, String>,
+                globals: &HashSet<String>,
                 rewrite_ty: &mut impl FnMut(&mut BlazeType),
             ) -> Result<(), String> {
                 match &mut stmt.node {
@@ -6712,8 +6962,37 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                             rewrite_ty(ty);
                         }
                         for n in names {
-                            locals.insert(n.clone());
+                            // Writing a global of this module, or an imported one.
+                            let target = direct.get(n).filter(|m| globals.contains(*m) && !locals.contains(n));
+                            match target {
+                                Some(mangled) => *n = mangled.clone(),
+                                None => {
+                                    locals.insert(n.clone());
+                                }
+                            }
                         }
+                    }
+                    StatementNode::Global(names) => {
+                        for n in names {
+                            if let Some(mangled) = direct.get(n).filter(|m| globals.contains(*m)) {
+                                *n = mangled.clone();
+                            }
+                        }
+                    }
+                    StatementNode::SetProperty { obj: Expr::Variable(module), property, value }
+                        if !locals.contains(module) && mod_aliases.contains_key(module) =>
+                    {
+                        rewrite_expr(value, locals, mod_aliases, direct)?;
+                        let mangled = format!("{}{property}", mod_aliases[module].0);
+                        if !globals.contains(&mangled) {
+                            return Err(format!("module '{module}' has no global '{property}' to assign to"));
+                        }
+                        stmt.node = StatementNode::Assignment {
+                            names: vec![mangled],
+                            types: vec![None],
+                            values: vec![value.clone()],
+                            star: None,
+                        };
                     }
                     StatementNode::SetProperty { obj, value, .. } => {
                         rewrite_expr(obj, locals, mod_aliases, direct)?;
@@ -6753,18 +7032,18 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                     } => {
                         rewrite_expr(condition, locals, mod_aliases, direct)?;
                         for s in body {
-                            rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                            rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                         }
                         if let Some(eb) = else_body {
                             for s in eb {
-                                rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                                rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                             }
                         }
                     }
                     StatementNode::WhileBlock { condition, body } => {
                         rewrite_expr(condition, locals, mod_aliases, direct)?;
                         for s in body {
-                            rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                            rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                         }
                     }
                     StatementNode::ForBlock {
@@ -6775,12 +7054,12 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                         rewrite_expr(iterable, locals, mod_aliases, direct)?;
                         locals.insert(loop_variable.clone());
                         for s in body {
-                            rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                            rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                         }
                     }
                     StatementNode::Unsafe { body } => {
                         for s in body {
-                            rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                            rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                         }
                     }
                     StatementNode::Match { subject, arms } => {
@@ -6794,7 +7073,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                                 rewrite_expr(g, locals, mod_aliases, direct)?;
                             }
                             for s in &mut arm.body {
-                                rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                                rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                             }
                         }
                     }
@@ -6804,17 +7083,17 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                         finally_body,
                     } => {
                         for s in try_body {
-                            rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                            rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                         }
                         for c in catches {
                             locals.insert(c.name.clone());
                             for s in &mut c.body {
-                                rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                                rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                             }
                         }
                         if let Some(fb) = finally_body {
                             for s in fb {
-                                rewrite_stmt(s, locals, mod_aliases, direct, rewrite_ty)?;
+                                rewrite_stmt(s, locals, mod_aliases, direct, globals, rewrite_ty)?;
                             }
                         }
                     }
@@ -6830,8 +7109,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                     rewrite_ty(fty);
                 }
                 for m in &mut s.methods {
-                    let mut locals: HashSet<String> =
-                        m.params.iter().map(|p| p.name.clone()).collect();
+                    let mut locals = function_locals(m, &direct_renames)?;
                     for p in &mut m.params {
                         rewrite_ty(&mut p.ty);
                     }
@@ -6839,7 +7117,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                         rewrite_ty(rt);
                     }
                     for st in &mut m.body {
-                        rewrite_stmt(st, &mut locals, &mod_aliases, &direct_renames, &mut rewrite_ty)?;
+                        rewrite_stmt(st, &mut locals, &mod_aliases, &direct_renames, globals, &mut rewrite_ty)?;
                     }
                 }
                 self.out.structs.push(s);
@@ -6876,8 +7154,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
 
             for mut f in prog.functions {
                 f.name = map_name(&f.name, &empty_locals);
-                let mut locals: HashSet<String> =
-                    f.params.iter().map(|p| p.name.clone()).collect();
+                let mut locals = function_locals(&f, &direct_renames)?;
                 for p in &mut f.params {
                     rewrite_ty(&mut p.ty);
                 }
@@ -6885,7 +7162,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                     rewrite_ty(rt);
                 }
                 for st in &mut f.body {
-                    rewrite_stmt(st, &mut locals, &mod_aliases, &direct_renames, &mut rewrite_ty)?;
+                    rewrite_stmt(st, &mut locals, &mod_aliases, &direct_renames, globals, &mut rewrite_ty)?;
                 }
                 self.out.functions.push(f);
             }
@@ -6924,7 +7201,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
                 if !keep_statements && !is_directive && !is_module_init {
                     continue;
                 }
-                rewrite_stmt(&mut st, &mut locals, &mod_aliases, &direct_renames, &mut rewrite_ty)?;
+                rewrite_stmt(&mut st, &mut locals, &mod_aliases, &direct_renames, globals, &mut rewrite_ty)?;
                 self.out.statements.push(st);
             }
 
@@ -6938,6 +7215,7 @@ fn link_local_imports(entry: &Path, program: Program, keep_stdlib: bool) -> Resu
         loaded: HashMap::new(),
         counter: 0,
         keep_stdlib,
+        globals: HashSet::new(),
         out: Program {
             classes: program.classes.clone(),
             structs: Vec::new(),

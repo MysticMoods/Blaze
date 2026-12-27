@@ -399,7 +399,7 @@ pub fn walk_statement_exprs(stmt: &Statement, f: &mut impl FnMut(&Expr)) {
 }
 
 /// Simple variable names read by an expression.
-fn collect_expr_names(expr: &Expr, out: &mut Vec<String>) {
+pub(crate) fn collect_expr_names(expr: &Expr, out: &mut Vec<String>) {
     match expr {
         Expr::Variable(name) => {
             if !out.iter().any(|n| n == name) {

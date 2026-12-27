@@ -30,6 +30,10 @@ CLI gates: `blaze fmt --check <f>` -> `blaze check <f>` -> `blaze build --target
   - `@packed struct Frame { magic: u16; val: u32 }` (newline-separated fields in Blaze).
   - `enum Cmd { Ping, SetRate }` + `match c { case Cmd.Ping: ... case _: ... }` (VM/freestanding; use `if`/`elif` in `--target native`).
 - **Low-Level (`# @freestanding`):**
+  - Text is bytes: `b"hi"` is a `[]u8`. Zeroed buffer: `static mut buf: [u8; 512] = [0; 512]`.
+  - `p[0:n]` slices a pointer (in `unsafe`), `&mut buf` is a `*mut u8`, `&handler as usize` is a function's address.
+  - Ports: `inb/outb`, `inw/outw`, `inl/outl`. `@naked` functions hold only `asm(...)`.
+  - `x = 1` writes the global `x`; `x: i32 = 1` makes a local.
   - Pointers `*T` / `*mut T`, `unsafe { volatile_write(addr, val) }`, `@interrupt`, `@wasm_export`.
 
 ---

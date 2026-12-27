@@ -2,6 +2,23 @@
 
 All notable changes to Blaze are documented in this file.
 
+## [Unreleased]
+
+Found while building BlazeOS; tests are in `tests/kernel_gaps.rs`.
+
+### Fixed: silently wrong results in compiled programs
+- `name: type = ...` in a function always makes a local. It used to overwrite a global of the same name. Using the name above that line is now an error in kernel code.
+- An imported module can write its own globals, and `module.name = value` works.
+- `//` rounds down and `%` takes the divisor's sign in kernel and `@strict` native code, as in the VM. **Check code that relied on C rounding of negative numbers.**
+- `/` between two whole numbers gives a fraction in kernel and `@strict` native code, as in the VM.
+
+### Added for kernels
+- `b"..."` as a `[]u8`, `[value; count]` lists (also in the VM), arrays of structs as globals.
+- `p[a:b]` makes a slice from a pointer; `&array` and `&function` give usable addresses; slice bounds take any whole-number type.
+- `@naked` functions, `inw`/`outw`/`inl`/`outl`, and `global name` in functions.
+- `--target x86_64-kernel` optimises with `-O2`. Kernels that use no fractions get no floating-point instructions.
+- Using a reserved word as a name says so.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added

@@ -812,13 +812,36 @@ fn build_avr_arduino(c_path: &Path, source: &Path) -> bool {
     )
 }
 
+/// Optimise, but keep what kernel code relies on: pointers of any type may name
+/// the same memory, whole numbers wrap, and an interrupt may use the stack at any
+/// moment, so nothing is kept below it.
+const KERNEL_FLAGS: [&str; 5] =
+    ["-O2", "-fno-strict-aliasing", "-fwrapv", "-mno-red-zone", "-fno-asynchronous-unwind-tables"];
+
+/// gcc only. It drops globals nothing mentions, but `asm` may be what uses them;
+/// and it turns loops into calls to `memset`, which a kernel may not have.
+const GCC_KERNEL_FLAGS: [&str; 2] = ["-fno-toplevel-reorder", "-fno-tree-loop-distribute-patterns"];
+
+/// Without fractions the kernel has no reason to have switched on the
+/// floating-point registers, so optimised code must not use them for copying.
+fn general_registers_only(c_path: &Path) -> bool {
+    let c = std::fs::read_to_string(c_path).unwrap_or_default();
+    !c.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|w| w == "float" || w == "double")
+}
+
 fn build_x86_64_kernel(c_path: &Path, output: &Path, linker: Option<&Path>) -> bool {
+    let mut flags = KERNEL_FLAGS.to_vec();
+    if general_registers_only(c_path) {
+        flags.push("-mgeneral-regs-only");
+    }
     let c_str = c_path.to_string_lossy();
     let out_str = output.to_string_lossy();
     let ld_str = linker.map(|p| p.to_string_lossy().into_owned());
 
     if let Some(gcc) = find_tool(&["x86_64-elf-gcc"]) {
         let mut args = vec!["-std=c11", "-ffreestanding", "-nostdlib"];
+        args.extend(GCC_KERNEL_FLAGS);
+        args.extend(&flags);
         if let Some(ref ld) = ld_str {
             args.push("-T");
             args.push(ld);
@@ -834,6 +857,7 @@ fn build_x86_64_kernel(c_path: &Path, output: &Path, linker: Option<&Path>) -> b
             "-ffreestanding",
             "-nostdlib",
         ];
+        args.extend(&flags);
         if let Some(ref ld) = ld_str {
             args.push("-T");
             args.push(ld);
@@ -846,24 +870,20 @@ fn build_x86_64_kernel(c_path: &Path, output: &Path, linker: Option<&Path>) -> b
         if let (Some(gcc), Some(ld)) = (find_tool(&["gcc"]), find_tool(&["ld"])) {
             let obj_path = output.with_extension("o");
             let obj_str = obj_path.to_string_lossy().into_owned();
-            let cc_ok = run_toolchain_step(
-                &gcc,
-                &[
-                    "-std=c11",
-                    "-m64",
-                    "-ffreestanding",
-                    "-nostdlib",
-                    "-fno-pic",
-                    "-fno-pie",
-                    "-fno-stack-protector",
-                    "-mno-red-zone",
-                    "-c",
-                    &c_str,
-                    "-o",
-                    &obj_str,
-                ],
-                None,
-            );
+            let mut cc_args = vec![
+                "-std=c11",
+                "-m64",
+                "-ffreestanding",
+                "-nostdlib",
+                "-fno-pic",
+                "-fno-pie",
+                "-fno-stack-protector",
+                "-fcf-protection=none",
+            ];
+            cc_args.extend(GCC_KERNEL_FLAGS);
+            cc_args.extend(&flags);
+            cc_args.extend(["-c", &c_str, "-o", &obj_str]);
+            let cc_ok = run_toolchain_step(&gcc, &cc_args, None);
             if !cc_ok {
                 let _ = std::fs::remove_file(&obj_path);
                 return false;

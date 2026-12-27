@@ -595,18 +595,25 @@ pub fn expression_parser() -> impl Parser<Token, Expr, Error = Simple<Token>> + 
             }
         };
 
+        // `[value; count]`, the same as `[value] * count`.
+        let repeat = just(Token::Semicolon).ignore_then(expr.clone()).map(Err);
         let list_expr = item
             .clone()
-            .then(seq_tail.clone())
+            .then(repeat.or(seq_tail.clone().map(Ok)))
             .or_not()
             .delimited_by(just(Token::LeftBracket), just(Token::RightBracket))
             .try_map(move |contents, span| match contents {
                 None => Ok(Expr::List(Vec::new())),
-                Some((head, Tail::Comp(clause))) => {
+                Some((head, Err(count))) => Ok(Expr::BinaryOp {
+                    left: Box::new(Expr::List(vec![head])),
+                    operator: crate::ast::Operator::Mul,
+                    right: Box::new(count),
+                }),
+                Some((head, Ok(Tail::Comp(clause)))) => {
                     no_spread_in_comprehension(&head, span)?;
                     Ok(comprehension(crate::ast::CompKind::List, head, None, clause))
                 }
-                Some((head, Tail::More(rest, _))) => {
+                Some((head, Ok(Tail::More(rest, _)))) => {
                     Ok(Expr::List(std::iter::once(head).chain(rest).collect()))
                 }
             });
@@ -2580,6 +2587,7 @@ fn is_declarative_decorator(d: &Expr) -> bool {
         "strict"
             | "freestanding"
             | "interrupt"
+            | "naked"
             | "export"
             | "section"
             | "wasm_export"

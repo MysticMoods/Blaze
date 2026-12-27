@@ -195,6 +195,8 @@ impl BlazeType {
             (List(a), List(b)) => a.consistent_with(b),
             (Set(a), Set(b)) => a.consistent_with(b),
             (Slice(a), Slice(b)) => a.consistent_with(b),
+            // `b"..."` is read-only bytes with a length, which is what `[]u8` holds.
+            (Bytes, Slice(b)) => **b == U8,
             (Array(a, n), Array(b, m)) => n == m && a.consistent_with(b),
             (Ptr { mutable: m1, inner: a }, Ptr { mutable: m2, inner: b }) => {
                 (*m1 || !*m2) && a.consistent_with(b)

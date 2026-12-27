@@ -66,6 +66,7 @@ pub mod embed;
 #[doc(hidden)]
 pub mod format_spec;
 #[doc(hidden)]
+mod kernel_rules;
 pub mod lambda;
 #[doc(hidden)]
 pub mod instructions;
@@ -147,12 +148,47 @@ pub fn format_parse_error(e: &chumsky::error::Simple<Token>) -> String {
     }
 }
 
+/// The message for a keyword used as a name: `from: int = 3`, `def f(match: int)`.
+fn reserved_word_message(code: &str, e: &chumsky::error::Simple<Token>) -> Option<String> {
+    let say = |word: &str| format!("'{word}' is a reserved word in Blaze, so it cannot be used as a name");
+    let at = e.span().start.min(code.len());
+    let line_start = code.get(..at)?.rfind('\n').map_or(0, |i| i + 1);
+    let before = code.get(line_start..at)?.trim();
+    let after = code.get(e.span().end.min(code.len())..)?.trim_start();
+    // The keyword opens the line and what follows can only follow a name.
+    let keyword = {
+        use logos::Logos;
+        let name = ["static mut ", "static ", "const "].iter().find_map(|p| before.strip_prefix(p));
+        let mut tokens = Token::lexer(name.unwrap_or(before));
+        match (tokens.next(), tokens.next()) {
+            (Some(Ok(word)), None) => word.keyword_name(),
+            _ => None,
+        }
+    };
+    let opens_block = code.get(at..)?.lines().next().is_some_and(|l| l.trim() == ":");
+    match e.found() {
+        Some(Token::Assign) => keyword.map(say),
+        Some(Token::Colon) if !opens_block && !matches!(keyword, Some("else" | "try" | "finally" | "lambda")) => {
+            keyword.map(say)
+        }
+        Some(found) => {
+            let word = found.keyword_name()?;
+            let introduces_name = matches!(before, "def" | "for" | "class" | "const" | "static" | "static mut")
+                || (before.starts_with("def ")
+                    && (before.ends_with('(') || before.ends_with(','))
+                    && after.starts_with([':', ',', ')', '=']));
+            introduces_name.then(|| say(word))
+        }
+        None => None,
+    }
+}
+
 /// Print parser errors with a line, column, source snippet, and human token names.
 #[doc(hidden)]
 pub fn report_parse_errors(code: &str, file: &str, errors: &[chumsky::error::Simple<Token>]) {
     for e in errors {
         let span = e.span();
-        let message = format_parse_error(e);
+        let message = reserved_word_message(code, e).unwrap_or_else(|| format_parse_error(e));
         let found_str = e.found().map(Token::display_name);
         let help = diagnostics::parse_hint(code, &span, found_str.as_deref());
         diagnostics::emit(&diagnostics::Diagnostic {

@@ -86,6 +86,7 @@ struct Env {
     ret: Option<BlazeType>,
     /// Whether the checker is currently inside an `unsafe { ... }` block.
     in_unsafe: bool,
+    in_function: bool,
 }
 
 impl Env {
@@ -848,13 +849,24 @@ pub fn collect_warnings(program: &Program) -> Vec<Warning> {
     let mut out = Vec::new();
     for g in &program.globals {
         let actual = infer(&g.value, &env, &mut out);
-        if !is_constant(&g.value) {
+        if !is_constant(&g.value, &env) {
             out.push(Warning {
                 span: Some(g.span.clone()),
                 message: format!("global '{}' initializer must be a constant expression", g.name),
             });
         }
-        let array_ok = matches!((&g.ty, &g.value), (BlazeType::Array(_, n), Expr::List(items)) if items.len() == *n);
+        let array_ok = match (&g.ty, &g.value) {
+            (BlazeType::Array(_, n), Expr::Bytes(b)) => b.len() == *n,
+            (BlazeType::Array(elem, n), value) => match array_items(value) {
+                Some((items, len)) => {
+                    len == *n
+                        && (!matches!(**elem, BlazeType::Custom(_))
+                            || items.iter().all(|i| infer(i, &env, &mut Vec::new()).consistent_with(elem)))
+                }
+                None => false,
+            },
+            _ => false,
+        };
         if !array_ok && !actual.consistent_with(&g.ty) {
             out.push(Warning {
                 span: Some(g.span.clone()),
@@ -903,6 +915,11 @@ pub fn collect_warnings(program: &Program) -> Vec<Warning> {
                         | "volatile_write"
                         | "outb"
                         | "inb"
+                        | "outw"
+                        | "inw"
+                        | "outl"
+                        | "inl"
+                        | "naked"
                         | "asm"
                         | "section"
                         | "export"
@@ -1259,6 +1276,7 @@ fn check_function(
         env.set(vararg, BlazeType::List(Box::new(BlazeType::Any)));
     }
     env.ret = func.return_type.clone();
+    env.in_function = true;
     check_body(&func.body, &mut env, out);
 }
 
@@ -1341,7 +1359,7 @@ fn check_class_field(class: &ClassDef, stmt: &Statement) -> Result<(), String> {
         match &stmt.node {
             StatementNode::Assignment { names, values, .. } => {
                 for (name, value) in names.iter().zip(values.iter()) {
-                    if !is_constant(value) {
+                    if !is_constant(value, &Env::default()) {
                         return Err(format!(
                             "Field '{}' in class '{}' must be initialized to a constant; \
                              move it into init() if it depends on other values",
@@ -1361,12 +1379,30 @@ fn check_class_field(class: &ClassDef, stmt: &Statement) -> Result<(), String> {
     Ok(())
 }
 
-fn is_constant(expr: &Expr) -> bool {
+/// The items of a fixed array's initial value, and how many elements they make.
+fn array_items(value: &Expr) -> Option<(&[Expr], usize)> {
+    match value {
+        Expr::List(items) => Some((items, items.len())),
+        _ => crate::kernel_rules::repeated_list(value).map(|(items, count)| (items, items.len() * count)),
+    }
+}
+
+fn is_constant(expr: &Expr, env: &Env) -> bool {
+    let all = |items: &[Expr]| items.iter().all(|e| is_constant(e, env));
     match expr {
-        Expr::Int(_) | Expr::Float(_) | Expr::String(_) | Expr::Bool(_) | Expr::Nil => true,
-        Expr::UnaryOp { operand, .. } | Expr::Cast { value: operand, .. } => is_constant(operand),
-        Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => items.iter().all(is_constant),
-        Expr::BinaryOp { left, right, .. } => is_constant(left) && is_constant(right),
+        Expr::Int(_) | Expr::Float(_) | Expr::String(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil => true,
+        Expr::UnaryOp { operand, .. } | Expr::Cast { value: operand, .. } => is_constant(operand, env),
+        Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => all(items),
+        Expr::BinaryOp { left, right, .. } => is_constant(left, env) && is_constant(right, env),
+        // A struct built from constants is one too.
+        Expr::Instantiate { class_name, arguments, keywords } => {
+            keywords.is_empty() && env.classes.contains_key(class_name) && all(arguments)
+        }
+        Expr::Call { callee, arguments, keywords } => {
+            keywords.is_empty()
+                && matches!(&**callee, Expr::Variable(n) if env.classes.contains_key(n))
+                && all(arguments)
+        }
         _ => false,
     }
 }
@@ -1403,6 +1439,10 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
                 return;
             }
             for ((name, declared), value) in names.iter().zip(types).zip(values) {
+                // `NAME: type = ...` inside a function makes a local of its own.
+                if env.in_function && declared.is_some() {
+                    env.immut_globals.remove(name);
+                }
                 if env.immut_globals.contains(name) {
                     out.push(Warning {
                         span: None,
@@ -1413,8 +1453,9 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
                 match declared {
                     Some(expected) => {
                         let list_init_ok = match (expected, value) {
-                            (BlazeType::Array(elem_ty, len), Expr::List(items)) => {
-                                if items.len() != *len {
+                            (BlazeType::Array(elem_ty, len), value) if array_items(value).is_some() => {
+                                let (items, count) = array_items(value).unwrap_or_default();
+                                if count != *len {
                                     out.push(Warning {
                                         span: None,
                                         message: format!(
@@ -1422,7 +1463,7 @@ fn check_statement(stmt: &Statement, env: &mut Env, out: &mut Vec<Warning>) {
                                             name,
                                             len,
                                             expected.render(),
-                                            items.len()
+                                            count
                                         ),
                                     });
                                 }
@@ -2216,11 +2257,26 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                 if is_true_division(bound) {
                     out.push(Warning { span: None, message: TRUE_DIVISION_INDEX.to_string() });
                 } else {
-                    warn_unless(&b, &T::Int, "slice bounds must be int", out);
+                    warn_unless(&b, if b.is_int() { &b } else { &T::Int }, "slice bounds must be int", out);
                 }
             }
             match container {
                 T::Str => T::Str,
+                T::Ptr { inner, .. } => {
+                    if !env.in_unsafe {
+                        out.push(Warning {
+                            span: None,
+                            message: "slicing a raw pointer requires an 'unsafe { ... }' block".to_string(),
+                        });
+                    }
+                    if end.is_none() {
+                        out.push(Warning {
+                            span: None,
+                            message: "a slice of a raw pointer needs an end, as in 'p[0:n]'".to_string(),
+                        });
+                    }
+                    T::Slice(inner)
+                }
                 T::Array(inner, _) | T::Slice(inner) => T::Slice(inner),
                 other => other,
             }
@@ -2393,53 +2449,62 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
                         }
                         return T::Nil;
                     }
-                    "outb" => {
+                    "outb" | "outw" | "outl" => {
                         if !env.in_unsafe {
                             out.push(Warning {
                                 span: None,
-                                message: "outb() requires an 'unsafe { ... }' block".to_string(),
+                                message: format!("{name}() requires an 'unsafe {{ ... }}' block"),
                             });
                         }
                         if args.len() != 2 || !keywords.is_empty() || spreads {
                             out.push(Warning {
                                 span: None,
-                                message: format!("outb() takes 2 arguments but {} given", args.len()),
+                                message: format!("{name}() takes 2 arguments but {} given", args.len()),
                             });
                         } else {
                             if !args[0].consistent_with(&T::U16) {
                                 out.push(Warning {
                                     span: None,
-                                    message: format!("outb(): port is {} but u16 expected", args[0].render()),
+                                    message: format!("{name}(): port is {} but u16 expected", args[0].render()),
                                 });
                             }
-                            if !args[1].consistent_with(&T::U8) {
+                            let wanted = match name.as_str() {
+                                "outb" => T::U8,
+                                "outw" => T::U16,
+                                _ => T::U32,
+                            };
+                            if !args[1].consistent_with(&wanted) {
                                 out.push(Warning {
                                     span: None,
-                                    message: format!("outb(): value is {} but u8 expected", args[1].render()),
+                                    message: format!("{name}(): value is {} but {} expected", args[1].render(), wanted.render()),
                                 });
                             }
                         }
                         return T::Nil;
                     }
-                    "inb" => {
+                    "inb" | "inw" | "inl" => {
                         if !env.in_unsafe {
                             out.push(Warning {
                                 span: None,
-                                message: "inb() requires an 'unsafe { ... }' block".to_string(),
+                                message: format!("{name}() requires an 'unsafe {{ ... }}' block"),
                             });
                         }
                         if args.len() != 1 || !keywords.is_empty() || spreads {
                             out.push(Warning {
                                 span: None,
-                                message: format!("inb() takes 1 argument but {} given", args.len()),
+                                message: format!("{name}() takes 1 argument but {} given", args.len()),
                             });
                         } else if !args[0].consistent_with(&T::U16) {
                             out.push(Warning {
                                 span: None,
-                                message: format!("inb(): port is {} but u16 expected", args[0].render()),
+                                message: format!("{name}(): port is {} but u16 expected", args[0].render()),
                             });
                         }
-                        return T::U8;
+                        return match name.as_str() {
+                            "inb" => T::U8,
+                            "inw" => T::U16,
+                            _ => T::U32,
+                        };
                     }
                     _ => {}
                 }
@@ -2612,11 +2677,14 @@ fn infer(expr: &Expr, env: &Env, out: &mut Vec<Warning>) -> BlazeType {
         }
         Expr::Super => T::Any,
         Expr::AddressOf { mutable, target } => {
-            let inner = infer(target, env, out);
-            T::Ptr {
-                mutable: *mutable,
-                inner: Box::new(inner),
-            }
+            let inner = match infer(target, env, out) {
+                // An array's address is that of its first element, and a
+                // function's is one nothing can be read through.
+                T::Array(elem, _) => elem,
+                T::Func(..) => Box::new(T::Nil),
+                other => Box::new(other),
+            };
+            T::Ptr { mutable: *mutable, inner }
         }
         Expr::Cast { value, ty } => {
             let src = infer(value, env, out);
