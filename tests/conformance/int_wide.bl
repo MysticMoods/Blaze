@@ -1,0 +1,34 @@
+# A plain int is Python's int: no 32-bit limit, truthy when non-zero, and
+# shifts follow Python (no count taken mod 64). None of these overflow i64.
+def main() -> i64 {
+    n = 3000000000
+    print(n * 3)
+    print(n + n - 1)
+    print(-n * 2)
+    total = 0
+    for i in range(n, n + 4) {
+        total += i
+    }
+    print(total)
+    if 4294967296 {
+        print("2**32 is truthy")
+    }
+    if not 0 {
+        print("0 is falsy")
+    }
+    s: str = ""
+    if s {
+        print("wrong")
+    } else {
+        print("empty string is falsy")
+    }
+    print(1 << 40)
+    print(-1 << 62)
+    print(0 << 100)
+    print(-8 >> 1, -8 >> 70, 8 >> 70)
+    x: i32 = 2147483646
+    print(x + 1)
+    return 0
+}
+
+main()

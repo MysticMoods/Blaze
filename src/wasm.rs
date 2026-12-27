@@ -27,7 +27,9 @@ impl ValType {
 
     pub fn from_blaze(ty: &BlazeType) -> Self {
         match ty {
-            BlazeType::I64 | BlazeType::U64 => ValType::I64,
+            // Plain `int` is Python's int; with no bigint here it is a
+            // checked i64, which raises where the VM would promote.
+            BlazeType::Int | BlazeType::I64 | BlazeType::U64 => ValType::I64,
             BlazeType::F32 => ValType::F32,
             BlazeType::F64 | BlazeType::Float => ValType::F64,
             _ => ValType::I32,
@@ -445,6 +447,11 @@ pub struct WasmArtifact {
     pub exports: Vec<ExportedFuncMeta>,
     pub uses_web: bool,
     pub web_imports: Vec<String>,
+    /// Where a raised error leaves its message's address before trapping
+    /// (an i32, 0 = none), if anything in the module can raise. The JS glue
+    /// reads it to turn the trap back into an `Error` with that message;
+    /// another host sees only the trap, which is still not a wrong answer.
+    pub error_slot: Option<u32>,
 }
 
 /// Compile a linked Blaze AST directly into a valid `.wasm` binary + export metadata.
@@ -459,6 +466,7 @@ struct WasmCompiler {
     imports: Vec<ImportEntry>,
     import_by_blaze: HashMap<String, u32>,
     web_imports_used: BTreeMap<String, u32>,
+    error_slot: Option<i32>,
 
     func_indices: HashMap<String, u32>,
     func_sigs: HashMap<String, (Vec<BlazeType>, BlazeType)>,
@@ -492,6 +500,7 @@ impl WasmCompiler {
             imports: Vec::new(),
             import_by_blaze: HashMap::new(),
             web_imports_used: BTreeMap::new(),
+            error_slot: None,
             func_indices: HashMap::new(),
             func_sigs: HashMap::new(),
             func_exports: HashMap::new(),
@@ -534,6 +543,15 @@ impl WasmCompiler {
         self.data_bytes.push(0);
         self.string_offsets.insert(s.to_string(), ptr);
         ptr
+    }
+
+    fn error_slot(&mut self) -> i32 {
+        if let Some(p) = self.error_slot {
+            return p;
+        }
+        let p = self.intern_buffer(1, 4);
+        self.error_slot = Some(p);
+        p
     }
 
     fn intern_buffer(&mut self, len: usize, elem_size: u32) -> i32 {
@@ -995,6 +1013,7 @@ impl WasmCompiler {
             exports: exported_meta,
             uses_web: !self.web_imports_used.is_empty(),
             web_imports: self.web_imports_used.keys().cloned().collect(),
+            error_slot: self.error_slot.map(|p| p as u32),
         })
     }
 
@@ -1085,8 +1104,7 @@ impl<'a> FuncCompiler<'a> {
 
     fn infer_expr_type(&self, expr: &Expr) -> BlazeType {
         match expr {
-            Expr::Int(v) if i32::try_from(*v).is_err() => BlazeType::I64,
-            Expr::Int(_) => BlazeType::I32,
+            Expr::Int(_) => BlazeType::Int,
             Expr::BigInt(_) => BlazeType::I64,
             Expr::Float(_) => BlazeType::F64,
             Expr::String(_) => BlazeType::Str,
@@ -1112,15 +1130,10 @@ impl<'a> FuncCompiler<'a> {
                 | Operator::Gt
                 | Operator::Lt
                 | Operator::LessEq
-                | Operator::GreaterEq
-                | Operator::And
-                | Operator::Or => BlazeType::Bool,
+                | Operator::GreaterEq => BlazeType::Bool,
+                Operator::And | Operator::Or => self.and_or_type(left, right).unwrap_or(BlazeType::Bool),
                 Operator::Div => BlazeType::F64,
-                _ => {
-                    let lt = self.infer_expr_type(left);
-                    let rt = self.infer_expr_type(right);
-                    promote_arith(&lt, &rt)
-                }
+                _ => self.operand_type(left, right),
             },
             Expr::Compare { .. } => BlazeType::Bool,
             Expr::Conditional { then_val, .. } => self.infer_expr_type(then_val),
@@ -1149,7 +1162,9 @@ impl<'a> FuncCompiler<'a> {
             Expr::Instantiate { class_name, .. } => BlazeType::Custom(class_name.clone()),
             Expr::Call { callee, .. } => match &**callee {
                 Expr::Variable(name) => {
-                    if self.module.structs.contains_key(name) {
+                    if name == "print" {
+                        BlazeType::Nil
+                    } else if self.module.structs.contains_key(name) {
                         BlazeType::Custom(name.clone())
                     } else if let Some((_, rt)) = self.module.func_sigs.get(name) {
                         rt.clone()
@@ -1314,7 +1329,7 @@ impl<'a> FuncCompiler<'a> {
                 Ok(())
             }
             StatementNode::IfBlock { condition, body, else_body } => {
-                self.emit_expr_as(condition, ValType::I32)?;
+                self.emit_truthy(condition)?;
                 self.code.push(0x04); // if void
                 self.code.push(0x40);
                 self.block_depth += 1;
@@ -1338,7 +1353,7 @@ impl<'a> FuncCompiler<'a> {
                 self.code.push(0x40);
                 self.block_depth += 1;
 
-                self.emit_expr_as(condition, ValType::I32)?;
+                self.emit_truthy(condition)?;
                 self.code.push(0x45); // i32.eqz
                 self.code.push(0x0D); // br_if $break
                 write_uleb(&mut self.code, self.block_depth - break_depth - 1);
@@ -1363,19 +1378,25 @@ impl<'a> FuncCompiler<'a> {
                 let (start_e, end_e, step_e) = parse_range_args(iterable).ok_or_else(|| {
                     "wasm32 `for` loops currently support `range(n)` / `range(start, stop[, step])`".to_string()
                 })?;
-                let (idx_local, _) = self.alloc_local(Some(loop_variable), BlazeType::I32);
-                let (end_local, _) = self.alloc_local(None, BlazeType::I32);
-                let (step_local, _) = self.alloc_local(None, BlazeType::I32);
+                let ty = self.range_type(&[&start_e, &end_e, &step_e])?;
+                let wide = ValType::from_blaze(&ty) == ValType::I64;
+                let vt = if wide { ValType::I64 } else { ValType::I32 };
+                // (ge_s, le_s, gt_s, add, const) for the loop's width
+                let (ge_s, le_s, gt_s, add, konst) =
+                    if wide { (0x59, 0x57, 0x55, 0x7C, 0x42) } else { (0x4E, 0x4C, 0x4A, 0x6A, 0x41) };
+                let (idx_local, _) = self.alloc_local(Some(loop_variable), ty.clone());
+                let (end_local, _) = self.alloc_local(None, ty.clone());
+                let (step_local, _) = self.alloc_local(None, ty);
 
-                self.emit_expr_as(&start_e, ValType::I32)?;
+                self.emit_expr_as(&start_e, vt)?;
                 self.code.push(0x21);
                 write_uleb(&mut self.code, idx_local);
 
-                self.emit_expr_as(&end_e, ValType::I32)?;
+                self.emit_expr_as(&end_e, vt)?;
                 self.code.push(0x21);
                 write_uleb(&mut self.code, end_local);
 
-                self.emit_expr_as(&step_e, ValType::I32)?;
+                self.emit_expr_as(&step_e, vt)?;
                 self.code.push(0x21);
                 write_uleb(&mut self.code, step_local);
 
@@ -1395,17 +1416,17 @@ impl<'a> FuncCompiler<'a> {
                 write_uleb(&mut self.code, idx_local);
                 self.code.push(0x20);
                 write_uleb(&mut self.code, end_local);
-                self.code.push(0x4E); // i32.ge_s
+                self.code.push(ge_s);
                 self.code.push(0x20);
                 write_uleb(&mut self.code, idx_local);
                 self.code.push(0x20);
                 write_uleb(&mut self.code, end_local);
-                self.code.push(0x4C); // i32.le_s
+                self.code.push(le_s);
                 self.code.push(0x20);
                 write_uleb(&mut self.code, step_local);
-                self.code.push(0x41);
+                self.code.push(konst);
                 write_sleb(&mut self.code, 0);
-                self.code.push(0x4A); // i32.gt_s
+                self.code.push(gt_s);
                 self.code.push(0x1B); // select
                 self.code.push(0x0D); // br_if $break
                 write_uleb(&mut self.code, self.block_depth - break_depth - 1);
@@ -1430,7 +1451,7 @@ impl<'a> FuncCompiler<'a> {
                 write_uleb(&mut self.code, idx_local);
                 self.code.push(0x20);
                 write_uleb(&mut self.code, step_local);
-                self.code.push(0x6A); // i32.add
+                self.code.push(add); // idx + step
                 self.code.push(0x21);
                 write_uleb(&mut self.code, idx_local);
 
@@ -1495,21 +1516,169 @@ impl<'a> FuncCompiler<'a> {
 
     fn emit_expr_as(&mut self, expr: &Expr, target: ValType) -> Result<(), String> {
         let actual = ValType::from_blaze(&self.infer_expr_type(expr));
+        if matches!(actual, ValType::F32 | ValType::F64) && matches!(target, ValType::I32 | ValType::I64) {
+            // The VM keeps the float (`n = n / 2` makes `n` a float); cutting
+            // it to an integer here printed `20` where the answer is `20.0`.
+            return Err("a float used where wasm32 needs an integer; convert it with `as`".to_string());
+        }
+        self.emit_expr_cast(expr, target)
+    }
+
+    /// `emit_expr_as` without its refusal: an explicit `as` may truncate.
+    fn emit_expr_cast(&mut self, expr: &Expr, target: ValType) -> Result<(), String> {
+        let ty = self.infer_expr_type(expr);
+        let actual = ValType::from_blaze(&ty);
         self.emit_expr(expr)?;
-        emit_convert(&mut self.code, actual, target);
+        if is_unsigned(&ty) && actual == ValType::I32 && target == ValType::I64 {
+            self.code.push(0xAD); // i64.extend_i32_u: a u32 is never negative
+        } else if is_unsigned(&ty) && target == ValType::F64 && actual != ValType::F64 {
+            self.code.push(if actual == ValType::I32 { 0xB8 } else { 0xBA }); // f64.convert_*_u
+        } else {
+            emit_convert(&mut self.code, actual, target);
+        }
         Ok(())
+    }
+
+    /// The integer type a `range(...)` loop counts in: its non-literal
+    /// bounds' common type, or plain `int` when all are literals. A u32
+    /// bound counts as `int`, since the loop's tests are signed.
+    fn range_type(&self, bounds: &[&Expr]) -> Result<BlazeType, String> {
+        let mut ty: Option<BlazeType> = None;
+        for e in bounds {
+            if int_literal(e).is_none() {
+                let t = self.infer_expr_type(e);
+                ty = Some(match ty {
+                    None => t,
+                    Some(p) => promote_arith(&p, &t),
+                });
+            }
+        }
+        let mut ty = ty.unwrap_or(BlazeType::Int);
+        if bounds.iter().any(|e| int_literal(e).is_some_and(|v| !literal_fits(v, &ty))) {
+            ty = promote_arith(&ty, &BlazeType::Int);
+        }
+        if is_unsigned(&ty) && ty != BlazeType::U64 {
+            ty = BlazeType::Int;
+        }
+        if int_range(&ty).is_none() || ty == BlazeType::U64 {
+            return Err(format!("range() over {} is not supported on wasm32", ty.render()));
+        }
+        Ok(ty)
+    }
+
+    /// The one type an `and`/`or` value can have: both operands' type, or a
+    /// fixed-width integer's when the other side is a literal that fits it.
+    /// `None` where the result could be either of two types.
+    fn and_or_type(&self, left: &Expr, right: &Expr) -> Option<BlazeType> {
+        let lt = self.infer_expr_type(left);
+        let rt = self.infer_expr_type(right);
+        if matches!(lt, BlazeType::Nil) {
+            return None; // a nil call leaves no value to give back
+        }
+        if lt == rt {
+            return Some(lt);
+        }
+        let t = self.operand_type(left, right);
+        let literal_side = if t == lt { right } else { left };
+        ((t == lt || t == rt) && int_literal(literal_side).is_some()).then_some(t)
+    }
+
+    /// The type two operands meet at. An integer literal takes the type of
+    /// a fixed-width integer beside it when it fits there, so `x + 1` on an
+    /// `i32` stays `i32`; otherwise `promote_arith` decides.
+    fn operand_type(&self, left: &Expr, right: &Expr) -> BlazeType {
+        let lt = self.infer_expr_type(left);
+        let rt = self.infer_expr_type(right);
+        if let Some(v) = int_literal(left) {
+            if literal_fits(v, &rt) {
+                return rt;
+            }
+        }
+        if let Some(v) = int_literal(right) {
+            if literal_fits(v, &lt) {
+                return lt;
+            }
+        }
+        promote_arith(&lt, &rt)
+    }
+
+    /// Leave an i32 0/1 saying whether `expr` is truthy. Converting the
+    /// value to i32 instead cut an i64 to its low half (`2**32` was false)
+    /// and took a string's address (`""` was true).
+    fn emit_truthy(&mut self, expr: &Expr) -> Result<(), String> {
+        // In a condition only truthiness matters, so `and`/`or` short-circuit
+        // on each side's truthiness whatever their types.
+        if let Expr::BinaryOp { left, operator: op @ (Operator::And | Operator::Or), right } = expr {
+            self.emit_truthy(left)?;
+            self.code.push(0x04); // if (result i32)
+            self.code.push(ValType::I32.byte());
+            self.block_depth += 1;
+            if matches!(op, Operator::And) {
+                self.emit_truthy(right)?;
+                self.code.push(0x05);
+                self.code.push(0x41);
+                write_sleb(&mut self.code, 0);
+            } else {
+                self.code.push(0x41);
+                write_sleb(&mut self.code, 1);
+                self.code.push(0x05);
+                self.emit_truthy(right)?;
+            }
+            self.block_depth -= 1;
+            self.code.push(0x0B);
+            return Ok(());
+        }
+        let ty = self.infer_expr_type(expr);
+        self.emit_expr(expr)?;
+        if matches!(ty, BlazeType::Nil) {
+            // A call returning nil leaves nothing; nil is falsy.
+            self.code.push(0x41);
+            write_sleb(&mut self.code, 0);
+            return Ok(());
+        }
+        self.emit_truthy_top(&ty);
+        Ok(())
+    }
+
+    /// Replace a value of type `ty` on the stack with its truthiness (i32 0/1).
+    fn emit_truthy_top(&mut self, ty: &BlazeType) {
+        match ValType::from_blaze(ty) {
+            _ if matches!(ty, BlazeType::Str) => {
+                self.code.push(0x10);
+                write_uleb(&mut self.code, self.module.strlen_idx);
+                self.code.push(0x41);
+                write_sleb(&mut self.code, 0);
+                self.code.push(0x47); // i32.ne
+            }
+            ValType::I64 => {
+                self.code.push(0x50); // i64.eqz
+                self.code.push(0x45); // i32.eqz
+            }
+            ValType::F64 => {
+                self.code.push(0x44);
+                self.code.extend_from_slice(&0f64.to_le_bytes());
+                self.code.push(0x62); // f64.ne (NaN is truthy, as in Python)
+            }
+            ValType::F32 => {
+                self.code.push(0x43);
+                self.code.extend_from_slice(&0f32.to_le_bytes());
+                self.code.push(0x5C); // f32.ne
+            }
+            ValType::I32 => {
+                self.code.push(0x41);
+                write_sleb(&mut self.code, 0);
+                self.code.push(0x47); // i32.ne
+            }
+        }
     }
 
     fn emit_expr(&mut self, expr: &Expr) -> Result<(), String> {
         match expr {
             Expr::Int(v) => {
-                // A literal past i32 is an i64 (see `infer_expr_type`); it
-                // used to be cut to its low 32 bits.
-                if i32::try_from(*v).is_ok() {
-                    self.code.push(0x41); // i32.const
-                } else {
-                    self.code.push(0x42); // i64.const
-                }
+                // A literal is a plain `int` (i64); `operand_type` lets it
+                // take a fixed-width neighbour's type, and `emit_expr_as`
+                // narrows it there. It used to be cut to 32 bits.
+                self.code.push(0x42); // i64.const
                 write_sleb(&mut self.code, *v);
                 Ok(())
             }
@@ -1563,15 +1732,20 @@ impl<'a> FuncCompiler<'a> {
             }
             Expr::Cast { value, ty } => {
                 let target = ValType::from_blaze(ty);
-                self.emit_expr_as(value, target)
+                self.emit_expr_cast(value, target)
             }
             Expr::UnaryOp { operator, operand } => {
                 let op_ty = self.infer_expr_type(operand);
                 let vt = ValType::from_blaze(&op_ty);
                 match operator {
                     Operator::Not => {
-                        self.emit_expr_as(operand, ValType::I32)?;
+                        self.emit_truthy(operand)?;
                         self.code.push(0x45); // i32.eqz
+                    }
+                    Operator::Neg if int_range(&op_ty).is_some() => {
+                        emit_zero_const(&mut self.code, vt);
+                        self.emit_expr_as(operand, vt)?;
+                        self.emit_checked_arith(&Operator::Sub, &op_ty)?;
                     }
                     Operator::Neg => match vt {
                         ValType::I32 => {
@@ -1619,6 +1793,16 @@ impl<'a> FuncCompiler<'a> {
                 if rest.is_empty() {
                     return self.emit_expr(first);
                 }
+                // Each middle operand is emitted twice (once on each side), so
+                // it must be one that cannot have an effect.
+                for (_, mid) in &rest[..rest.len() - 1] {
+                    if !matches!(mid, Expr::Variable(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_)) {
+                        return Err(
+                            "a chained comparison with a computed middle operand is not supported on wasm32"
+                                .to_string(),
+                        );
+                    }
+                }
                 let mut acc: Option<Expr> = None;
                 let mut prev = first.as_ref().clone();
                 for (op, next) in rest {
@@ -1641,7 +1825,7 @@ impl<'a> FuncCompiler<'a> {
             }
             Expr::Conditional { condition, then_val, else_val } => {
                 let res_ty = ValType::from_blaze(&self.infer_expr_type(then_val));
-                self.emit_expr_as(condition, ValType::I32)?;
+                self.emit_truthy(condition)?;
                 self.code.push(0x04); // if res_ty
                 self.code.push(res_ty.byte());
                 self.block_depth += 1;
@@ -1779,9 +1963,8 @@ impl<'a> FuncCompiler<'a> {
             }
             self.call_web(import);
         }
+        // Like any call returning nil, leaves nothing on the stack.
         self.call_web("print_end");
-        self.code.push(0x41); // print's value
-        write_sleb(&mut self.code, 0);
         Ok(())
     }
 
@@ -1880,6 +2063,274 @@ impl<'a> FuncCompiler<'a> {
         }
     }
 
+    /// Integer `+ - *` with both operands on the stack, raising
+    /// `Integer overflow on '+'` (C's message) where the result leaves the
+    /// type's range, instead of wrapping. Types narrower than 64 bits are
+    /// computed in i64 and range-checked; 64-bit ones test the wrapped result.
+    fn emit_checked_arith(&mut self, op: &Operator, ty: &BlazeType) -> Result<(), String> {
+        let (lo, hi) = int_range(ty).expect("checked arithmetic on an integer type");
+        let unsigned = is_unsigned(ty);
+        let narrow = ValType::from_blaze(ty) == ValType::I32;
+        let wty = if narrow { BlazeType::I64 } else { ty.clone() };
+        let (a, _) = self.alloc_local(None, wty.clone());
+        let (b, _) = self.alloc_local(None, wty.clone());
+        let (r, _) = self.alloc_local(None, wty);
+        let get = |code: &mut Vec<u8>, l: u32| {
+            code.push(0x20);
+            write_uleb(code, l);
+        };
+        let set = |code: &mut Vec<u8>, l: u32| {
+            code.push(0x21);
+            write_uleb(code, l);
+        };
+        let i64c = |code: &mut Vec<u8>, v: i64| {
+            code.push(0x42);
+            write_sleb(code, v);
+        };
+        if narrow {
+            let extend = if unsigned { 0xAD } else { 0xAC };
+            self.code.push(extend);
+            set(&mut self.code, b);
+            self.code.push(extend);
+        } else {
+            set(&mut self.code, b);
+        }
+        set(&mut self.code, a);
+        get(&mut self.code, a);
+        get(&mut self.code, b);
+        self.code.push(match op {
+            Operator::Add => 0x7C,
+            Operator::Sub => 0x7D,
+            _ => 0x7E,
+        });
+        set(&mut self.code, r);
+
+        // Leave an i32 "overflowed" flag.
+        if narrow {
+            // r < lo || r > hi, exact in i64 for every type below 64 bits
+            get(&mut self.code, r);
+            i64c(&mut self.code, lo as i64);
+            self.code.push(0x53); // i64.lt_s
+            get(&mut self.code, r);
+            i64c(&mut self.code, hi as i64);
+            self.code.push(0x55); // i64.gt_s
+            self.code.push(0x72); // i32.or
+        } else if unsigned {
+            match op {
+                Operator::Add => {
+                    get(&mut self.code, r);
+                    get(&mut self.code, a);
+                    self.code.push(0x54); // r <u a
+                }
+                Operator::Sub => {
+                    get(&mut self.code, a);
+                    get(&mut self.code, b);
+                    self.code.push(0x54); // a <u b
+                }
+                _ => {
+                    // a != 0 && r /u a != b (divisor 1 when a == 0)
+                    get(&mut self.code, a);
+                    self.code.push(0x50);
+                    self.code.push(0x45); // a != 0
+                    get(&mut self.code, r);
+                    i64c(&mut self.code, 1);
+                    get(&mut self.code, a);
+                    get(&mut self.code, a);
+                    self.code.push(0x50); // a == 0
+                    self.code.push(0x1B); // select
+                    self.code.push(0x80); // i64.div_u
+                    get(&mut self.code, b);
+                    self.code.push(0x52); // !=
+                    self.code.push(0x71); // i32.and
+                }
+            }
+        } else {
+            match op {
+                Operator::Add | Operator::Sub => {
+                    // add: ((a ^ r) & (b ^ r)) < 0;  sub: ((a ^ b) & (a ^ r)) < 0
+                    get(&mut self.code, a);
+                    if matches!(op, Operator::Add) {
+                        get(&mut self.code, r);
+                        self.code.push(0x85);
+                        get(&mut self.code, b);
+                        get(&mut self.code, r);
+                    } else {
+                        get(&mut self.code, b);
+                        self.code.push(0x85);
+                        get(&mut self.code, a);
+                        get(&mut self.code, r);
+                    }
+                    self.code.push(0x85); // i64.xor
+                    self.code.push(0x83); // i64.and
+                    i64c(&mut self.code, 0);
+                    self.code.push(0x53); // i64.lt_s
+                }
+                _ => {
+                    // special = a == -1 && b == MIN (the one case r / a traps)
+                    // overflow = special || (a != 0 && r / a != b), dividing
+                    // by 1 instead wherever a == 0 or special.
+                    let (sp, _) = self.alloc_local(None, BlazeType::I32);
+                    get(&mut self.code, a);
+                    i64c(&mut self.code, -1);
+                    self.code.push(0x51);
+                    get(&mut self.code, b);
+                    i64c(&mut self.code, i64::MIN);
+                    self.code.push(0x51);
+                    self.code.push(0x71); // i32.and
+                    self.code.push(0x22); // local.tee special
+                    write_uleb(&mut self.code, sp);
+                    get(&mut self.code, a);
+                    self.code.push(0x50);
+                    self.code.push(0x45); // a != 0
+                    get(&mut self.code, r);
+                    i64c(&mut self.code, 1);
+                    get(&mut self.code, a);
+                    get(&mut self.code, a);
+                    self.code.push(0x50); // a == 0
+                    get(&mut self.code, sp);
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x1B); // select
+                    self.code.push(0x7F); // i64.div_s
+                    get(&mut self.code, b);
+                    self.code.push(0x52); // !=
+                    self.code.push(0x71); // i32.and
+                    self.code.push(0x72); // i32.or special
+                }
+            }
+        }
+        let sym = match op {
+            Operator::Add => "+",
+            Operator::Sub => "-",
+            _ => "*",
+        };
+        self.emit_raise_if(&format!("Integer overflow on '{sym}'"));
+        get(&mut self.code, r);
+        if narrow {
+            self.code.push(0xA7); // i32.wrap_i64: in range, so exact
+        }
+        Ok(())
+    }
+
+    /// `<<` and `>>` with both operands on the stack, by Python's rules
+    /// rather than WebAssembly's (which takes the count mod 64): a negative
+    /// count raises, `<<` raises where bits would be lost (`0 << n` is 0),
+    /// and `>>` by 64 or more gives 0, or -1 for a negative signed value.
+    /// Computed in i64; a narrower type is range-checked after a `<<`.
+    fn emit_checked_shift(&mut self, op: &Operator, ty: &BlazeType) -> Result<(), String> {
+        let (lo, hi) = int_range(ty).expect("shift on an integer type");
+        let unsigned = is_unsigned(ty);
+        let narrow = ValType::from_blaze(ty) == ValType::I32;
+        let (a, _) = self.alloc_local(None, BlazeType::I64);
+        let (n, _) = self.alloc_local(None, BlazeType::I64);
+        let (r, _) = self.alloc_local(None, BlazeType::I64);
+        let get = |code: &mut Vec<u8>, l: u32| {
+            code.push(0x20);
+            write_uleb(code, l);
+        };
+        let set = |code: &mut Vec<u8>, l: u32| {
+            code.push(0x21);
+            write_uleb(code, l);
+        };
+        let i64c = |code: &mut Vec<u8>, v: i64| {
+            code.push(0x42);
+            write_sleb(code, v);
+        };
+        let shr = if unsigned { 0x88 } else { 0x87 };
+        if narrow {
+            let extend = if unsigned { 0xAD } else { 0xAC };
+            self.code.push(extend);
+            set(&mut self.code, n);
+            self.code.push(extend);
+        } else {
+            set(&mut self.code, n);
+        }
+        set(&mut self.code, a);
+        if !unsigned {
+            get(&mut self.code, n);
+            i64c(&mut self.code, 0);
+            self.code.push(0x53); // n < 0
+            self.emit_raise_if("negative shift count");
+        }
+        if matches!(op, Operator::Shl) {
+            get(&mut self.code, a);
+            get(&mut self.code, n);
+            self.code.push(0x86); // i64.shl (count mod 64)
+            set(&mut self.code, r);
+            // a != 0 && (n >=u 64 || (r >> n) != a)
+            get(&mut self.code, a);
+            self.code.push(0x50);
+            self.code.push(0x45); // a != 0
+            get(&mut self.code, n);
+            i64c(&mut self.code, 64);
+            self.code.push(0x5A); // i64.ge_u
+            get(&mut self.code, r);
+            get(&mut self.code, n);
+            self.code.push(shr);
+            get(&mut self.code, a);
+            self.code.push(0x52); // !=
+            self.code.push(0x72); // i32.or
+            self.code.push(0x71); // i32.and
+            if narrow {
+                get(&mut self.code, r);
+                i64c(&mut self.code, lo as i64);
+                self.code.push(0x53);
+                self.code.push(0x72);
+                get(&mut self.code, r);
+                i64c(&mut self.code, hi as i64);
+                self.code.push(0x55);
+                self.code.push(0x72);
+            }
+            self.emit_raise_if("Integer overflow on '<<'");
+        } else if unsigned {
+            // n >=u 64 ? 0 : a >>u n
+            get(&mut self.code, a);
+            get(&mut self.code, n);
+            self.code.push(0x88);
+            i64c(&mut self.code, 0);
+            get(&mut self.code, n);
+            i64c(&mut self.code, 64);
+            self.code.push(0x54); // n <u 64
+            self.code.push(0x1B); // select
+            set(&mut self.code, r);
+        } else {
+            // a >>s min(n, 63): every bit past 63 is the sign
+            get(&mut self.code, a);
+            get(&mut self.code, n);
+            i64c(&mut self.code, 63);
+            get(&mut self.code, n);
+            i64c(&mut self.code, 64);
+            self.code.push(0x54); // n <u 64
+            self.code.push(0x1B); // select
+            self.code.push(0x87); // i64.shr_s
+            set(&mut self.code, r);
+        }
+        get(&mut self.code, r);
+        if narrow {
+            self.code.push(0xA7); // i32.wrap_i64: in range, so exact
+        }
+        Ok(())
+    }
+
+    /// With an i32 flag on the stack: if it is set, raise `message` -- its
+    /// address goes in the error slot and the module traps.
+    fn emit_raise_if(&mut self, message: &str) {
+        let ptr = self.module.intern_string(message);
+        let slot = self.module.error_slot();
+        self.code.push(0x04); // if
+        self.code.push(0x40);
+        self.block_depth += 1;
+        self.code.push(0x41);
+        write_sleb(&mut self.code, slot as i64);
+        self.code.push(0x41);
+        write_sleb(&mut self.code, ptr as i64);
+        self.code.push(0x36); // i32.store
+        self.code.push(0x02);
+        write_uleb(&mut self.code, 0);
+        self.code.push(0x00); // unreachable: the trap is the raise
+        self.block_depth -= 1;
+        self.code.push(0x0B);
+    }
+
     /// Signed `//` and `%` with both operands on the stack. WebAssembly's
     /// `div_s`/`rem_s` truncate toward zero; Python floors, so the remainder
     /// takes the divisor's sign. Where the truncated remainder is non-zero
@@ -1965,44 +2416,57 @@ impl<'a> FuncCompiler<'a> {
             return Ok(());
         }
 
-        // Short-circuit logical `and` / `or`.
-        if matches!(op, Operator::And) {
-            self.emit_expr_as(left, ValType::I32)?;
-            self.code.push(0x04);
-            self.code.push(ValType::I32.byte());
+        // `and` / `or` as values give back an operand, as in Python. Two
+        // bools short-circuit to a bool; two operands of one type give the
+        // deciding operand; anything else (`x and nil`) has no wasm32 type.
+        if matches!(op, Operator::And | Operator::Or) {
+            let Some(ty) = self.and_or_type(left, right) else {
+                return Err(format!(
+                    "`{}` between a {} and a {} is not supported on wasm32",
+                    if matches!(op, Operator::And) { "and" } else { "or" },
+                    lt.render(),
+                    rt.render()
+                ));
+            };
+            let vt = ValType::from_blaze(&ty);
+            let (tmp, _) = self.alloc_local(None, ty.clone());
+            self.emit_expr_as(left, vt)?;
+            self.code.push(0x22); // local.tee
+            write_uleb(&mut self.code, tmp);
+            self.emit_truthy_top(&ty);
+            self.code.push(0x04); // if (result vt)
+            self.code.push(vt.byte());
             self.block_depth += 1;
-            self.emit_expr_as(right, ValType::I32)?;
-            self.code.push(0x41);
-            write_sleb(&mut self.code, 0);
-            self.code.push(0x47); // i32.ne (normalize to 0/1)
-            self.code.push(0x05);
-            self.code.push(0x41);
-            write_sleb(&mut self.code, 0);
-            self.block_depth -= 1;
-            self.code.push(0x0B);
-            return Ok(());
-        }
-        if matches!(op, Operator::Or) {
-            self.emit_expr_as(left, ValType::I32)?;
-            self.code.push(0x04);
-            self.code.push(ValType::I32.byte());
-            self.block_depth += 1;
-            self.code.push(0x41);
-            write_sleb(&mut self.code, 1);
-            self.code.push(0x05);
-            self.emit_expr_as(right, ValType::I32)?;
-            self.code.push(0x41);
-            write_sleb(&mut self.code, 0);
-            self.code.push(0x47); // i32.ne
+            if matches!(op, Operator::And) {
+                self.emit_expr_as(right, vt)?;
+                self.code.push(0x05);
+                self.code.push(0x20);
+                write_uleb(&mut self.code, tmp);
+            } else {
+                self.code.push(0x20);
+                write_uleb(&mut self.code, tmp);
+                self.code.push(0x05);
+                self.emit_expr_as(right, vt)?;
+            }
             self.block_depth -= 1;
             self.code.push(0x0B);
             return Ok(());
         }
 
+        // A string operand means its address to every operator below.
+        if matches!(lt, BlazeType::Str) || matches!(rt, BlazeType::Str) {
+            return Err(format!(
+                "operator {} on a {} and a {} is not supported on wasm32",
+                render_operator(op),
+                lt.render(),
+                rt.render()
+            ));
+        }
+
         let common_blaze = if matches!(op, Operator::Div) {
             BlazeType::F64
         } else {
-            promote_arith(&lt, &rt)
+            self.operand_type(left, right)
         };
         let vt = ValType::from_blaze(&common_blaze);
         let unsigned = is_unsigned(&common_blaze);
@@ -2015,6 +2479,12 @@ impl<'a> FuncCompiler<'a> {
             && matches!(vt, ValType::I32 | ValType::I64)
         {
             return self.emit_floor_div_mod(op, vt, &common_blaze);
+        }
+        if matches!(op, Operator::Add | Operator::Sub | Operator::Mul) && int_range(&common_blaze).is_some() {
+            return self.emit_checked_arith(op, &common_blaze);
+        }
+        if matches!(op, Operator::Shl | Operator::Shr) && int_range(&common_blaze).is_some() {
+            return self.emit_checked_shift(op, &common_blaze);
         }
 
         let opcode: u8 = match (vt, op, unsigned) {
@@ -2120,11 +2590,61 @@ fn promote_arith(a: &BlazeType, b: &BlazeType) -> BlazeType {
         BlazeType::U64
     } else if matches!(a, BlazeType::I64) || matches!(b, BlazeType::I64) {
         BlazeType::I64
+    } else if matches!(a, BlazeType::Int) || matches!(b, BlazeType::Int) {
+        BlazeType::Int
     } else if matches!(a, BlazeType::U32) || matches!(b, BlazeType::U32) {
         BlazeType::U32
     } else {
         BlazeType::I32
     }
+}
+
+/// An integer literal, possibly negated.
+fn int_literal(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Int(v) => Some(*v),
+        Expr::UnaryOp { operator: Operator::Neg, operand } => match &**operand {
+            Expr::Int(v) => v.checked_neg(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The range of a fixed-width integer type, or `None` for any other type.
+fn int_range(ty: &BlazeType) -> Option<(i128, i128)> {
+    Some(match ty {
+        BlazeType::I8 => (i8::MIN.into(), i8::MAX.into()),
+        BlazeType::I16 => (i16::MIN.into(), i16::MAX.into()),
+        BlazeType::I32 | BlazeType::Isize => (i32::MIN.into(), i32::MAX.into()),
+        BlazeType::I64 | BlazeType::Int => (i64::MIN.into(), i64::MAX.into()),
+        BlazeType::U8 => (0, u8::MAX.into()),
+        BlazeType::U16 => (0, u16::MAX.into()),
+        BlazeType::U32 | BlazeType::Usize => (0, u32::MAX.into()),
+        BlazeType::U64 => (0, u64::MAX.into()),
+        _ => return None,
+    })
+}
+
+fn literal_fits(v: i64, ty: &BlazeType) -> bool {
+    int_range(ty).is_some_and(|(lo, hi)| (lo..=hi).contains(&i128::from(v)))
+}
+
+fn render_operator(op: &Operator) -> String {
+    match op {
+        Operator::Add => "+",
+        Operator::Sub => "-",
+        Operator::Mul => "*",
+        Operator::Div => "/",
+        Operator::FloorDiv => "//",
+        Operator::Mod => "%",
+        Operator::Lt => "<",
+        Operator::Gt => ">",
+        Operator::LessEq => "<=",
+        Operator::GreaterEq => ">=",
+        _ => return format!("{op:?}"),
+    }
+    .to_string()
 }
 
 fn is_unsigned(t: &BlazeType) -> bool {
@@ -2282,7 +2802,7 @@ fn blaze_field_size(ty: &BlazeType) -> u32 {
     match ty {
         BlazeType::I8 | BlazeType::U8 | BlazeType::Bool => 1,
         BlazeType::I16 | BlazeType::U16 => 2,
-        BlazeType::I64 | BlazeType::U64 | BlazeType::F64 | BlazeType::Float => 8,
+        BlazeType::Int | BlazeType::I64 | BlazeType::U64 | BlazeType::F64 | BlazeType::Float => 8,
         _ => 4,
     }
 }
@@ -2297,7 +2817,7 @@ fn emit_blaze_load(out: &mut Vec<u8>, ty: &BlazeType, offset: u32) {
         BlazeType::I8 => 0x2C,                   // i32.load8_s
         BlazeType::U16 => 0x2F,                  // i32.load16_u
         BlazeType::I16 => 0x2E,                  // i32.load16_s
-        BlazeType::I64 | BlazeType::U64 => 0x29, // i64.load
+        BlazeType::Int | BlazeType::I64 | BlazeType::U64 => 0x29, // i64.load
         BlazeType::F32 => 0x2A,                  // f32.load
         BlazeType::F64 | BlazeType::Float => 0x2B, // f64.load
         _ => 0x28,                               // i32.load
@@ -2311,7 +2831,7 @@ fn emit_blaze_store(out: &mut Vec<u8>, ty: &BlazeType, offset: u32) {
     let op = match ty {
         BlazeType::I8 | BlazeType::U8 | BlazeType::Bool => 0x3A, // i32.store8
         BlazeType::I16 | BlazeType::U16 => 0x3B,                 // i32.store16
-        BlazeType::I64 | BlazeType::U64 => 0x37,                 // i64.store
+        BlazeType::Int | BlazeType::I64 | BlazeType::U64 => 0x37, // i64.store
         BlazeType::F32 => 0x38,                                  // f32.store
         BlazeType::F64 | BlazeType::Float => 0x39,               // f64.store
         _ => 0x36,                                               // i32.store

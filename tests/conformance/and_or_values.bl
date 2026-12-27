@@ -1,0 +1,26 @@
+# `and` / `or` give back the operand that decided, and short-circuit.
+def loud(n: i64) -> i64 {
+    print("loud", n)
+    return n
+}
+
+def main() -> i64 {
+    print(3 and 5)
+    print(0 and 5)
+    print(0 or 7)
+    print(2 or 7)
+    a: str = ""
+    b: str = "x"
+    print(a or b)
+    print(0 and loud(1))
+    print(4 or loud(2))
+    print(1 and loud(3))
+    if 0 or loud(0) {
+        print("wrong")
+    } else {
+        print("both falsy")
+    }
+    return 0
+}
+
+main()

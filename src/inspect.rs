@@ -452,7 +452,9 @@ mod tests {
         let wasm_src = "# @strict\n@wasm_export\ndef sq(x: i32) -> i32 {\n    return x * x\n}\n";
         let wasm_out = inspect_source(wasm_src, None, InspectTarget::Wasm32).unwrap();
         assert!(wasm_out.contains("wasm32"));
-        assert!(wasm_out.contains("i32.mul"));
+        // An i32 multiply is done in i64 and range-checked, so it can raise
+        // on overflow instead of wrapping.
+        assert!(wasm_out.contains("i64.mul"));
     }
 
     #[test]

@@ -19,6 +19,9 @@ pub fn generate_js_glue(wasm_filename: &str, artifact: &WasmArtifact) -> String 
             let jn = sanitize_js(n);
             if matches!(ty, BlazeType::Str) {
                 arg_prep.push(format!("writeStr({jn})"));
+            } else if matches!(ty, BlazeType::Int | BlazeType::I64 | BlazeType::U64) {
+                // An i64 parameter takes a BigInt; accept a plain number too.
+                arg_prep.push(format!("BigInt({jn})"));
             } else {
                 arg_prep.push(jn);
             }
@@ -28,16 +31,20 @@ pub fn generate_js_glue(wasm_filename: &str, artifact: &WasmArtifact) -> String 
             format!("readStr({call})")
         } else if matches!(exp.return_type, BlazeType::Bool) {
             format!("Boolean({call})")
+        } else if matches!(exp.return_type, BlazeType::Int) {
+            // A plain int comes back as a number when that is exact.
+            format!("jsInt({call})")
         } else {
             call
         };
         let fn_name = sanitize_js(&exp.name);
         exports_wrappers.push_str(&format!(
-            "    {fn_name}({}) {{ return {wrapped}; }},\n",
+            "    {fn_name}({}) {{ try {{ return {wrapped}; }} catch (e) {{ rethrow(e); }} }},\n",
             js_params.join(", ")
         ));
     }
 
+    let error_slot = artifact.error_slot.unwrap_or(0);
     format!(
         r#"// Auto-generated Blaze wasm32 JS runtime glue for {wasm_filename}
 export async function loadBlazeWasm(wasmInput, hostOverrides = {{}}) {{
@@ -69,6 +76,26 @@ export async function loadBlazeWasm(wasmInput, hostOverrides = {{}}) {{
     let end = ptr;
     while (end < u8.length && u8[end] !== 0) end++;
     return decoder.decode(u8.subarray(ptr, end));
+  }}
+
+  function jsInt(v) {{
+    return v >= -9007199254740991n && v <= 9007199254740991n ? Number(v) : v;
+  }}
+
+  // A raise stores its message's address at ERROR_SLOT and traps; turn the
+  // trap back into an Error carrying that message.
+  const ERROR_SLOT = {error_slot};
+  function rethrow(e) {{
+    if (ERROR_SLOT) {{
+      const view = new DataView(instance.exports.memory.buffer);
+      const p = view.getUint32(ERROR_SLOT, true);
+      if (p) {{
+        view.setUint32(ERROR_SLOT, 0, true);
+        line = "";
+        throw new Error(readStr(p));
+      }}
+    }}
+    throw e;
   }}
 
   function writeStr(text) {{

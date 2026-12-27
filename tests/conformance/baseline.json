@@ -1,4 +1,10 @@
 {
+ "and_or_values": {
+  "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
  "bool_logic": {
   "c": "PASS",
   "rp2040": "REFUSED",
@@ -183,13 +189,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "PASS"
+  "wasm": "REFUSED"
  },
  "generated/core_and_or_not_with_short_circui_c0e26e": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_and_or_not_with_short_circui_c1b842": {
   "c": "REFUSED",
@@ -219,7 +225,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_and_or_not_with_short_circui_e5891e": {
   "c": "REFUSED",
@@ -237,31 +243,31 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "PASS"
+  "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_01ee96": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "PASS"
+  "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_0634e8": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "PASS"
+  "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_0e74f7": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "PASS"
+  "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_19c84b": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "PASS"
+  "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_1f5cb4": {
   "c": "PASS",
@@ -279,7 +285,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "PASS"
+  "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_7bba93": {
   "c": "PASS",
@@ -303,7 +309,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "PASS"
+  "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_b86d74": {
   "c": "PASS",
@@ -321,7 +327,7 @@
   "c": "DIFF",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/core_collatz_sequence_lengths_e10199": {
   "c": "PASS",
@@ -879,7 +885,7 @@
   "c": "CRASH",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "CRASH"
  },
  "generated/core_integers_near_the_i64_limits_2a1207": {
   "c": "REFUSED",
@@ -921,7 +927,7 @@
   "c": "CRASH",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "CRASH"
  },
  "generated/core_integers_near_the_i64_limits_88a2bd": {
   "c": "REFUSED",
@@ -933,7 +939,7 @@
   "c": "CRASH",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "CRASH"
  },
  "generated/core_integers_near_the_i64_limits_8db775": {
   "c": "REFUSED",
@@ -2295,13 +2301,13 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/wide_string_concatenation_and_len_178071": {
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/wide_string_concatenation_and_len_2b9f51": {
   "c": "DIFF",
@@ -2313,7 +2319,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/wide_string_concatenation_and_len_3c9af6": {
   "c": "CRASH",
@@ -2415,7 +2421,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/wide_string_concatenation_and_len_95ff18": {
   "c": "REFUSED",
@@ -2463,7 +2469,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/wide_string_concatenation_and_len_c88fd8": {
   "c": "PASS",
@@ -2481,7 +2487,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/wide_string_concatenation_and_len_e87624": {
   "c": "PASS",
@@ -2493,7 +2499,7 @@
   "c": "PASS",
   "rp2040": "REFUSED",
   "vm": "PASS",
-  "wasm": "DIFF"
+  "wasm": "REFUSED"
  },
  "generated/wide_try_catch_around_a_division_038957": {
   "c": "DIFF",
@@ -2551,6 +2557,12 @@
  },
  "int_arith": {
   "c": "PASS",
+  "rp2040": "REFUSED",
+  "vm": "PASS",
+  "wasm": "PASS"
+ },
+ "int_wide": {
+  "c": "CRASH",
   "rp2040": "REFUSED",
   "vm": "PASS",
   "wasm": "PASS"
