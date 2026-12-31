@@ -20,7 +20,7 @@ failed, 2 not UTF-8). Imports, all under `env`:
 
 | import | what the page does |
 |---|---|
-| `blaze_write(stream, ptr, len)` | show UTF-8 text; stream 1 is output, 2 errors |
+| `blaze_write(stream, ptr, len)` | show UTF-8 text; stream 1 is output, 2 errors, 3 an echoed line of input |
 | `blaze_random(ptr, len)` | `crypto.getRandomValues` |
 | `blaze_now() -> f64` | `performance.now() / 1000` |
 | `blaze_epoch() -> f64` | `Date.now() / 1000` |

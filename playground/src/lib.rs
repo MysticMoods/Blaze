@@ -30,7 +30,8 @@ const STEP_LIMIT: u64 = 200_000_000;
 mod host {
     #[link(wasm_import_module = "env")]
     extern "C" {
-        /// Show `len` bytes of UTF-8 at `ptr`; `stream` is 1 for output, 2 for errors.
+        /// Show `len` bytes of UTF-8 at `ptr`; `stream` is 1 for output, 2 for
+        /// errors, 3 for a line of input being echoed.
         pub fn blaze_write(stream: u32, ptr: *const u8, len: usize);
         /// Fill `len` bytes at `ptr` with random bytes (`crypto.getRandomValues`).
         pub fn blaze_random(ptr: *mut u8, len: usize);
@@ -85,7 +86,16 @@ pub fn run(source: &str, stdin: &str) -> bool {
     let lines = Rc::new(RefCell::new(
         stdin.split_inclusive('\n').map(str::to_string).collect::<Vec<_>>().into_iter(),
     ));
-    engine.set_input(move || lines.borrow_mut().next());
+    // Echo each line as it is read, as a terminal does, so a prompt and its
+    // answer show together: `What is your name? Ada`. Stream 3 is echoed input.
+    engine.set_input(move || {
+        let line = lines.borrow_mut().next()?;
+        write(3, &line);
+        if !line.ends_with('\n') {
+            write(3, "\n");
+        }
+        Some(line)
+    });
     engine.set_limits(Limits { steps: Some(STEP_LIMIT), ..Limits::default() });
     match engine.run(source) {
         Ok(()) => true,
