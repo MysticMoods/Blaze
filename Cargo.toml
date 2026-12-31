@@ -14,7 +14,7 @@ default-run = "blaze"
 # The C interface is a crate of its own (capi/), so a plain `cargo build` here
 # builds only the interpreter; `cargo build --workspace` builds both.
 [workspace]
-members = ["capi"]
+members = ["capi", "playground"]
 
 # The one version number, which the C library shares.
 [workspace.package]
@@ -47,7 +47,6 @@ sha2 = "0.10.8"
 sha1 = "0.10"
 md-5 = "0.10"
 hmac = "0.12"
-libloading = "0.8"
 # Arbitrary-precision integers, for when an `i64` overflows. Pure Rust, so it does
 # not disturb the `--no-default-features` build's promise of needing no C
 # toolchain, and it cross-compiles with everything else.
@@ -68,6 +67,10 @@ rusqlite = { version = "0.31.0", features = ["bundled"], optional = true }
 # editor). Declaring it per-target rather than behind a feature means a plain
 # `cargo build` works everywhere: Windows still gets the GUI, and other platforms
 # simply build the interpreter without it — no flags required.
+# Loading a native library (`ffi`) has no meaning inside a browser.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+libloading = "0.8"
+
 [target.'cfg(windows)'.dependencies]
 native-windows-gui = { version = "1.0.13", features = ["rich-textbox", "color-dialog", "status-bar"] }
 # Already in the tree as `native-windows-gui`'s own dependency; named here so IDLE

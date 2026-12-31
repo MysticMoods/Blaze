@@ -109,6 +109,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blaze-playground"
+version = "1.5.0"
+dependencies = [
+ "blaze",
+ "getrandom 0.4.3",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

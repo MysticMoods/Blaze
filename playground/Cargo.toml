@@ -1,0 +1,18 @@
+[package]
+name = "blaze-playground"
+version.workspace = true
+edition = "2021"
+description = "The Blaze interpreter built for a web page: run a script, collect its output"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# No sqlite, no http: neither can work inside a browser, and both need C.
+blaze_core = { package = "blaze", path = "..", default-features = false }
+
+# rand reaches the OS's randomness through getrandom; in a browser that is
+# `crypto.getRandomValues`, handed in by the page (see `src/lib.rs`).
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom = "0.4"

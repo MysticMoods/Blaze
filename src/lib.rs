@@ -77,6 +77,7 @@ pub mod stdlib;
 #[doc(hidden)]
 pub mod struct_mod;
 #[doc(hidden)]
+#[cfg(not(target_family = "wasm"))]
 pub mod ffi;
 #[doc(hidden)]
 pub mod bpm;

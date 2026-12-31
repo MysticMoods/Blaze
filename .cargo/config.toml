@@ -1,0 +1,5 @@
+# The playground (playground/) runs the interpreter in a browser. There is no OS
+# there to ask for random numbers, so getrandom calls a hook the playground
+# defines, which asks the page (`crypto.getRandomValues`).
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="custom"']

@@ -37,6 +37,9 @@ pub fn unavailable_reason(name: &str) -> Option<&'static str> {
         "tkinter" => Some("the 'tkinter' module is only available on Windows"),
         #[cfg(not(feature = "sqlite"))]
         "sqlite" => Some("this build was compiled without the 'sqlite' feature"),
+        // A browser cannot load a native library.
+        #[cfg(target_family = "wasm")]
+        "ffi" => Some("the 'ffi' module is not available in a WebAssembly build"),
         _ => None,
     }
 }
@@ -202,6 +205,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         "crypto" => Some(load_crypto()),
         #[cfg(feature = "sqlite")]
         "sqlite" => Some(load_sqlite()),
+        #[cfg(not(target_family = "wasm"))]
         "ffi" => Some(load_ffi()),
         "process" => Some(load_process()),
         "regex" => Some(load_regex()),
@@ -3194,6 +3198,7 @@ fn load_sqlite() -> Value {
     crate::instructions::dict_from_strings(dict)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn load_ffi() -> Value {
     let mut dict = HashMap::new();
 
