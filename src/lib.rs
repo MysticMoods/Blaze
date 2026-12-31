@@ -58,6 +58,8 @@ pub mod files;
 #[doc(hidden)]
 pub mod dataclass;
 #[doc(hidden)]
+pub mod clock;
+#[doc(hidden)]
 pub mod sandbox;
 #[doc(hidden)]
 pub mod text;

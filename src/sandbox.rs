@@ -20,7 +20,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 /// One kind of access to the world outside the interpreter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -167,6 +168,10 @@ impl Interrupt {
 /// Where `print` and `sys.write` send text.
 pub type OutputSink = dyn Fn(&str);
 
+/// Where `input()` and `sys.read_line` read from: the next line, with its line
+/// ending, or `None` at the end of the input.
+pub type InputSource = dyn Fn() -> Option<String>;
+
 /// One interpreter's policy, limits, and the running totals they bound.
 pub struct Sandbox {
     granted: Cell<u16>,
@@ -179,6 +184,8 @@ pub struct Sandbox {
     steps: Cell<u64>,
     interrupt: RefCell<Option<Interrupt>>,
     pub output: RefCell<Option<Rc<OutputSink>>>,
+    /// Standard input when this is `None`.
+    pub input: RefCell<Option<Rc<InputSource>>>,
 }
 
 impl Sandbox {
@@ -194,6 +201,7 @@ impl Sandbox {
             steps: Cell::new(0),
             interrupt: RefCell::new(None),
             output: RefCell::new(None),
+            input: RefCell::new(None),
         }
     }
 
@@ -304,6 +312,20 @@ impl Sandbox {
             }
         }
         Ok(())
+    }
+
+    /// The next line of input, from the host's source or standard input,
+    /// with its line ending; `None` at the end.
+    pub fn read_line(&self) -> Result<Option<String>, String> {
+        let source = self.input.borrow().clone();
+        if let Some(source) = source {
+            return Ok(source());
+        }
+        let mut line = String::new();
+        match std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())? {
+            0 => Ok(None),
+            _ => Ok(Some(line)),
+        }
     }
 
     /// Write program output to the host's sink, or to standard output.

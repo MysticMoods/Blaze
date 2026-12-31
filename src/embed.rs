@@ -275,6 +275,13 @@ impl Engine {
         *self.vm.isolate.sandbox.output.borrow_mut() = Some(Rc::new(sink));
     }
 
+    /// Read `input()` and `sys.read_line` from `source` instead of standard
+    /// input: it returns the next line (its line ending is optional) or `None`
+    /// at the end. Reading still needs [`Capability::Stdin`].
+    pub fn set_input(&mut self, source: impl Fn() -> Option<String> + 'static) {
+        *self.vm.isolate.sandbox.input.borrow_mut() = Some(Rc::new(source));
+    }
+
     /// A handle that stops a run from any thread. The run ends with an error
     /// of kind `KeyboardInterrupt`; the engine stays usable.
     pub fn interrupt_handle(&self) -> Interrupt {

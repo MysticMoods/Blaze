@@ -30,11 +30,14 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
+use std::net::SocketAddr;
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 use crate::instructions::{GenState, Key, NativeVmDef, Value};
 use crate::sandbox::Capability;
@@ -291,7 +294,7 @@ fn drive(vm: &mut VM, root: usize) -> Result<Value, String> {
                 Some(at) => {
                     let wait = at.saturating_duration_since(Instant::now());
                     vm.isolate.sandbox.sleep_allowed(wait.as_secs_f64())?;
-                    std::thread::sleep(wait);
+                    crate::clock::sleep(wait);
                     continue;
                 }
                 None => {
@@ -1244,7 +1247,7 @@ fn poll_io(vm: &mut VM, timeout: Option<Duration>) -> Result<(), String> {
         if entries.is_empty() {
             if let Some(wait) = timeout {
                 if !wait.is_zero() {
-                    std::thread::sleep(wait);
+                    crate::clock::sleep(wait);
                 }
             }
             return Ok(());
@@ -1314,10 +1317,10 @@ fn poll_io(vm: &mut VM, timeout: Option<Duration>) -> Result<(), String> {
         if let Some(wait) = timeout {
             let step = wait.min(Duration::from_millis(5));
             if !step.is_zero() {
-                std::thread::sleep(step);
+                crate::clock::sleep(step);
             }
         } else {
-            std::thread::sleep(Duration::from_millis(1));
+            crate::clock::sleep(Duration::from_millis(1));
         }
         Ok(())
     }

@@ -455,12 +455,12 @@ impl VM {
                 crate::instructions::with_isolate(|isolate| isolate.sandbox.write_output(prompt));
                 io::stdout().flush().map_err(|e| e.to_string())?;
             }
-            let mut input = String::new();
-            // Zero bytes read is end of file. Python raises EOFError there;
-            // returning "" (as this did) made every read loop spin for ever.
-            if io::stdin().read_line(&mut input).map_err(|e| e.to_string())? == 0 {
+            // End of input is EOFError, as in Python; returning "" (as this
+            // once did) made every read loop spin for ever.
+            let line = crate::instructions::with_isolate(|isolate| isolate.sandbox.read_line())?;
+            let Some(mut input) = line else {
                 return Err("EOFError: EOF when reading a line".to_string());
-            }
+            };
             // Only the line ending goes, as in Python: leading and trailing
             // spaces are part of what the user typed.
             if input.ends_with('\n') {

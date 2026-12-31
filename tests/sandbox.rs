@@ -97,6 +97,31 @@ fn output_can_be_captured() {
     assert_eq!(*captured.borrow(), "a 1\nbcd");
 }
 
+#[test]
+fn input_can_come_from_the_host() {
+    let lines = Rc::new(RefCell::new(vec!["Ada\n".to_string(), "7".to_string()].into_iter()));
+    let captured = Rc::new(RefCell::new(String::new()));
+    let sink = Rc::clone(&captured);
+    let mut engine = Engine::with_capabilities(&[Capability::Stdin]);
+    engine.set_output(move |text| sink.borrow_mut().push_str(text));
+    let source = Rc::clone(&lines);
+    engine.set_input(move || source.borrow_mut().next());
+    // The prompt goes to the output, the line ending is dropped, and running
+    // out of lines is EOFError, as at a terminal.
+    engine
+        .run("n = input(\"name? \")\nk = int(input())\nprint(n, k * 2)\ntry { input() } catch e (EOFError) { print(\"eof\") }")
+        .unwrap();
+    assert_eq!(*captured.borrow(), "name? Ada 14\neof\n");
+}
+
+#[test]
+fn host_input_still_needs_the_stdin_capability() {
+    let mut engine = Engine::new();
+    engine.set_input(|| Some("x".to_string()));
+    let err = engine.run("input()").unwrap_err();
+    assert_eq!(err.kind, "PermissionError");
+}
+
 /// A limit must stop the run whatever the script does to resist it.
 fn assert_aborts(engine: &mut Engine, source: &str, kind: &str) {
     let started = Instant::now();

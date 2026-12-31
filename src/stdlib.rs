@@ -4,7 +4,6 @@ use std::collections::HashMap;
 // `random`/`random_range` in rand 0.10; `Rng` is the core trait it extends.
 use rand::{RngExt, SeedableRng};
 use crate::instructions::Value;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -303,10 +302,9 @@ fn load_sys() -> Value {
         // The line *with* its terminator, and "" only at end of input — so an
         // empty line ("\n") and end of input can be told apart, which trimming
         // makes impossible.
-        let mut line = String::new();
-        std::io::stdin()
-            .read_line(&mut line)
-            .map_err(|e| format!("sys.read_line: {}", e))?;
+        let line = crate::instructions::with_isolate(|isolate| isolate.sandbox.read_line())
+            .map_err(|e| format!("sys.read_line: {}", e))?
+            .unwrap_or_default();
         Ok(Value::Str(crate::text::Text::from(line)))
     }));
 
@@ -1132,10 +1130,7 @@ fn load_time() -> Value {
     /// panic — the previous version called `.expect`, which would have taken
     /// the whole interpreter down.
     fn epoch_secs() -> Result<f64, String> {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .map_err(|_| "system clock is before the epoch".to_string())
+        crate::clock::since_epoch().map(|d| d.as_secs_f64())
     }
 
     /// Civil date from a day count, by Howard Hinnant's algorithm. Correct for
@@ -1162,10 +1157,7 @@ fn load_time() -> Value {
     entry!("time", |_args| Ok(Value::Float(epoch_secs()?)));
 
     entry!("time_ns", |_args| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| Value::Int(d.as_nanos() as i64))
-            .map_err(|_| "system clock is before the epoch".to_string())
+        crate::clock::since_epoch().map(|d| Value::Int(d.as_nanos() as i64))
     });
 
     entry!("monotonic", |_args| {
@@ -1173,7 +1165,7 @@ fn load_time() -> Value {
         // Only differences are meaningful, which is all a monotonic clock
         // promises anyway.
         thread_local! {
-            static ORIGIN: std::time::Instant = std::time::Instant::now();
+            static ORIGIN: crate::clock::Instant = crate::clock::Instant::now();
         }
         Ok(Value::Float(ORIGIN.with(|o| o.elapsed().as_secs_f64())))
     });
@@ -1189,7 +1181,7 @@ fn load_time() -> Value {
         }
         // A sleeping run cannot notice its time limit until it wakes.
         crate::instructions::with_isolate(|isolate| isolate.sandbox.sleep_allowed(secs))?;
-        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+        crate::clock::sleep(std::time::Duration::from_secs_f64(secs));
         Ok(Value::Nil)
     });
 
@@ -2558,7 +2550,7 @@ fn load_thread() -> Value {
 
     dict.insert("sleep".to_string(), Value::NativeFunction(|args| {
         if let Some(Value::Int(ms)) = args.first() {
-            std::thread::sleep(std::time::Duration::from_millis(*ms as u64));
+            crate::clock::sleep(std::time::Duration::from_millis(*ms as u64));
             Ok(Value::Int(0))
         } else {
             Err("thread.sleep expects (ms: int)".to_string())

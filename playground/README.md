@@ -9,27 +9,41 @@ playground/build.sh                        # -> target/wasm32-unknown-unknown/re
 node playground/web/run-node.mjs target/wasm32-unknown-unknown/release/blaze_playground.wasm hello.bl
 ```
 
-`run-node.mjs` loads the module exactly as a page will: it supplies the two
-imports (`env.blaze_write` for output, `env.blaze_random` for randomness), writes
-the script into memory from `blaze_alloc`, and calls `blaze_run`.
+`run-node.mjs` loads the module exactly as a page does, and takes an optional
+file of lines for `input()`.
+
+## The interface
+
+Exports: `blaze_alloc(len) -> ptr`, `blaze_free(ptr, len)`, and
+`blaze_run(src, src_len, stdin, stdin_len) -> status` (0 ok, 1 the script
+failed, 2 not UTF-8). Imports, all under `env`:
+
+| import | what the page does |
+|---|---|
+| `blaze_write(stream, ptr, len)` | show UTF-8 text; stream 1 is output, 2 errors |
+| `blaze_random(ptr, len)` | `crypto.getRandomValues` |
+| `blaze_now() -> f64` | `performance.now() / 1000` |
+| `blaze_epoch() -> f64` | `Date.now() / 1000` |
+| `blaze_sleep(seconds)` | block: `Atomics.wait`, or a busy wait |
+
+Use a fresh instance per run (compile the module once).
 
 ## What works (measured 2026-12-31)
 
-- 534 of the 546 conformance and golden cases print exactly their `.out`.
-  The 12 that differ all use files, threads, `sqlite` or a module from disk,
-  which the sandbox refuses on purpose — plus `async_await`, see below.
-- 4.0 MB, 1.06 MB gzipped.
+- 535 of the 546 conformance and golden cases print exactly their `.out`.
+  The 11 that differ all use files, threads, `sqlite`, or a module from
+  disk, which the sandbox refuses on purpose.
+- `time`, `time.sleep`, and `aio` work, on the page's clock (`blaze::clock`).
+- `input()` reads the lines the page passes in; past the last it is `EOFError`.
+- 4.0 MB, about 1.06 MB gzipped.
 - An endless loop stops with `TimeoutError` after 200M steps (about 2 s);
   runaway recursion is a `RecursionError`.
 
-## Known gaps
+## Limits
 
-1. **No clock.** Rust's `Instant`/`SystemTime` panic on this target, so
-   `time.time()`, `time.sleep`, and `aio` (`async_await.bl`) stop with
-   "internal error". Needs one clock function in the core crate that asks
-   the page (`performance.now()`, `Date.now()`) here.
-2. **Nesting past ~100 levels** (`((((...))))`) overflows the browser's own
-   stack: WebAssembly cannot switch stacks the way chumsky's `spill-stack`
-   does natively (2000 levels). The page must catch the `RangeError`.
-3. **`input()`** is refused (no Stdin capability). A page could supply lines.
-4. `ffi` is compiled out of the browser build.
+1. **Nesting past ~100 levels** (`((((...))))`, or printing a list nested
+   thousands deep) runs out of the browser's own stack: WebAssembly cannot
+   switch stacks the way chumsky's `spill-stack` does natively. It is a clean
+   `RangeError` in JavaScript, not memory damage; the page reports it.
+2. `ffi` is compiled out, and files, network, processes and threads are
+   refused by the sandbox.

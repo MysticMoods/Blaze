@@ -1,11 +1,13 @@
-// Run a Blaze script through the playground's .wasm, the way the page will.
-// usage: node run-node.mjs <file.wasm> <script.bl>
+// Run a Blaze script through the playground's .wasm, the way the page does.
+// usage: node run-node.mjs <file.wasm> <script.bl> [input.txt]
 import { readFileSync } from "node:fs";
 import { webcrypto } from "node:crypto";
 
-const [wasmPath, scriptPath] = process.argv.slice(2);
+const [wasmPath, scriptPath, inputPath] = process.argv.slice(2);
 let memory;
 const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
 const imports = {
   env: {
     blaze_write(stream, ptr, len) {
@@ -18,13 +20,22 @@ const imports = {
         webcrypto.getRandomValues(new Uint8Array(memory.buffer, ptr + i, Math.min(65536, len - i)));
       }
     },
+    blaze_now: () => performance.now() / 1000,
+    blaze_epoch: () => Date.now() / 1000,
+    blaze_sleep(seconds) {
+      Atomics.wait(sleeper, 0, 0, Math.max(0, seconds * 1000));
+    },
   },
 };
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), imports);
 memory = instance.exports.memory;
-const src = new TextEncoder().encode(readFileSync(scriptPath, "utf8"));
-const ptr = instance.exports.blaze_alloc(src.length);
-new Uint8Array(memory.buffer, ptr, src.length).set(src);
-const status = instance.exports.blaze_run(ptr, src.length);
-instance.exports.blaze_free(ptr, src.length);
-process.exitCode = status;
+const put = (bytes) => {
+  const ptr = instance.exports.blaze_alloc(bytes.length);
+  new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
+  return ptr;
+};
+const src = encoder.encode(readFileSync(scriptPath, "utf8"));
+const input = encoder.encode(inputPath ? readFileSync(inputPath, "utf8") : "");
+const srcPtr = put(src);
+const inputPtr = put(input);
+process.exitCode = instance.exports.blaze_run(srcPtr, src.length, inputPtr, input.length);
